@@ -1463,6 +1463,38 @@ async def test_audit_rows_redact_engagement_secrets_in_urls(
         assert all(REDACTED in item['path'] for item in calls[2].result['items'])
 
 
+async def test_model_exchange_redacts_secret_in_httpx_normalized_url(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A secret with a space and a ``/`` sent as ``tok%20en/1`` matches no single ``quote`` form; still redacted (#260)."""
+    secret = 'tok en/1'
+    monkeypatch.setenv('PARTEX_CRED_API_KEY', secret)
+    eng = engagement(tmp_path, target_app)
+    manifest = json.loads((eng / 'engagement.json').read_text())
+    manifest['credentials'] = {'api_key': 'PARTEX_CRED_API_KEY'}
+    (eng / 'engagement.json').write_text(json.dumps(manifest))
+
+    async with live_session(eng, tmp_store, authorized=True, checks=()) as session:
+        result = await drive(
+            session,
+            tmp_store,
+            [
+                ('http_request', {'method': 'GET', 'path': '/robots.txt?api_key=tok%20en/1'}),
+                ('download_asset', {'path': '/robots.txt?api_key=tok%20en/1'}),
+            ],
+        )
+        returns = tool_returns(result.all_messages())
+        assert len(returns) == 2
+        for ret in returns:
+            content = str(ret.content)
+            assert 'tok%20en' not in content and 'tok en' not in content and 'tok+en' not in content
+            assert REDACTED in content
+        calls = await tmp_store.tool_calls(session.run_id)
+        for call in calls:
+            dumped = json.dumps(call.args) + json.dumps(call.result)
+            assert 'tok%20en' not in dumped and 'tok en' not in dumped
+
+
 async def test_failed_http_request_and_download_scrub_url_secrets_from_errors(
     tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

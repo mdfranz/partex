@@ -14,8 +14,9 @@ import hashlib
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Literal
-from urllib.parse import quote, quote_plus, urlsplit
+from urllib.parse import urlsplit
 
 from pydantic_ai_harness.ask_user import AskUserRequest, AskUserResponse, Question, QuestionOption
 from rich.text import Text
@@ -28,27 +29,41 @@ DENY = 'Deny'
 BODY_PREVIEW_CHARS = 300
 """Characters of a (credential-scrubbed) request body shown to the operator."""
 
-_PERCENT_HEX = re.compile(r'%[0-9A-F]{2}')
-
 type Choice = Literal['approve', 'approve_session', 'deny']
 type DecisionSource = Literal['operator', 'session', 'unattended']
 
 
+def _char_pattern(char: str) -> str:
+    """Regex matching *char* written raw or percent-encoded (either hex case), or ``+`` for a space."""
+    encoded = ''.join('%' + ''.join(f'[{d}{d.lower()}]' for d in f'{byte:02X}') for byte in char.encode())
+    alternatives = [re.escape(char), encoded, *([r'\+'] if char == ' ' else [])]
+    return f'(?:{"|".join(alternatives)})'
+
+
+@lru_cache(maxsize=32)
+def _secrets_pattern(secrets: tuple[str, ...]) -> re.Pattern[str] | None:
+    """One pattern for every secret, longest first, each character raw or encoded independently."""
+    unique = sorted({s for s in secrets if s}, key=len, reverse=True)
+    if not unique:
+        return None
+    return re.compile('|'.join(''.join(_char_pattern(c) for c in secret) for secret in unique))
+
+
+def scrub_secrets_counted(text: str, secrets: Sequence[str]) -> tuple[str, int]:
+    """:func:`scrub_secrets`, also returning how many occurrences were replaced."""
+    pattern = _secrets_pattern(tuple(secrets))
+    if pattern is None:
+        return text, 0
+    return pattern.subn(REDACTED, text)
+
+
 def scrub_secrets(text: str, secrets: Sequence[str]) -> str:
-    """Replace every non-empty secret in *secrets* (raw or URL-encoded, longest first) with ``<redacted>``."""
-    if not secrets:
-        return text
-    needles: set[str] = set()
-    for secret in secrets:
-        if not secret:
-            continue
-        needles.add(secret)
-        for encoded in (quote(secret, safe=''), quote_plus(secret)):
-            needles.add(encoded)
-            needles.add(_PERCENT_HEX.sub(lambda match: match.group(0).lower(), encoded))
-    for needle in sorted(needles, key=len, reverse=True):
-        text = text.replace(needle, REDACTED)
-    return text
+    """Replace every non-empty secret in *secrets* with ``<redacted>``, longest first.
+
+    A secret matches however its characters are written: raw, percent-encoded in either hex case, ``+`` for a
+    space, or any mix of them (httpx keeps ``/`` raw in a query while ``quote`` encodes it, for example).
+    """
+    return scrub_secrets_counted(text, secrets)[0]
 
 
 @dataclass(frozen=True, slots=True)

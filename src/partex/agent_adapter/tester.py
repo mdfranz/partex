@@ -39,7 +39,6 @@ from ..checks.version_disclosure import ERROR_PAGE_RISK
 from ..engine import CheckFailed, CheckSelectionError, LiveSession
 from ..errors import BudgetExhausted, PartexError, ScopeViolation
 from ..models import (
-    REDACTED,
     SAFE_METHODS,
     WRITE_METHODS,
     ArtifactEvidence,
@@ -51,7 +50,7 @@ from ..models import (
 from ..registry import builtin_skill_root, load_skills
 from ..scope import check_url
 from ..storage import RunStore, run_reports_dir, write_report
-from .approval import WriteAction, WriteGate, scrub_secrets
+from .approval import WriteAction, WriteGate, scrub_secrets, scrub_secrets_counted
 from .search import WebSearcher
 from .tools import BRIEFING_TAG, REVIEWER_TOOLS, ReviewDeps, frame_untrusted
 
@@ -144,7 +143,7 @@ async def _discovery_note(ctx: RunContext[TesterDeps]) -> str:
     return update.note() + '\n\n'
 
 
-def _exchange_for_model(evidence: HttpEvidence, secrets: Sequence[str] = ()) -> dict[str, Any]:
+def _exchange_for_model(evidence: HttpEvidence, secrets: Sequence[str]) -> dict[str, Any]:
     redacted = cast(HttpEvidence, redact(evidence))  # redaction keeps the evidence kind
     request, response = redacted.http.request, redacted.http.response
     body = None if response.body is None else scrub_secrets(response.body, secrets)
@@ -372,7 +371,8 @@ async def http_request_batch(ctx: RunContext[TesterDeps], requests: list[BatchRe
     sent = sum(1 for row in resolved if 'evidence_id' in row)
     refused = sum(1 for row in resolved if 'refused' in row)
     errored = sum(1 for row in resolved if 'error' in row)
-    # Audit parity with http_request: every item's method/scrubbed url/header names, and its outcome (header values never).
+    # Audit parity with http_request: every item's method, scrubbed url and header names, and its outcome
+    # (header values never).
     args = {
         'count': len(requests),
         'requests': [
@@ -521,11 +521,7 @@ def _scrub_credentials(text: str, session: LiveSession) -> tuple[str, int]:
 
     Defense in depth: the model only ever sees redacted tool results, so this should never match.
     """
-    count = 0
-    for value in _session_secrets(session):
-        count += text.count(value)
-        text = text.replace(value, REDACTED)
-    return text, count
+    return scrub_secrets_counted(text, _session_secrets(session))
 
 
 async def web_search(ctx: RunContext[TesterDeps], query: str) -> str:

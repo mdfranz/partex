@@ -30,6 +30,7 @@ from partex.agent_adapter.approval import (
     approval_request,
     decision_from,
     scrub_secrets,
+    scrub_secrets_counted,
     terminal_asker,
 )
 from partex.agent_adapter.scope_plugin import ScopeControl, ScopePlugin, current_control
@@ -322,6 +323,16 @@ def test_scrub_secrets_handles_encoded_and_overlapping_secrets() -> None:
         'https://app.test/?q=<redacted>&r=<redacted>'
     )
     assert scrub_secrets('https://app.test/?t=abcdef', ['abc', 'abcdef']) == 'https://app.test/?t=<redacted>'
+
+
+def test_scrub_secrets_matches_mixed_encodings() -> None:
+    """httpx keeps ``/`` raw in a query but encodes the space: no single ``quote`` form matches that (#260)."""
+    secret = 'tok en/1'
+    for written in ('tok%20en/1', 'tok+en%2f1', 'tok%20en%2F1', 'to%6b en/1'):
+        assert scrub_secrets(f'https://app.test/?k={written}&m=1', [secret]) == 'https://app.test/?k=<redacted>&m=1'
+    assert scrub_secrets_counted('a=s3c&b=s%33c', ['s3c']) == ('a=<redacted>&b=<redacted>', 2)
+    assert scrub_secrets('s3c', ['', 'x']) == 's3c'
+    assert scrub_secrets('s3c', []) == 's3c'
 
 
 def test_session_key_uses_real_url_not_scrubbed_display() -> None:
