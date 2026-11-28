@@ -34,6 +34,7 @@ from partex import cli
 from partex.agent_adapter import ChoiceSpec, DecisionRunner, frame_decision_excerpt, run_agent
 from partex.agent_adapter.decide import (
     DECISION_UNTRUSTED_INSTRUCTIONS,
+    assert_decision_question,
     assert_positive_predicate,
     scrub_text,
 )
@@ -211,9 +212,79 @@ def test_assert_positive_predicate_rejects_negations_and_empty(bad_question: str
         assert_positive_predicate(bad_question)
 
 
-def test_assert_positive_predicate_allows_positive_and_http_phrases() -> None:
-    assert_positive_predicate('Which category describes this 404 Not Found response?')
-    assert_positive_predicate('Which risk level applies to this request?')
+@pytest.mark.parametrize(
+    'bad_question',
+    [
+        'Has this token expired?',
+        'Does this JWT expire soon?',
+        'Is this certificate older than 90 days?',
+        'Is this timestamp newer than yesterday?',
+        'Was this cookie issued before 2026-01-01?',
+        'Does this token expire after May 15, 2026?',
+        'Was this key rotated within the last 30 days?',
+        'Is this session still valid today?',
+        'Was this token issued 2 hours ago?',
+        'Was this record created on 11/28/2026?',
+    ],
+)
+def test_question_lint_rejects_date_and_time_predicates(bad_question: str) -> None:
+    """Date/expiration/recency judgements are out of scope for decision models (#282)."""
+    with pytest.raises(ValueError, match='date/time'):
+        assert_decision_question(bad_question)
+    with pytest.raises(ValueError, match='date/time'):
+        ChoiceSpec(bad_question, {'yes': 'Yes', 'no': 'No'})
+
+
+@pytest.mark.parametrize(
+    'bad_question',
+    [
+        'Is this id greater than 100?',
+        'How many endpoints are exposed?',
+        'Is the response latency less than 500ms?',
+        'Does the header list at least 3 directives?',
+        'Is the content length over 1000 bytes?',
+        'Does the total count of findings equal 5?',
+        'Is the user id >= 1000?',
+        'Does 12 + 30 equal 42?',
+        'Does the retry window exceed the budget?',
+        'Is the status code between 400 and 499?',
+        'What percentage of requests failed?',
+        'Is the error rate above 5%?',
+        'Is the latency 100 - 20 ms?',
+    ],
+)
+def test_question_lint_rejects_arithmetic_and_numeric_predicates(bad_question: str) -> None:
+    """Arithmetic, counting, and numeric comparisons are out of scope for decision models (#282)."""
+    with pytest.raises(ValueError, match='arithmetic'):
+        assert_decision_question(bad_question)
+    with pytest.raises(ValueError, match='arithmetic'):
+        ChoiceSpec(bad_question, {'yes': 'Yes', 'no': 'No'})
+
+
+@pytest.mark.parametrize(
+    'good_question',
+    [
+        'Which category describes this 404 Not Found response?',
+        'Which risk level applies to this request?',
+        'Does this 401/403 response indicate an auth gate or a WAF block?',
+        'Does this API summary indicate an unauthenticated admin endpoint?',
+        'Does this probe sequence repeat an earlier inconclusive attempt?',
+        'Does this redirect may lead to an OAuth login page?',
+        'Does this HTTP/1.1 endpoint expose an internal debug overview?',
+        'Does the observed target surface warrant the auth-session-controls playbook?',
+    ],
+)
+def test_assert_positive_predicate_allows_positive_and_http_phrases(good_question: str) -> None:
+    assert_positive_predicate(good_question)
+    assert_decision_question(good_question)
+
+
+def test_fixture_eval_cases_all_pass_question_lint() -> None:
+    """Every question in ``fixtures/decisions/cases.json`` passes the extended lint (#282)."""
+    cases = json.loads(FIXTURE_CASES.read_text(encoding='utf-8'))
+    assert cases
+    for case in cases:
+        assert_decision_question(case['question'])
 
 
 def test_frame_decision_excerpt_redacts_bounds_and_escapes_breakout() -> None:

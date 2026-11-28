@@ -5,7 +5,8 @@ prefill pass with calibrated probabilities and zero output tokens. This module p
 
 - :func:`frame_decision_excerpt` / :func:`scrub_text`: the single redaction, bounding, and
   ``<partex_untrusted_data>`` framing helper shared by all decision features (#257–#263).
-- :func:`assert_positive_predicate`: prompting discipline banning negated/inverted predicates.
+- :func:`assert_decision_question` / :func:`assert_positive_predicate`: write-time question lint
+  banning empty, negated/inverted, and date/time or arithmetic predicates (#256, #282).
 - :class:`DecisionResult`: typed outcome carrying the full probability distribution, calibration
   flag, latency, and ``outcome`` taxonomy (never faking ``p=1.0`` on uncalibrated fallbacks).
 - :class:`DecisionRunner`: isolated one-shot ``Agent`` runner (zero tools, deps, DB, sockets, or
@@ -61,6 +62,51 @@ _NEGATED_PREDICATE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_MONTH_NAMES = (
+    r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|'
+    r'jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?'
+)
+_NUMBER_WORD = r'zero|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand'
+_TIME_UNIT = r'(?:second|minute|hour|day|week|month|year)s?'
+
+_DATE_PREDICATE_RE = re.compile(
+    rf'(?:'
+    rf'\bexpir(?:e|ed|es|ing|ation)\b'
+    rf'|\b(?:past\s+due|overdue|still\s+valid|not\s+yet\s+valid)\b'
+    rf'|\b(?:older|newer|earlier|later|younger)\s+than\b'
+    rf'|\b(?:today|yesterday|tomorrow)\b'
+    rf'|\b(?:before|after|since|until|prior\s+to)\s+(?:today|yesterday|tomorrow|now|(?:19|20)\d{{2}}|\d{{1,2}}[/-]\d{{1,2}}|(?:{_MONTH_NAMES})\b)'
+    rf'|\bin\s+(?:19|20)\d{{2}}\b'
+    rf'|\b(?:in\s+the\s+(?:past|last|next)|within\s+(?:the\s+(?:past|last|next)|(?:\d+|a|an|{_NUMBER_WORD})\s+{_TIME_UNIT}))\b'
+    rf'|\b\d+\s+{_TIME_UNIT}\s+(?:ago|old|later|earlier|from\s+now|before|after)\b'
+    rf'|\b(?:time|days|hours|minutes|seconds|weeks|months|years)\s+(?:since|until|before|after|remaining|left)\b'
+    rf'|\b\d{{4}}-\d{{2}}-\d{{2}}\b'
+    rf'|\b\d{{1,2}}/\d{{1,2}}/\d{{2,4}}\b'
+    rf'|\b(?:{_MONTH_NAMES})\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?\b'
+    rf'|\b(?:{_MONTH_NAMES})\s+\d{{4}}\b'
+    rf'|\b\d{{1,2}}\s+(?:{_MONTH_NAMES})\b'
+    rf')',
+    re.IGNORECASE,
+)
+
+_ARITHMETIC_PREDICATE_RE = re.compile(
+    rf'(?:'
+    rf'\bhow\s+(?:many|much|long|old|often|far|large|small|high|low)\b'
+    rf'|\b(?:greater|more|less|fewer|higher|lower|larger|bigger|smaller|longer|shorter)\s+than\b'
+    rf'|\b(?:number|count|total|sum|average|mean|median|percentage|percent|ratio|difference|product|quotient|remainder)\s+of\b'
+    rf'|\b(?:add|subtract|multiply|divide|calculate|compute|divisible\s+by|modulo)\b'
+    rf'|\bexceed(?:s|ed|ing)?\b'
+    rf'|\b(?:at\s+least|at\s+most|no\s+more\s+than|no\s+less\s+than|up\s+to|above|below|over|under)\s+(?:(?:\d+|{_NUMBER_WORD})\b|[$€£])'
+    rf'|\bequal(?:s)?\s+to\b|\bequals?\s+\d+\b'
+    rf'|\bbetween\s+\d+\s+and\s+\d+\b'
+    rf'|\b\d+\s*%'
+    rf'|(?:<=|>=|!=|==|[<>]\s*=?\s*\d|\d\s*[<>])'
+    rf'|\b\d+\s*[+*×÷^]\s*\d+\b'
+    rf'|\b\d+\s+[-/]\s+\d+\b'
+    rf')',
+    re.IGNORECASE,
+)
+
 
 def scrub_text(text: str, *, secrets: Iterable[str] = ()) -> str:
     """Replace every non-empty registered secret in *text* with :data:`~partex.models.REDACTED`."""
@@ -100,24 +146,60 @@ def frame_decision_excerpt(
     return wrap(UNTRUSTED_TAG, body, kind=kind)
 
 
-def assert_positive_predicate(question: str) -> None:
-    """Reject empty or negated/inverted predicates (decision models degrade sharply on negation)."""
+def assert_decision_question(question: str) -> None:
+    """Validate a decision-model question against known failure modes (#256, #282).
+
+    Rejects:
+    - Empty questions.
+    - Negated or inverted predicates (``gpt-6-luna`` scored 63.9% on inverted items in #256 benchmarks).
+    - Date/time/expiration judgements and arithmetic, counting, or numeric-comparison predicates
+      (all three providers scored 27–47% in #256 benchmarks; compute dates and arithmetic in
+      deterministic Python code instead).
+    """
     cleaned = question.strip()
     if not cleaned:
         raise ValueError('decision question must not be empty')
     if match := _NEGATED_PREDICATE_RE.search(cleaned):
         raise ValueError(f'decision question must use a positive predicate (found {match.group(0)!r}): {question!r}')
+    if match := _DATE_PREDICATE_RE.search(cleaned):
+        raise ValueError(
+            f'decision question must not ask a date/time judgement (found {match.group(0)!r}; '
+            f'compute dates in deterministic code): {question!r}'
+        )
+    if match := _ARITHMETIC_PREDICATE_RE.search(cleaned):
+        raise ValueError(
+            f'decision question must not ask an arithmetic or numeric comparison judgement '
+            f'(found {match.group(0)!r}; compute arithmetic in deterministic code): {question!r}'
+        )
+
+
+def assert_positive_predicate(question: str) -> None:
+    """Validate *question* via :func:`assert_decision_question` (positive, non-date, non-arithmetic)."""
+    assert_decision_question(question)
 
 
 @dataclass(frozen=True, slots=True)
 class ChoiceSpec:
-    """One closed-set multiple-choice question and its label descriptions."""
+    """One closed-set multiple-choice question and its label descriptions.
+
+    Capability boundary (#256, #282):
+        Decision models answer single-pass closed-set semantic classification questions over
+        framed evidence excerpts (for example response category, write risk, finding triage,
+        or playbook selection). ``ChoiceSpec`` enforces the lint in :func:`assert_decision_question`
+        at construction time and rejects:
+
+        - **Negated / inverted predicates** (``gpt-6-luna`` dropped to 63.9% in #256 benchmarks).
+        - **Date, expiration, and recency judgements** and **arithmetic, counting, or numeric
+          comparisons** (all three providers scored 27–47% in #256 benchmarks). Evaluate dates,
+          TTLs, counts, and thresholds in deterministic Python code and pass categorical facts
+          if classification is still needed.
+    """
 
     question: str
     options: Mapping[str, str]
 
     def __post_init__(self) -> None:
-        assert_positive_predicate(self.question)
+        assert_decision_question(self.question)
         if len(self.options) < 2:
             raise ValueError('ChoiceSpec requires at least 2 options')
         for label, description in self.options.items():
