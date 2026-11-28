@@ -11,10 +11,11 @@ or non-TTY session) nothing is bound, and every state-changing request is denied
 """
 
 import hashlib
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, quote_plus, urlsplit
 
 from pydantic_ai_harness.ask_user import AskUserRequest, AskUserResponse, Question, QuestionOption
 from rich.text import Text
@@ -27,8 +28,27 @@ DENY = 'Deny'
 BODY_PREVIEW_CHARS = 300
 """Characters of a (credential-scrubbed) request body shown to the operator."""
 
+_PERCENT_HEX = re.compile(r'%[0-9A-F]{2}')
+
 type Choice = Literal['approve', 'approve_session', 'deny']
 type DecisionSource = Literal['operator', 'session', 'unattended']
+
+
+def scrub_secrets(text: str, secrets: Sequence[str]) -> str:
+    """Replace every non-empty secret in *secrets* (raw or URL-encoded, longest first) with ``<redacted>``."""
+    if not secrets:
+        return text
+    needles: set[str] = set()
+    for secret in secrets:
+        if not secret:
+            continue
+        needles.add(secret)
+        for encoded in (quote(secret, safe=''), quote_plus(secret)):
+            needles.add(encoded)
+            needles.add(_PERCENT_HEX.sub(lambda match: match.group(0).lower(), encoded))
+    for needle in sorted(needles, key=len, reverse=True):
+        text = text.replace(needle, REDACTED)
+    return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +57,9 @@ class WriteAction:
 
     method: str
     url: str
+    """Real request URL, kept strictly in-memory for send-time execution and :meth:`session_key` keying."""
+    url_display: str
+    """The URL with engagement secrets replaced by ``<redacted>``; use for display, prompts, audit, and models."""
     header_names: tuple[str, ...]
     body: str | None
     body_preview: str
@@ -46,12 +69,11 @@ class WriteAction:
     def build(
         cls, method: str, url: str, header_names: Sequence[str], body: str | None, secrets: Sequence[str]
     ) -> WriteAction:
-        preview = body or ''
-        for secret in sorted((s for s in secrets if s), key=len, reverse=True):
-            preview = preview.replace(secret, REDACTED)
+        url_display = scrub_secrets(url, secrets)
+        preview = scrub_secrets(body or '', secrets)
         if len(preview) > BODY_PREVIEW_CHARS:
             preview = preview[:BODY_PREVIEW_CHARS] + f'… ({len(body or "")} chars in all)'
-        return cls(method, url, tuple(sorted(header_names, key=str.lower)), body, preview)
+        return cls(method, url, url_display, tuple(sorted(header_names, key=str.lower)), body, preview)
 
     @property
     def body_sha256(self) -> str | None:
@@ -64,17 +86,17 @@ class WriteAction:
         return (self.method, parts.scheme, (parts.hostname or '').lower(), port, parts.path or '/')
 
     def describe(self) -> str:
-        lines = [f'{self.method} {self.url}']
+        lines = [f'{self.method} {self.url_display}']
         if self.header_names:
             lines.append(f'headers: {", ".join(self.header_names)}')
         lines.append(f'body: {self.body_preview}' if self.body else 'body: (none)')
         return '\n'.join(lines)
 
     def audit_args(self) -> dict[str, Any]:
-        """What the audit row records: never the body itself, only its size and hash."""
+        """What the audit row records: scrubbed URL, never the body itself, only its size and hash."""
         return {
             'method': self.method,
-            'url': self.url,
+            'url': self.url_display,
             'header_names': list(self.header_names),
             'body_chars': len(self.body or ''),
             'body_sha256': self.body_sha256,
@@ -121,7 +143,7 @@ def approval_request(action: WriteAction, call_id: str) -> AskUserRequest:
         questions=(
             Question(
                 header='Approve write?',
-                question=f'Send {action.method} {action.url}?',
+                question=f'Send {action.method} {action.url_display}?',
                 options=(
                     QuestionOption(label=APPROVE, description='Send this exact request once.'),
                     QuestionOption(
