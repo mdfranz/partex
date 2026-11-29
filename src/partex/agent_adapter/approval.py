@@ -11,8 +11,10 @@ or non-TTY session) nothing is bound, and every state-changing request is denied
 """
 
 import hashlib
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -31,12 +33,48 @@ type Choice = Literal['approve', 'approve_session', 'deny']
 type DecisionSource = Literal['operator', 'session', 'unattended']
 
 
+def _char_pattern(char: str) -> str:
+    """Regex matching *char* written raw or percent-encoded (either hex case), or ``+`` for a space."""
+    encoded = ''.join('%' + ''.join(f'[{d}{d.lower()}]' for d in f'{byte:02X}') for byte in char.encode())
+    alternatives = [re.escape(char), encoded, *([r'\+'] if char == ' ' else [])]
+    return f'(?:{"|".join(alternatives)})'
+
+
+@lru_cache(maxsize=32)
+def _secrets_pattern(secrets: tuple[str, ...]) -> re.Pattern[str] | None:
+    """One pattern for every secret, longest first, each character raw or encoded independently."""
+    unique = sorted({s for s in secrets if s}, key=len, reverse=True)
+    if not unique:
+        return None
+    return re.compile('|'.join(''.join(_char_pattern(c) for c in secret) for secret in unique))
+
+
+def scrub_secrets_counted(text: str, secrets: Sequence[str]) -> tuple[str, int]:
+    """:func:`scrub_secrets`, also returning how many occurrences were replaced."""
+    pattern = _secrets_pattern(tuple(secrets))
+    if pattern is None:
+        return text, 0
+    return pattern.subn(REDACTED, text)
+
+
+def scrub_secrets(text: str, secrets: Sequence[str]) -> str:
+    """Replace every non-empty secret in *secrets* with ``<redacted>``, longest first.
+
+    A secret matches however its characters are written: raw, percent-encoded in either hex case, ``+`` for a
+    space, or any mix of them (httpx keeps ``/`` raw in a query while ``quote`` encodes it, for example).
+    """
+    return scrub_secrets_counted(text, secrets)[0]
+
+
 @dataclass(frozen=True, slots=True)
 class WriteAction:
     """One held state-changing request, as the operator sees it and as approvals are keyed."""
 
     method: str
     url: str
+    """Real request URL, kept strictly in-memory for send-time execution and :meth:`session_key` keying."""
+    url_display: str
+    """The URL with engagement secrets replaced by ``<redacted>``; use for display, prompts, audit, and models."""
     header_names: tuple[str, ...]
     body: str | None
     body_preview: str
@@ -46,12 +84,11 @@ class WriteAction:
     def build(
         cls, method: str, url: str, header_names: Sequence[str], body: str | None, secrets: Sequence[str]
     ) -> WriteAction:
-        preview = body or ''
-        for secret in sorted((s for s in secrets if s), key=len, reverse=True):
-            preview = preview.replace(secret, REDACTED)
+        url_display = scrub_secrets(url, secrets)
+        preview = scrub_secrets(body or '', secrets)
         if len(preview) > BODY_PREVIEW_CHARS:
             preview = preview[:BODY_PREVIEW_CHARS] + f'… ({len(body or "")} chars in all)'
-        return cls(method, url, tuple(sorted(header_names, key=str.lower)), body, preview)
+        return cls(method, url, url_display, tuple(sorted(header_names, key=str.lower)), body, preview)
 
     @property
     def body_sha256(self) -> str | None:
@@ -64,17 +101,17 @@ class WriteAction:
         return (self.method, parts.scheme, (parts.hostname or '').lower(), port, parts.path or '/')
 
     def describe(self) -> str:
-        lines = [f'{self.method} {self.url}']
+        lines = [f'{self.method} {self.url_display}']
         if self.header_names:
             lines.append(f'headers: {", ".join(self.header_names)}')
         lines.append(f'body: {self.body_preview}' if self.body else 'body: (none)')
         return '\n'.join(lines)
 
     def audit_args(self) -> dict[str, Any]:
-        """What the audit row records: never the body itself, only its size and hash."""
+        """What the audit row records: scrubbed URL, never the body itself, only its size and hash."""
         return {
             'method': self.method,
-            'url': self.url,
+            'url': self.url_display,
             'header_names': list(self.header_names),
             'body_chars': len(self.body or ''),
             'body_sha256': self.body_sha256,
@@ -121,7 +158,7 @@ def approval_request(action: WriteAction, call_id: str) -> AskUserRequest:
         questions=(
             Question(
                 header='Approve write?',
-                question=f'Send {action.method} {action.url}?',
+                question=f'Send {action.method} {action.url_display}?',
                 options=(
                     QuestionOption(label=APPROVE, description='Send this exact request once.'),
                     QuestionOption(
