@@ -369,6 +369,16 @@ class ScopedHttpClient:
         """Number of in-scope requests sent under this client's budget."""
         return self._budget.requests_spent
 
+    def _preview_headers(
+        self, method: str, url: str, *, headers: HeaderInput | None = None, body: str | None = None
+    ) -> Headers:
+        """Compute the wire headers ``request()`` would send (defaults + cookie jar + *headers*) without I/O."""
+        header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
+        built = self._client.build_request(
+            method.upper(), url, headers=header_list or None, content=body.encode() if body else None
+        )
+        return _header_pairs(built.headers)
+
     def _tls_unverified(self, host: str) -> bool:
         """Whether the operator accepted invalid TLS for *host* (engagement ``tls``; never a model choice)."""
         return tls_unverified(self._engagement.tls, host)
@@ -694,3 +704,15 @@ class ScopedHttpClient:
 
     def _carries_secret(self, text: str) -> bool:
         return any(secret in text for secret in self._secrets)
+
+
+def preview_request_headers(
+    client: ScopedHttpClient,
+    method: str,
+    url: str,
+    *,
+    headers: HeaderInput | None = None,
+    body: str | None = None,
+) -> Headers:
+    """Compute the wire headers ``client.request()`` would send without opening a socket."""
+    return client._preview_headers(method, url, headers=headers, body=body)  # pyright: ignore[reportPrivateUsage]
