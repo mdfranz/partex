@@ -393,6 +393,11 @@ async def http_request_batch(ctx: RunContext[TesterDeps], requests: list[BatchRe
     return await _discovery_note(ctx) + frame_untrusted('http_exchange_batch', resolved)
 
 
+def _reuse_fields(reused: list[str]) -> dict[str, Any]:
+    """Audit fields naming the exchanges a check reused instead of sending; empty when it reused none."""
+    return {'reused_probes': len(reused), 'reused_evidence_ids': reused} if reused else {}
+
+
 async def run_check(ctx: RunContext[TesterDeps], check_id: str, refresh: bool = False) -> str:
     """Run a registered partex check against this session and return its findings.
 
@@ -423,15 +428,12 @@ async def run_check(ctx: RunContext[TesterDeps], check_id: str, refresh: bool = 
             raise ModelRetry(hint) from exc
         raise ModelRetry(str(exc)) from exc
     except BudgetExhausted as exc:
-        await _audit(ctx, 'run_check', audit_args, {'refused': 'budget'})
+        await _audit(ctx, 'run_check', audit_args, {'refused': 'budget', **_reuse_fields(reused)})
         raise ToolFailed(f'the engagement request budget is spent: {exc}') from exc
     except CheckFailed as exc:
-        await _audit(ctx, 'run_check', audit_args, {'error': str(exc)})
+        await _audit(ctx, 'run_check', audit_args, {'error': str(exc), **_reuse_fields(reused)})
         raise ToolFailed(str(exc)) from exc
-    audit_result: dict[str, Any] = {'finding_ids': [finding.id for finding in findings]}
-    if reused:
-        audit_result['reused_probes'] = len(reused)
-        audit_result['reused_evidence_ids'] = reused
+    audit_result = {'finding_ids': [finding.id for finding in findings], **_reuse_fields(reused)}
     await _audit(ctx, 'run_check', audit_args, audit_result)
     payload: dict[str, Any] = {'check_id': check_id, 'findings': [_finding_row(f) for f in findings]}
     if reused:

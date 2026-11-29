@@ -563,6 +563,7 @@ async def run_test(
     registry: Mapping[str, Any] | None = None,
     seed_bundle: str | Path | None = None,
     max_seed: int | None = None,
+    refresh: bool = False,
 ) -> TestResult:
     """Run the live path against the engagement at *engagement_path*.
 
@@ -573,7 +574,8 @@ async def run_test(
     Then: baseline capture, seeded probes (in bundle registration order, so active checks'
     ``applies_to`` sees the seeded evidence), active checks in selection
     order, then passive checks over everything captured, evidence committed **at capture time** and findings **per check** —
-    a crash or budget exhaustion keeps everything already paid for (§6.1).
+    a crash or budget exhaustion keeps everything already paid for (§6.1). Active checks reuse matching in-run
+    exchanges unless *refresh* is true; each check that does gets a ``probe_reuse`` audit row.
     """
     registry = installed_checks() if registry is None else registry
     selected = select_live_checks(registry, checks)
@@ -695,15 +697,19 @@ async def run_test(
                     skipped.append(check.check_id)
                     done.add(check.check_id)
                     continue
+                reused: list[str] = []
                 try:
                     if getattr(check, 'role_aware', False):
                         drafts = await check.probe(captured, client, roles=role_client_handles)
+                    elif refresh:
+                        drafts = await check.probe(captured, client)
                     else:
                         probe_client = _ReusingProbeClient(
                             client,
                             scope=engagement.scope,
                             captured=tuple(captured),
                             expected_source=f'capture:{run_id}',
+                            reused=reused,
                         )
                         drafts = await check.probe(captured, probe_client)
                 except BudgetExhausted:
@@ -716,6 +722,14 @@ async def run_test(
                     raise CheckFailed(check.check_id, f'probe failed: {exc}') from exc
                 except Exception as exc:
                     raise CheckFailed(check.check_id, f'raised {type(exc).__name__}: {exc}') from exc
+                finally:
+                    if reused:
+                        await store.record_tool_call(
+                            run_id,
+                            'probe_reuse',
+                            {'check_id': check.check_id},
+                            {'reused_probes': len(reused), 'reused_evidence_ids': reused},
+                        )
                 committed = _finalize([check], [drafts], captured)
                 await store.commit_findings(run_id, committed)
                 findings.extend(committed)
@@ -1018,6 +1032,9 @@ class _ReusingProbeClient:
 
     *captured* must be a snapshot taken before the probe starts: a check that repeats a request on purpose
     (rate-limit, consistency, replay) has to reach the target, not get its own earlier response back.
+    A request is sent afresh when its latest match is a 429 or 5xx, when a state-changing request was captured
+    after that match, or once this probe has attempted one itself. Reused IDs are appended to *reused* as they
+    happen, so the caller still has them if the probe fails partway.
     """
 
     def __init__(
@@ -1027,12 +1044,14 @@ class _ReusingProbeClient:
         scope: Scope,
         captured: tuple[Evidence, ...],
         expected_source: str,
+        reused: list[str],
     ) -> None:
         self._client = client
         self._scope = scope
         self._captured = captured
         self._expected_source = expected_source
-        self.reused_evidence_ids: list[str] = []
+        self._reused = reused
+        self._wrote = False
 
     async def request(
         self,
@@ -1044,7 +1063,10 @@ class _ReusingProbeClient:
     ) -> HttpEvidence:
         verb = method.upper()
         check_url(self._scope, url)
-        if verb in SAFE_METHODS and verb in self._scope.allowed_methods:
+        if verb not in SAFE_METHODS:
+            # Set before sending: a write that fails may still have reached the target.
+            self._wrote = True
+        elif not self._wrote and verb in self._scope.allowed_methods:
             want_url = _normalize_probe_url(url)
             want_headers = _normalize_probe_headers(
                 preview_request_headers(self._client, verb, url, headers=headers, body=body)
@@ -1054,13 +1076,18 @@ class _ReusingProbeClient:
                 if not isinstance(item, HttpEvidence) or item.source != self._expected_source:
                     continue
                 req = item.http.request
+                if req.method.upper() not in SAFE_METHODS:
+                    break  # anything older predates a state change
                 if (
                     req.method.upper() == verb
                     and _normalize_probe_url(req.url) == want_url
                     and _normalize_probe_headers(req.headers) == want_headers
                     and (req.body or '') == want_body
                 ):
-                    self.reused_evidence_ids.append(item.id)
+                    status = item.http.response.status_code
+                    if status == 429 or status >= 500:
+                        break  # likely transient, and an older success must not stand in for it
+                    self._reused.append(item.id)
                     return item
         return await self._client.request(method, url, headers=headers, body=body)
 
@@ -1258,7 +1285,8 @@ class LiveSession:
         """Run one registered check over this session and commit its new findings; returns all of its findings.
 
         Active checks probe through the session's scoped client, reusing matching in-run exchanges
-        unless *refresh* is true; passive checks review every exchange captured so far. Raises
+        unless *refresh* is true, and appending their evidence IDs to *reused_out* (filled even if the check then
+        fails); passive checks review every exchange captured so far. Raises
         :class:`CheckSelectionError` for an unknown ID, ``BudgetExhausted`` when the budget runs out,
         and :class:`CheckFailed` when the check raises or returns invalid drafts.
         """
@@ -1277,10 +1305,9 @@ class LiveSession:
                         scope=self.engagement.scope,
                         captured=tuple(self.captured),
                         expected_source=f'capture:{self.run_id}',
+                        reused=[] if reused_out is None else reused_out,
                     )
                     drafts = await check.probe(evidence, probe_client)
-                    if reused_out is not None:
-                        reused_out.extend(probe_client.reused_evidence_ids)
             else:
                 drafts = await anyio.to_thread.run_sync(check.review, evidence)
         except BudgetExhausted:

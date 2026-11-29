@@ -1434,6 +1434,41 @@ async def test_run_check_tool_reuses_probes_audits_reuse_and_supports_refresh(
         assert 'reused_probes' not in calls[1].result
 
 
+@pytest.mark.parametrize('outcome', ['budget', 'error'])
+async def test_run_check_audit_keeps_reuse_when_the_check_fails_partway(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, outcome: str
+) -> None:
+    """#270: probes reused before a budget refusal or a crash still reach the ``run_check`` audit row."""
+
+    class ReuseThenFail:
+        check_id = 'reuse-then-fail'
+        version = '1'
+        title = 'Reuse then fail'
+        description = 'Reuses the baseline, then fails.'
+
+        def applies_to(self, evidence: Any) -> bool:
+            return False
+
+        async def probe(self, evidence: Any, client: Any) -> list[Any]:
+            await client.request('GET', target_app.base_url + '/')
+            if outcome == 'error':
+                raise RuntimeError('boom')
+            await client.request('GET', target_app.base_url + '/not-yet-captured')
+            return []
+
+    async with live_session(
+        engagement(tmp_path, target_app, max_requests=1),
+        tmp_store,
+        authorized=True,
+        registry={'reuse-then-fail': ReuseThenFail()},
+    ) as session:
+        await drive(session, tmp_store, [('run_check', {'check_id': 'reuse-then-fail'})])
+        (call,) = [c for c in await tmp_store.tool_calls(session.run_id) if c.tool == 'run_check']
+        assert ('refused' if outcome == 'budget' else 'error') in call.result
+        assert call.result['reused_probes'] == 1
+        assert call.result['reused_evidence_ids'] == [session.captured[0].id]
+
+
 async def test_audit_rows_redact_engagement_secrets_in_urls(
     tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
