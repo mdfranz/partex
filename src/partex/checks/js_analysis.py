@@ -21,10 +21,11 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import tree_sitter
 import tree_sitter_javascript
 
-from ..models import ArtifactEvidence, Evidence, FindingDraft, HttpEvidence, Scope, get_header
+from ..models import ArtifactEvidence, CoverageEntry, Evidence, FindingDraft, HttpEvidence, Scope, get_header
 from ..scope import ScopeViolation, check_url
 
 CHECK_ID = 'js-analysis'
+JS_ANALYSIS_RISK = CHECK_ID
 CHECK_VERSION = '0.3'
 CHECK_TITLE = 'JavaScript Bundle Analysis'
 CHECK_DESCRIPTION = (
@@ -479,6 +480,77 @@ def _without_query(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
 
 
+def _origin_of(url: str) -> str:
+    """Normalized ``scheme://host[:port]`` origin with default HTTP(S) ports elided."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or '').lower()
+    if ':' in host and not host.startswith('['):
+        host = f'[{host}]'
+    default_port = {'http': 80, 'https': 443}.get(scheme)
+    port = parts.port
+    netloc = host if (port is None or port == default_port) else f'{host}:{port}'
+    return f'{scheme}://{netloc}' if scheme and netloc else url
+
+
+def _normalize_script_url(url: str) -> str:
+    """Origin-normalized URL without userinfo, query, or fragment for matching referenced vs captured scripts."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or '').lower()
+    if ':' in host and not host.startswith('['):
+        host = f'[{host}]'
+    default_port = {'http': 80, 'https': 443}.get(scheme)
+    port = parts.port
+    netloc = host if (port is None or port == default_port) else f'{host}:{port}'
+    return urlunsplit((scheme, netloc, parts.path or '/', '', ''))
+
+
+def _first_party_html_scripts(evidence: Sequence[Evidence]) -> dict[str, tuple[list[str], list[str]]]:
+    """Map each origin to ``(referenced_script_urls, html_evidence_ids)`` for same-origin ``<script src>`` tags."""
+    by_origin_urls: dict[str, list[str]] = {}
+    by_origin_seen: dict[str, set[str]] = {}
+    by_origin_ids: dict[str, list[str]] = {}
+    for item in evidence:
+        if not isinstance(item, HttpEvidence):
+            continue
+        response = item.http.response
+        if response.body is None or not 200 <= response.status_code < 300:
+            continue
+        ct = get_header(response.headers, 'content-type')
+        if not _is_html_content_type(ct):
+            continue
+        page_url = item.http.request.url
+        try:
+            page_origin = _origin_of(page_url)
+        except ValueError:
+            continue
+        parser = _ScriptTagParser()
+        parser.feed(response.body)
+        matched_any = False
+        for src in parser.srcs:
+            try:
+                resolved = urljoin(page_url, src)
+                parts = urlsplit(resolved)
+                if parts.scheme.lower() not in {'http', 'https'}:
+                    continue
+                if _origin_of(resolved) != page_origin:
+                    continue
+                normalized = _normalize_script_url(resolved)
+            except ValueError:
+                continue
+            matched_any = True
+            seen = by_origin_seen.setdefault(page_origin, set())
+            if normalized not in seen:
+                seen.add(normalized)
+                by_origin_urls.setdefault(page_origin, []).append(normalized)
+        if matched_any:
+            ids = by_origin_ids.setdefault(page_origin, [])
+            if item.id not in ids:
+                ids.append(item.id)
+    return {origin: (by_origin_urls[origin], by_origin_ids[origin]) for origin in by_origin_urls}
+
+
 def _load_sourcemap(data: bytes) -> dict[str, Any] | None:
     """The source-map JSON object, or ``None`` when *data* is not one.  Parsed once and shared by the readers below."""
     try:
@@ -713,7 +785,109 @@ class JsAnalysisCheck:
     description = CHECK_DESCRIPTION
 
     def applies_to(self, evidence: Sequence[Evidence]) -> bool:
-        return any(_is_js_evidence(item) or _is_sourcemap_evidence(item) for item in evidence)
+        return any(_is_js_evidence(item) or _is_sourcemap_evidence(item) for item in evidence) or bool(
+            _first_party_html_scripts(evidence)
+        )
+
+    def coverage(self, evidence: Sequence[Evidence]) -> list[CoverageEntry]:
+        """Record per-origin JavaScript analysis coverage, including undownloaded first-party scripts (#272)."""
+        html_scripts = _first_party_html_scripts(evidence)
+        captured_js_urls: dict[str, set[str]] = {}
+        unreadable_js_urls: dict[str, set[str]] = {}
+        js_evidence_ids: dict[str, list[str]] = {}
+        evidence_origin: dict[str, str] = {}
+
+        for item in evidence:
+            if _is_js_evidence(item):
+                data, url, _, _ = _read_js_source(item)
+                norm = _normalize_script_url(url)
+                origin = _origin_of(norm)
+                js_evidence_ids.setdefault(origin, []).append(item.id)
+                evidence_origin[item.id] = origin
+                if data is not None:
+                    captured_js_urls.setdefault(origin, set()).add(norm)
+                else:
+                    unreadable_js_urls.setdefault(origin, set()).add(norm)
+            elif _is_sourcemap_evidence(item):
+                map_item = cast(ArtifactEvidence, item)
+                data, _, _, _ = _read_js_source(map_item)
+                if data is not None:
+                    origin = _origin_of(map_item.artifact.url)
+                    js_evidence_ids.setdefault(origin, []).append(item.id)
+                    evidence_origin[item.id] = origin
+
+        all_origins = sorted(set(html_scripts) | set(js_evidence_ids))
+        if not all_origins:
+            return []
+
+        findings_by_origin: Counter[str] = Counter()
+        for draft in self.review(evidence):
+            origins_for_draft = {evidence_origin[eid] for eid in draft.evidence_ids if eid in evidence_origin}
+            for origin in origins_for_draft:
+                findings_by_origin[origin] += 1
+
+        entries: list[CoverageEntry] = []
+        for origin in all_origins:
+            referenced, html_ids = html_scripts.get(origin, ([], []))
+            analyzed_urls = captured_js_urls.get(origin, set())
+            missing = [url for url in referenced if url not in analyzed_urls]
+            origin_js_ids = list(dict.fromkeys(js_evidence_ids.get(origin, [])))
+
+            if missing:
+                listed = ', '.join(_safe_name(url) for url in missing[:MAX_LISTED])
+                more = f' (+{len(missing) - MAX_LISTED} more)' if len(missing) > MAX_LISTED else ''
+                if analyzed_urls:
+                    reason = (
+                        f'{len(analyzed_urls)} first-party script(s) analyzed, but {len(missing)} referenced in HTML '
+                        f'were not downloaded: {listed}{more}; download with download_asset'
+                    )
+                else:
+                    reason = (
+                        f'HTML references {len(missing)} first-party script(s) that were not downloaded: '
+                        f'{listed}{more}; download with download_asset'
+                    )
+                entries.append(
+                    CoverageEntry(
+                        surface=origin,
+                        risk_area=JS_ANALYSIS_RISK,
+                        outcome='needs_follow_up',
+                        source='check_observed',
+                        evidence_ids=list(dict.fromkeys([*origin_js_ids, *html_ids])),
+                        reason=reason,
+                    )
+                )
+            elif unreadable_js_urls.get(origin) and not analyzed_urls:
+                listed = ', '.join(_safe_name(url) for url in sorted(unreadable_js_urls[origin])[:MAX_LISTED])
+                entries.append(
+                    CoverageEntry(
+                        surface=origin,
+                        risk_area=JS_ANALYSIS_RISK,
+                        outcome='needs_follow_up',
+                        source='check_observed',
+                        evidence_ids=origin_js_ids,
+                        reason=f'captured JavaScript artifact(s) could not be read locally: {listed}',
+                    )
+                )
+            else:
+                asset_count = len(analyzed_urls) or len(origin_js_ids)
+                finding_count = findings_by_origin.get(origin, 0)
+                if finding_count:
+                    outcome = 'reported'
+                    reason = f'analyzed {asset_count} JavaScript asset(s) ({finding_count} finding(s) reported)'
+                else:
+                    outcome = 'no_issue_found'
+                    reason = f'analyzed {asset_count} JavaScript asset(s) with no findings'
+                entries.append(
+                    CoverageEntry(
+                        surface=origin,
+                        risk_area=JS_ANALYSIS_RISK,
+                        outcome=outcome,  # pyright: ignore[reportArgumentType]
+                        source='check_observed',
+                        evidence_ids=origin_js_ids,
+                        reason=reason,
+                    )
+                )
+        return entries
 
     def review(self, evidence: Sequence[Evidence]) -> Sequence[FindingDraft]:
         drafts: list[FindingDraft] = []

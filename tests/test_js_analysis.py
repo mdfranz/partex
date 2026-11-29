@@ -759,6 +759,144 @@ def test_source_names_from_a_map_are_cleaned_and_capped_in_findings(tmp_path: Pa
     assert './a.js' in parsed.description and '…' in parsed.description
 
 
+# ── coverage gap for undownloaded first-party scripts (#272) ──────────────────
+
+
+def _html_page(url: str, html: str, *, status: int = 200) -> HttpEvidence:
+    ev = HttpEvidence(
+        id='',
+        source='capture:test',
+        http=HttpExchange(
+            request=HttpRequest(method='GET', url=url, headers=[]),
+            response=HttpResponse(
+                status_code=status, headers=[('Content-Type', 'text/html; charset=utf-8')], body=html
+            ),
+        ),
+    )
+    return ev.model_copy(update={'id': evidence_id(ev)})
+
+
+def test_spa_shell_with_undownloaded_bundle_records_coverage_gap_and_ignores_third_party(tmp_path: Path) -> None:
+    """HTML referencing an undownloaded first-party script produces a ``needs_follow_up`` coverage entry (#272)."""
+    shell = _html_page(
+        'http://192.168.12.1/',
+        (
+            '<!doctype html><html><head>'
+            '<script defer src="./static/js/main.abc123.js"></script>'
+            '<script src="https://cdn.example.net/analytics.js"></script>'
+            '</head><body><div id="root"></div></body></html>'
+        ),
+    )
+    assert js_analysis_check.applies_to([shell]) is True
+    assert list(js_analysis_check.review([shell])) == []
+
+    (entry,) = js_analysis_check.coverage([shell])
+    assert entry.surface == 'http://192.168.12.1'
+    assert entry.risk_area == 'js-analysis'
+    assert entry.outcome == 'needs_follow_up'
+    assert entry.source == 'check_observed'
+    assert entry.evidence_ids == [shell.id]
+    assert 'http://192.168.12.1/static/js/main.abc123.js' in entry.reason
+    assert 'cdn.example.net' not in entry.reason
+
+    # Once the bundle is downloaded (with findings), the same surface/risk_area flips to exercised (reported).
+    bundle = _stored_artifact(
+        tmp_path, b"fetch('/TMI/v1/gateway');", url='http://192.168.12.1/static/js/main.abc123.js'
+    )
+    (after,) = js_analysis_check.coverage([shell, bundle])
+    assert (after.surface, after.risk_area) == (entry.surface, entry.risk_area)
+    assert after.outcome == 'reported'
+    assert after.evidence_ids == [bundle.id]
+
+
+def test_clean_downloaded_bundle_flips_coverage_to_no_issue_found(tmp_path: Path) -> None:
+    """A downloaded bundle with zero findings still flips coverage from ``needs_follow_up`` to ``no_issue_found``."""
+    shell = _html_page('https://app.example.test/', '<html><script src="/static/clean.js"></script></html>')
+    bundle = _stored_artifact(tmp_path, b'console.log("hello");', url='https://app.example.test/static/clean.js')
+    (before,) = js_analysis_check.coverage([shell])
+    assert before.outcome == 'needs_follow_up'
+    (after,) = js_analysis_check.coverage([shell, bundle])
+    assert after.outcome == 'no_issue_found'
+
+
+def test_partial_script_download_lists_only_remaining_undownloaded_scripts(tmp_path: Path) -> None:
+    shell = _html_page(
+        'https://app.example.test/',
+        '<html><script src="/a.js"></script><script src="/b.js"></script></html>',
+    )
+    first = _stored_artifact(tmp_path, b'const x = 1;', url='https://app.example.test/a.js')
+    second = _stored_artifact(tmp_path, b'const y = 2;', url='https://app.example.test/b.js')
+
+    (partial,) = js_analysis_check.coverage([shell, first])
+    assert partial.outcome == 'needs_follow_up'
+    assert 'https://app.example.test/b.js' in partial.reason
+    assert 'https://app.example.test/a.js' not in partial.reason
+
+    (done,) = js_analysis_check.coverage([shell, first, second])
+    assert done.outcome == 'no_issue_found'
+
+
+def test_html_with_only_third_party_scripts_does_not_trigger_js_analysis() -> None:
+    page = _html_page(
+        'https://app.example.test/',
+        '<html><script src="https://cdn.example.net/lib.js"></script></html>',
+    )
+    assert js_analysis_check.applies_to([page]) is False
+    assert js_analysis_check.coverage([page]) == []
+
+
+async def test_live_session_spa_shell_coverage_flips_after_download_asset(tmp_path: Path, tmp_store: RunStore) -> None:
+    """End-to-end #272 acceptance: SPA shell records a coverage gap at session open and flips after ``download_asset``."""
+    import http.server
+    import threading
+
+    spa_html = b'<!doctype html><html><body><div id="root"></div><script src="./static/js/main.deadbeef.js"></script></body></html>'
+    bundle_js = b"fetch('/TMI/v1/gateway?get=all');"
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == '/static/js/main.deadbeef.js':
+                body, ctype = bundle_js, 'application/javascript'
+            else:
+                body, ctype = spa_html, 'text/html; charset=utf-8'
+            self.send_response(200)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+    thread.start()
+    try:
+        port = httpd.server_port
+        eng_dir = tmp_path / 'engagement'
+        eng_dir.mkdir()
+        (eng_dir / 'engagement.json').write_text(_engagement(port).model_dump_json())
+        script_url = f'http://127.0.0.1:{port}/static/js/main.deadbeef.js'
+        async with live_session(eng_dir, tmp_store, authorized=True, checks=('js-analysis',)) as session:
+            before = [c for c in await tmp_store.coverage(session.run_id) if c.risk_area == 'js-analysis']
+            assert len(before) == 1
+            assert before[0].outcome == 'needs_follow_up'
+            assert script_url in before[0].reason
+
+            await session.download_asset(script_url)
+            update = await session.refresh_discovery()
+            assert update is not None and 'js-analysis' in update.checks
+
+            after = [c for c in await tmp_store.coverage(session.run_id) if c.risk_area == 'js-analysis']
+            assert len(after) == 1
+            assert after[0].surface == before[0].surface
+            assert after[0].outcome == 'reported'
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+
+
 def test_a_captured_map_with_a_query_string_still_supersedes_the_bare_finding(tmp_path: Path) -> None:
     bundle = _stored_artifact(
         tmp_path, SOURCEMAP_APP.read_bytes(), url='https://app.example.test/static/sourcemap-app.js'
