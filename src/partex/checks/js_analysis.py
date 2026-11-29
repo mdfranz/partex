@@ -448,6 +448,11 @@ def _read_artifact(item: ArtifactEvidence) -> tuple[bytes | None, str | None]:
     return data, None
 
 
+def read_artifact(item: ArtifactEvidence) -> bytes | None:
+    """The artifact's bytes under the :func:`_read_artifact` rules, or ``None``; shared so checks keep one rule."""
+    return _read_artifact(item)[0]
+
+
 def _read_js_source(item: Evidence) -> tuple[bytes | None, str, bool, str | None]:
     """Return ``(bytes_or_None, url, truncated, read_error)`` for a JS evidence item."""
     if isinstance(item, ArtifactEvidence):

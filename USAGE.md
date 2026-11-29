@@ -64,7 +64,7 @@ The `version-disclosure` check probes for evidence such as:
 - `uv run partex show RUN_ID --format text` prints saved evidence, findings, coverage gaps, and `llm_usage`.
 - `uv run partex reports RUN_ID` lists Markdown reports saved by the agent's `save_report` tool; `uv run partex reports RUN_ID NAME` prints one report (both accept `--db PATH` and `--json`).
 - `./partex.sh --read-only [RUN_ID]` opens a read-only Pax chat session over a saved run with no network traffic (defaults to the most recent usable run if `RUN_ID` is omitted).
-- `./partex.sh --resume [RUN_ID]` continues testing: opens a new live session on the earlier run's recorded target, scope, and authorization (leaving the earlier run unchanged); `-n`, `-R`, `-k`, `-M`/`-w`/`-W`, and model flags apply as usual.
+- `./partex.sh --resume [RUN_ID]` continues testing: opens a new live session on the earlier run's recorded target, latest scope (including accepted amendments), TLS policy, and authorization (leaving the earlier run unchanged). Write methods are not carried over: pass `-M`/`-w`/`-W` again to allow them. `-n`, `-R`, `-k`, and `-a` override the stored budget, rate, TLS policy, and attestation; a target URL or `-N` is refused with `--resume`.
 
 ## Multi-model configuration: analyst, search, and decision models
 
@@ -92,7 +92,7 @@ You can combine providers freely per session or across stages of a run:
 ./partex.sh -m anthropic:claude-sonnet-5-5 --read-only
 
 # Or continue live testing a saved run with another model and overridden limits
-./partex.sh -m anthropic:claude-sonnet-5-5 --resume RUN_ID -k -n 0
+./partex.sh -m anthropic:claude-sonnet-5-5 --resume RUN_ID -n 0
 ```
 
 ### OpenRouter
