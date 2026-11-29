@@ -22,9 +22,10 @@ import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urlsplit
 
-from ..models import Evidence, FindingDraft, HttpEvidence, Severity, get_header
-from .js_analysis import iter_js_sources
+from ..models import ArtifactEvidence, Evidence, FindingDraft, HttpEvidence, Severity, get_header
+from .js_analysis import iter_js_sources, read_artifact
 
 CHECK_ID = 'privacy-signals'
 CHECK_VERSION = '1.1'
@@ -264,21 +265,70 @@ class _Source:
     text: str
 
 
+_TEXT_CONTENT_KINDS = ('html', 'json', 'javascript', 'ecmascript', 'text', 'xml')
+_TEXT_EXTENSIONS = ('.js', '.mjs', '.cjs', '.json', '.html', '.htm', '.xhtml', '.xml', '.txt')
+# Downloaded files are matched on the exact media type: a substring test would let SVG (`image/svg+xml`),
+# zipped Office documents (`application/vnd.openxmlformats-...`) and CSV/CSS through as scannable text.
+_TEXT_MEDIA_TYPES = frozenset(
+    {
+        'text/html',
+        'application/xhtml+xml',
+        'application/json',
+        'text/json',
+        'application/xml',
+        'text/xml',
+        'text/plain',
+        'application/javascript',
+        'application/x-javascript',
+        'text/javascript',
+        'application/ecmascript',
+        'text/ecmascript',
+    }
+)
+
+
+def _is_text_media_type(content_type: str) -> bool:
+    media_type = content_type.split(';', 1)[0].strip().lower()
+    return media_type in _TEXT_MEDIA_TYPES or media_type.endswith('+json')
+
+
+def _is_scannable_artifact(item: ArtifactEvidence) -> bool:
+    """Whether a 2xx downloaded artifact has a text/JSON/HTML/XML/JS media type or, untyped, a text extension."""
+    if not 200 <= item.artifact.status_code < 300:
+        return False
+    content_type = item.artifact.content_type or get_header(item.artifact.headers, 'content-type') or ''
+    if content_type:
+        return _is_text_media_type(content_type)
+    return urlsplit(item.artifact.url).path.lower().endswith(_TEXT_EXTENSIONS)
+
+
 def _sources(evidence: Sequence[Evidence]) -> Iterator[_Source]:
-    """Every readable body worth scanning: JavaScript (inline, downloaded or response) and 2xx HTTP bodies."""
+    """Every readable body worth scanning: JS sources, 2xx text/JSON/HTML/XML artifacts, and 2xx HTTP bodies."""
     seen: set[str] = set()
     for evidence_id, url, data in iter_js_sources(evidence):
         seen.add(evidence_id)
-        yield _Source(evidence_id, url, data.decode('utf-8', 'replace')[:MAX_SCAN_CHARS])
+        if data:
+            yield _Source(evidence_id, url, data.decode('utf-8', 'replace')[:MAX_SCAN_CHARS])
     for item in evidence:
-        if not isinstance(item, HttpEvidence) or item.id in seen:
+        if item.id in seen:
+            continue
+        if isinstance(item, ArtifactEvidence):
+            if not _is_scannable_artifact(item):
+                continue
+            data = read_artifact(item)
+            if data:
+                seen.add(item.id)
+                yield _Source(item.id, item.artifact.url, data.decode('utf-8', 'replace')[:MAX_SCAN_CHARS])
+            continue
+        if not isinstance(item, HttpEvidence):
             continue
         response = item.http.response
         if not 200 <= response.status_code < 300 or not response.body:
             continue
         content_type = (get_header(response.headers, 'content-type') or '').lower()
-        if content_type and not any(kind in content_type for kind in ('html', 'json', 'javascript', 'text', 'xml')):
+        if content_type and not any(kind in content_type for kind in _TEXT_CONTENT_KINDS):
             continue
+        seen.add(item.id)
         yield _Source(item.id, item.http.request.url, response.body[:MAX_SCAN_CHARS])
 
 
