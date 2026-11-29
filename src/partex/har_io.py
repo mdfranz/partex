@@ -56,6 +56,16 @@ _CREDENTIAL_BODY_KEY_RE = re.compile(
 )
 _BOUNDARY_RE = re.compile(r'boundary=(?:"([^"]+)"|([^\s;]+))', re.IGNORECASE)
 _MULTIPART_NAME_RE = re.compile(r'Content-Disposition:\s*form-data;[^\r\n]*?\bname="([^"]+)"', re.IGNORECASE)
+# Raw-text fallback shapes (#294) for the credential-named keys the structured checks miss:
+# ``key=value`` / ``key: value`` pairs (newline-separated ``text/plain`` posts, GraphQL inline
+# arguments, JSON fragments inside strings) and ``<key>value</key>`` XML/SOAP elements. Keys are
+# boundary-anchored so identifiers inside longer words (``authorize``, ``hunter2``) do not fire;
+# values must be non-empty, so a bare ``password=`` is not a credential.
+_RAW_CREDENTIAL_PAIR_RE = re.compile(
+    r'\b(?P<pair_key>[A-Za-z_][\w.\-]*)\s*[=:]\s*(?P<pair_val>["\']?[^"\'\s<>]+)'
+    r'|<\s*(?P<tag_key>[A-Za-z_][\w.\-:]*)[^>]*>\s*(?P<tag_val>[^<]+?)\s*</\s*[A-Za-z_]',
+    re.IGNORECASE,
+)
 _BINARY_MIME_PREFIXES = ('image/', 'audio/', 'video/')
 _BINARY_MIMES = frozenset({'application/octet-stream', 'application/pdf', 'application/zip', 'application/gzip'})
 _TEXT_PART_KINDS = ('text/', 'json', 'xml', 'javascript', 'x-www-form-urlencoded')
@@ -356,8 +366,30 @@ def _json_has_secret(value: Any) -> bool:
     return False
 
 
+def _raw_text_has_secret(body: str) -> bool:
+    """Raw-text fallback of :func:`_body_has_secret`: shapes the structured checks miss (#294).
+
+    Scans for credential-named keys in ``key=value`` / ``key: value`` pairs and
+    ``<key>value</key>`` elements, reusing :data:`_CREDENTIAL_BODY_KEY_RE` for the key match.
+    Over-marking is acceptable: a false positive redacts a body in exports, a false negative
+    leaks a credential.
+    """
+    for match in _RAW_CREDENTIAL_PAIR_RE.finditer(body):
+        key = match.group('pair_key') or match.group('tag_key')
+        value = match.group('pair_val') if match.group('pair_key') else match.group('tag_val')
+        if key and _CREDENTIAL_BODY_KEY_RE.search(key) and value and value.strip():
+            return True
+    return False
+
+
 def _body_has_secret(body: str) -> bool:
-    """Whether a captured request body appears to carry credentials (password, token, secret, CSRF)."""
+    """Whether a captured request body appears to carry credentials (password, token, secret, CSRF).
+
+    Structured checks first — JSON keys, multipart part names, urlencoded pairs — then the
+    :func:`_raw_text_has_secret` fallback for XML/SOAP, inline-GraphQL, and ``text/plain``
+    bodies (#294). A multipart body whose part names are benign no longer short-circuits the
+    fallback, so a credential inside a part's value is still marked.
+    """
     stripped = body.strip()
     if stripped.startswith(('{', '[')):
         try:
@@ -367,14 +399,13 @@ def _body_has_secret(body: str) -> bool:
         else:
             if _json_has_secret(parsed):
                 return True
-    multipart_names = _MULTIPART_NAME_RE.findall(body)
-    if multipart_names:
-        return any(_CREDENTIAL_BODY_KEY_RE.search(name) for name in multipart_names)
+    if any(_CREDENTIAL_BODY_KEY_RE.search(name) for name in _MULTIPART_NAME_RE.findall(body)):
+        return True
     if '=' in body:
         for key, val in urllib.parse.parse_qsl(body, keep_blank_values=True):
             if _CREDENTIAL_BODY_KEY_RE.search(key) and val:
                 return True
-    return False
+    return _raw_text_has_secret(body)
 
 
 def _secret_fields(exchange: HttpExchange) -> list[str]:
