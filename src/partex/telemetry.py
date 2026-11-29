@@ -12,6 +12,7 @@ default is ``logs/<command>-<UTC time>-<pid>.jsonl`` within the Partex state dir
 
 import json
 import os
+import re
 import sys
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -125,23 +126,41 @@ CONTENT_ATTRIBUTES = frozenset(
 )
 
 
-def keep_target_path(match: ScrubMatch) -> Any:
-    """Keep pre-scrubbed target-request ``path`` and ``query_keys`` out of Logfire's keyword scrubber (#269).
+PATH_REDACTED = '[redacted]'  # the marker ScopedHttpClient._trace_value uses in the same attribute
+_ROUTE_SEGMENT_RE = re.compile(r'[A-Za-z][A-Za-z._-]{0,39}|v\d{1,3}')
+"""A path segment that reads as a route word (``authorize``, ``link-secret.js``, ``v1``), not a value."""
 
-    ``ScopedHttpClient._request_span`` already checks every path and query parameter name against registered
-    secrets (raw and percent-decoded) and drops all query values. Without this callback, Logfire replaces
-    paths like ``/api/oauth/authorize`` or ``/link-secret.js`` with ``[Scrubbed due to 'auth']`` / ``'secret'``.
+
+def scrub_target_path(path: str) -> str:
+    """Keep the route words of a target path and redact everything that could be a value.
+
+    Matrix parameters (``;jsessionid=...``) are always redacted, and so is any segment that is not a short
+    route word: IDs, tokens, JWTs, hex digests. ``/api/oauth/authorize`` stays readable, while
+    ``/api/session/eyJhbGci...`` becomes ``/api/session/[redacted]``.
+    """
+    segments: list[str] = []
+    for segment in path.split('/'):
+        base, has_params, _ = segment.partition(';')
+        kept = base if not base or _ROUTE_SEGMENT_RE.fullmatch(base) else PATH_REDACTED
+        segments.append(kept + (f';{PATH_REDACTED}' if has_params else ''))
+    return '/'.join(segments)
+
+
+def keep_target_path(match: ScrubMatch) -> Any:
+    """Relax Logfire's keyword scrubber for target-request ``target_path`` / ``target_query_keys`` only (#269).
+
+    ``ScopedHttpClient._request_span`` already redacts registered secrets in the path and drops every query
+    value, but tokens learned at runtime are not registered. So instead of blanking the whole path whenever a
+    keyword such as ``auth`` or ``secret`` matches, keep its route words and redact anything value-like
+    (:func:`scrub_target_path`). Query parameter *names* are kept as-is. Every other attribute, including a
+    plain ``path`` from another library's span, keeps Logfire's default scrubbing.
     """
     path = match.path
-    if (
-        len(path) >= 2
-        and path[0] in {'attributes', 'message'}
-        and path[1] == 'path'
-        and isinstance(match.value, str)
-        and match.value.startswith('/')
-    ):
-        return match.value
-    if len(path) >= 2 and path[0] == 'attributes' and path[1] == 'query_keys':
+    if len(path) < 2 or path[0] not in {'attributes', 'message'}:
+        return None
+    if path[1] == 'target_path' and isinstance(match.value, str) and match.value.startswith('/'):
+        return scrub_target_path(match.value)
+    if path[0] == 'attributes' and path[1] == 'target_query_keys':
         return match.value
     return None
 
@@ -158,8 +177,8 @@ def configure_telemetry(*, log_path: Path | None, remote: bool, service_version:
     """Configure Logfire once for the process: the local JSONL log, and remote export only if *remote*.
 
     With *content*, model and tool content skips the default scrubber (see :data:`CONTENT_ATTRIBUTES`).
-    Target-request ``path`` and ``query_keys`` are pre-scrubbed by ``ScopedHttpClient`` and skip keyword
-    scrubbing in all modes (#269).
+    Target-request ``target_path`` keeps its route words and ``target_query_keys`` its names in all modes
+    (:func:`keep_target_path`, #269).
 
     Never ``instrument_httpx()``: the target client carries engagement credentials.
     """

@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from urllib.parse import quote
 
+import anyio
 import httpx2
 import logfire
 import pytest
@@ -438,7 +439,11 @@ async def test_target_spans_use_default_local_log_without_sensitive_request_data
 
     records = [json.loads(line) for line in raw_log.splitlines()]
     caller = next(record for record in records if record['name'] == 'test caller')
-    spans = [record for record in records if record['name'] == 'target request {method} {scheme}://{host}:{port}{path}']
+    spans = [
+        record
+        for record in records
+        if record['name'] == 'target request {method} {scheme}://{host}:{port}{target_path}'
+    ]
     assert len(spans) == 2
     for span, (method, path, query_keys, evidence_id) in zip(
         spans,
@@ -447,7 +452,14 @@ async def test_target_spans_use_default_local_log_without_sensitive_request_data
     ):
         assert span['parent_span_id'] == caller['span_id']
         attrs = span['attributes']
-        assert (attrs['run_id'], attrs['method'], attrs['scheme'], attrs['host'], attrs['port'], attrs['path']) == (
+        assert (
+            attrs['run_id'],
+            attrs['method'],
+            attrs['scheme'],
+            attrs['host'],
+            attrs['port'],
+            attrs['target_path'],
+        ) == (
             run_id,
             method,
             'http',
@@ -455,7 +467,7 @@ async def test_target_spans_use_default_local_log_without_sensitive_request_data
             target_server.port,  # pyright: ignore[reportAttributeAccessIssue]
             path,
         )
-        assert json.loads(attrs['query_keys']) == query_keys
+        assert json.loads(attrs['target_query_keys']) == query_keys
         assert (attrs['status_code'], attrs['evidence_id']) == (200, evidence_id)
 
     for secret in (
@@ -485,8 +497,8 @@ async def test_target_span_omits_exception_details_and_refused_requests(
     (span,) = in_memory_span_exporter.get_finished_spans()
     assert span.attributes is not None and span.attributes['request_failed'] is True
     assert span.attributes['error_type'] == 'ConnectError'
-    assert span.attributes['path'] == '/api/x'
-    assert json.loads(str(span.attributes['query_keys'])) == ['value']
+    assert span.attributes['target_path'] == '/api/x'
+    assert json.loads(str(span.attributes['target_query_keys'])) == ['value']
     assert 'fixture-private-query' not in json.dumps(dict(span.attributes))
     assert not span.events
     assert span.status.status_code == StatusCode.ERROR
@@ -519,8 +531,8 @@ async def test_target_spans_distinguish_scheme_port_and_query_keys_without_value
             sp.attributes['scheme'],
             sp.attributes['host'],
             sp.attributes['port'],
-            sp.attributes['path'],
-            json.loads(str(sp.attributes['query_keys'])),
+            sp.attributes['target_path'],
+            json.loads(str(sp.attributes['target_query_keys'])),
             sp.attributes['logfire.msg'],
         )
         for sp in spans
@@ -580,10 +592,14 @@ async def test_target_span_keeps_auth_and_secret_named_paths_with_default_scrubb
     records = [
         json.loads(line)
         for line in raw_log.splitlines()
-        if json.loads(line)['name'] == 'target request {method} {scheme}://{host}:{port}{path}'
+        if json.loads(line)['name'] == 'target request {method} {scheme}://{host}:{port}{target_path}'
     ]
-    assert [r['attributes']['path'] for r in records] == ['/api/oauth/authorize', '/link-secret.js', '[redacted]']
-    assert json.loads(records[0]['attributes']['query_keys']) == ['client_secret']
+    assert [r['attributes']['target_path'] for r in records] == [
+        '/api/oauth/authorize',
+        '/link-secret.js',
+        '[redacted]',
+    ]
+    assert json.loads(records[0]['attributes']['target_query_keys']) == ['client_secret']
     assert '/api/oauth/authorize' in records[0]['attributes']['logfire.msg']
     assert '/link-secret.js' in records[1]['attributes']['logfire.msg']
     assert 'drop-me' not in raw_log and secret_val not in raw_log
@@ -699,3 +715,43 @@ async def test_control_character_text_is_refused(target_server: object) -> None:
     async with _stub_client(target_server, lambda request: httpx2.Response(200, content=payload)) as client:
         evidence = await client.request('GET', _url(target_server))
     assert (evidence.http.response.body, evidence.http.response.body_note) == (None, 'refused')
+
+
+async def test_default_scrubbing_redacts_unregistered_tokens_in_target_paths(
+    target_server: object, tmp_path: Path
+) -> None:
+    """Route words survive, but runtime tokens that were never registered as secrets do not (#290 review)."""
+    log_path = tmp_path / 'tokens.jsonl'
+    configure_telemetry(log_path=log_path, remote=False, service_version='test')
+    jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl'
+    try:
+        async with _stub_client(target_server, lambda request: httpx2.Response(200, text='ok')) as client:
+            await client.request('GET', _url(target_server, f'/api/session/{jwt}'))
+            await client.request('GET', _url(target_server, '/app;jsessionid=8F3A2B9C1D'))
+        raw_log = log_path.read_text()
+    finally:
+        logfire.configure(send_to_logfire=False, console=False)
+    paths = [
+        json.loads(line)['attributes']['target_path']
+        for line in raw_log.splitlines()
+        if json.loads(line)['name'].startswith('target request ')
+    ]
+    assert paths == ['/api/session/[redacted]', '/app;[redacted]']
+    assert jwt not in raw_log and '8F3A2B9C1D' not in raw_log
+
+
+async def test_cancelled_request_is_not_marked_as_an_error(
+    target_server: object, in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    async def hang(request: httpx2.Request) -> httpx2.Response:
+        await anyio.sleep(10)
+        return httpx2.Response(200)
+
+    async with _stub_client(target_server, hang) as client:
+        with anyio.move_on_after(0.05):
+            await client.request('GET', _url(target_server, '/slow'))
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.attributes is not None and span.attributes['request_cancelled'] is True
+    assert 'error_type' not in span.attributes
+    assert span.status.status_code != StatusCode.ERROR

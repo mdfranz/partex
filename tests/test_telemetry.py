@@ -233,3 +233,18 @@ def test_bind_run_id_attaches_baggage_to_nested_spans(in_memory_span_exporter: I
     spans = in_memory_span_exporter.get_finished_spans()
     assert [sp.name for sp in spans] == ['inner', 'outer']
     assert all(sp.attributes is not None and sp.attributes.get('run_id') == 'run_baggage_test' for sp in spans)
+
+
+def test_keep_target_path_only_relaxes_target_span_attributes() -> None:
+    """A plain ``path`` attribute from any other span keeps Logfire's default scrubbing (#290 review)."""
+    from logfire import ScrubMatch
+
+    from partex.telemetry import keep_target_path
+
+    def match(*path: str | int, value: object) -> ScrubMatch:
+        return ScrubMatch(path=path, value=value, pattern_match=None)  # pyright: ignore[reportArgumentType]
+
+    assert keep_target_path(match('attributes', 'path', value='/home/op/api_key_prod.txt')) is None
+    assert keep_target_path(match('attributes', 'query_keys', value='["token"]')) is None
+    assert keep_target_path(match('attributes', 'target_path', value='/api/oauth/authorize')) == '/api/oauth/authorize'
+    assert keep_target_path(match('attributes', 'target_query_keys', value='["token"]')) == '["token"]'
