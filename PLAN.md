@@ -798,7 +798,7 @@ CREATE TABLE verifications (
 );
 CREATE TABLE tool_calls (         -- actions only: target sends/refusals, write_approval, scope_amend,
                                   --   tls_verify_disabled, download_asset, run_check, web_search,
-                                  --   save_report, initial_probe (read-only lookups are spans only)
+                                  --   save_report, initial_probe, probe_reuse (read-only lookups are spans only)
   run_id TEXT NOT NULL REFERENCES runs,
   call_id TEXT NOT NULL,          -- "tc_" + uuid4
   tool TEXT NOT NULL,

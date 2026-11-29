@@ -63,7 +63,9 @@ class PassiveCheck(Protocol):
 class ActiveCheck(Protocol):
     """Live probe check — sends traffic through the scoped ``TargetClient``.
 
-    ``probe`` is async because the client is (anyio); the engine awaits it.
+    ``probe`` is async because the client is (anyio); the engine awaits it. Unless the check is ``role_aware``
+    or the caller asked for a refresh, ``client.request`` may answer a safe-method request with a matching
+    exchange captured before the probe started, sending nothing.
     Active checks produce findings that may carry a ``verify_recipe`` for later
     replayable verification.
 
