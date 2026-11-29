@@ -152,11 +152,12 @@ def test_urls_file_without_any_url_is_refused(tmp_path: Path) -> None:
 
 RESUME_RUN = 'run_' + 'b' * 32
 RESUME_SCOPE = (
-    '{"hosts":["app.test"],"path_prefixes":["/"],"exclusions":[],"ports":[443],"max_rps":2,"max_requests":50}'
+    '{"hosts":["app.test"],"path_prefixes":["/"],"exclusions":[],"ports":[443],"max_rps":2,"max_requests":50,'
+    '"allowed_methods":["GET","HEAD","OPTIONS","POST","DELETE"],"max_write_requests":10}'
 )
 
 
-def _resume_db(tmp_path: Path) -> Path:
+def _resume_db(tmp_path: Path, *, scope_snapshot: str | None = None, tls_hosts: list[str] | None = None) -> Path:
     import json
     import sqlite3
 
@@ -165,38 +166,121 @@ def _resume_db(tmp_path: Path) -> Path:
         conn.execute(
             'CREATE TABLE engagements (id TEXT, name TEXT, base_url TEXT, scope TEXT, attestation TEXT, operator TEXT)'
         )
-        conn.execute('CREATE TABLE runs (id TEXT, engagement_id TEXT)')
+        conn.execute('CREATE TABLE runs (id TEXT, engagement_id TEXT, scope_snapshot TEXT)')
+        conn.execute('CREATE TABLE tool_calls (run_id TEXT, call_id TEXT, tool TEXT, args TEXT, result TEXT)')
         conn.execute(
             'INSERT INTO engagements VALUES (?, ?, ?, ?, ?, ?)',
             ('eng_1', 'app.test', 'https://app.test', RESUME_SCOPE, 'I own app.test', 'op'),
         )
-        conn.execute('INSERT INTO runs VALUES (?, ?)', (RESUME_RUN, 'eng_1'))
-        conn.execute('INSERT INTO runs VALUES (?, ?)', ('run_' + 'c' * 32, None))
+        conn.execute('INSERT INTO runs VALUES (?, ?, ?)', (RESUME_RUN, 'eng_1', scope_snapshot))
+        conn.execute('INSERT INTO runs VALUES (?, ?, ?)', ('run_' + 'c' * 32, None, None))
+        if tls_hosts is not None:
+            conn.execute(
+                'INSERT INTO tool_calls VALUES (?, ?, ?, ?, ?)',
+                (
+                    RESUME_RUN,
+                    'c1',
+                    'tls_verify_disabled',
+                    json.dumps({'hosts': tls_hosts, 'all_in_scope_hosts': False}),
+                    '{"verified": false}',
+                ),
+            )
     assert json.loads(RESUME_SCOPE)
     return db
 
 
-def test_resume_rebuilds_the_engagement_and_continues_from_the_run(tmp_path: Path) -> None:
-    """--resume starts a new agent session on the run's stored engagement; -n and -k override it (#253)."""
-    db = _resume_db(tmp_path)
+def _resume(
+    tmp_path: Path, db: Path, *args: str, env: dict[str, str] | None = None
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    """Run ``partex.sh -d DB --resume ...`` against a stub uv; return the result and the agent call + engagement."""
     stub = tmp_path / 'uv'  # record the agent call and the engagement it was handed
     log = tmp_path / 'agent.log'
     stub.write_text(f'#!/bin/sh\nif [ "$4" = agent ]; then echo "$@" > {log}; cat "$5/engagement.json" >> {log}; fi\n')
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
-    env = {**os.environ, 'PATH': f'{tmp_path}{os.pathsep}{os.environ["PATH"]}', 'PYDANTIC_AI_GATEWAY_API_KEY': 'k'}
+    full_env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith('PARTEX_')},
+        'PATH': f'{tmp_path}{os.pathsep}{os.environ["PATH"]}',
+        'PYDANTIC_AI_GATEWAY_API_KEY': 'k',
+        **(env or {}),
+    }
     result = subprocess.run(
-        ['bash', str(SCRIPT), '-d', str(db), '--resume', RESUME_RUN, '-k', '-n', '0'],
-        env=env,
+        ['bash', str(SCRIPT), '-d', str(db), *args],
+        env=full_env,
         check=False,
         capture_output=True,
         text=True,
         timeout=30,
     )
+    return result, log.read_text() if log.exists() else ''
+
+
+def test_resume_rebuilds_the_engagement_and_continues_from_the_run(tmp_path: Path) -> None:
+    """--resume starts a new agent session on the run's stored engagement; -n and -k override it (#253)."""
+    result, recorded = _resume(tmp_path, _resume_db(tmp_path), '--resume', RESUME_RUN, '-k', '-n', '0')
     assert result.returncode == 0, result.stderr
-    recorded = log.read_text()
     assert f'--from {RESUME_RUN}' in recorded and '--authorized' in recorded
     assert '"base_url": "https://app.test"' in recorded and '"attestation": "I own app.test"' in recorded
     assert '"max_requests": 0' in recorded and '"verify": false' in recorded
+
+
+def test_resume_never_carries_over_write_authority(tmp_path: Path) -> None:
+    """A stored -M delete scope must not authorize writes in a resumed session unless -M/-w/-W is passed again."""
+    result, recorded = _resume(tmp_path, _resume_db(tmp_path), '--resume', RESUME_RUN)
+    assert result.returncode == 0, result.stderr
+    assert 'allowed_methods' not in recorded and 'max_write_requests' not in recorded
+    assert '--allow-method' not in recorded and '--max-writes' not in recorded
+
+
+def test_resume_uses_the_amended_scope_and_recorded_tls_policy(tmp_path: Path) -> None:
+    snapshot = '{"hosts":["app.test","api.app.test"],"path_prefixes":["/"],"exclusions":[],"ports":[443]}'
+    db = _resume_db(tmp_path, scope_snapshot=snapshot, tls_hosts=['app.test'])
+    result, recorded = _resume(tmp_path, db, '--resume', RESUME_RUN)
+    assert result.returncode == 0, result.stderr
+    assert '"api.app.test"' in recorded
+    assert '"tls": {"verify": false, "insecure_hosts": ["app.test"]}' in recorded
+
+
+def test_resume_without_recorded_tls_policy_verifies_certificates(tmp_path: Path) -> None:
+    result, recorded = _resume(tmp_path, _resume_db(tmp_path), '--resume', RESUME_RUN)
+    assert result.returncode == 0, result.stderr
+    assert '"tls"' not in recorded
+
+
+def test_resume_applies_attestation_and_env_budget_overrides(tmp_path: Path) -> None:
+    result, recorded = _resume(
+        tmp_path,
+        _resume_db(tmp_path),
+        '--resume',
+        RESUME_RUN,
+        '-a',
+        'Re-authorized 2026-11-28',
+        env={'PARTEX_MAX_REQUESTS': '7', 'PARTEX_MAX_RPS': '3'},
+    )
+    assert result.returncode == 0, result.stderr
+    assert '"attestation": "Re-authorized 2026-11-28"' in recorded
+    assert '"max_requests": 7' in recorded and '"max_rps": 3' in recorded
+
+
+@pytest.mark.parametrize(
+    ('extra', 'message'),
+    [(['https://other.test/'], 'recorded target'), (['-N', 'scan.xml'], '-N needs a new session')],
+)
+def test_resume_refuses_a_target_url_or_nmap_import(tmp_path: Path, extra: list[str], message: str) -> None:
+    result, recorded = _resume(tmp_path, _resume_db(tmp_path), '--resume', RESUME_RUN, *extra)
+    assert result.returncode == 2
+    assert message in result.stderr and recorded == ''
+
+
+def test_resume_engagement_reports_an_unreadable_database_without_a_traceback(tmp_path: Path) -> None:
+    result = subprocess.run(
+        ['python3', str(REPO / 'scripts' / 'resume_engagement.py'), str(tmp_path / 'typo.db'), RESUME_RUN],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert result.stderr.startswith('cannot read') and 'Traceback' not in result.stderr
 
 
 def test_resume_refuses_a_run_without_a_stored_engagement(tmp_path: Path) -> None:

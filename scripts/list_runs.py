@@ -21,5 +21,5 @@ for r in runs:
         f'{r.get("requests_spent", 0):>3}  {target}'
     )
 print(
-    f'continue testing: {script} --resume RUN_ID -k   (no RUN_ID = the latest); chat only, no traffic: --read-only RUN_ID'
+    f'continue testing: {script} --resume RUN_ID   (no RUN_ID = the latest); chat only, no traffic: --read-only RUN_ID'
 )

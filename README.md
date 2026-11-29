@@ -143,7 +143,7 @@ To inspect a saved run, copy its ID from `./partex.sh list` and substitute it be
 uv run partex show RUN_ID --format text
 ```
 
-This prints the saved evidence and findings. To open a particular run in chat with no traffic, pass its ID after `--read-only`. To keep testing the same target, pass it after `--resume` (for example `./partex.sh --resume RUN_ID -k -n 0`): partex starts a new session on the run's recorded target, scope and authorization, reads the earlier run, and leaves it unchanged. `-n`, `-R` and `-k` override the stored budget, rate and TLS policy.
+This prints the saved evidence and findings. To open a particular run in chat with no traffic, pass its ID after `--read-only`. To keep testing the same target, pass it after `--resume` (for example `./partex.sh --resume RUN_ID -n 0`): partex starts a new session on the run's recorded target, latest scope (including accepted amendments), TLS policy and authorization, reads the earlier run, and leaves it unchanged. Write methods are not carried over: pass `-M`/`-w`/`-W` again to allow them. `-n`, `-R`, `-k` and `-a` override the stored budget, rate, TLS policy and attestation; a target URL or `-N` is refused with `--resume`.
 
 ## Local state
 

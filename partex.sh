@@ -25,7 +25,8 @@
 #   -f, --from RUN_ID        let the new session read an earlier run [RUN_ID]
 #       --resume [RUN_ID]    continue testing: a new session on the earlier run's target, scope and recorded
 #                            authorization (no target URL or attestation needed), reading that run; the latest
-#                            run if RUN_ID is omitted. -n, -R, -k, -M/-w/-W and the model flags apply as usual [RUN_ID]
+#                            run if RUN_ID is omitted. Keeps the run's scope amendments and TLS policy; write
+#                            methods are NOT carried over (pass -M/-w/-W again). -n, -R, -k, -a override [RUN_ID]
 #       --read-only [RUN_ID] chat on an earlier run with no traffic and no target URL [CHAT_ONLY=1, RUN_ID]
 #   -k, --insecure           accept invalid TLS certificates (self-signed, expired, mismatch) for the target
 #                            [PARTEX_INSECURE=1]; recorded on the run, never available to the model
@@ -85,7 +86,7 @@ LIST=
 INSECURE=${PARTEX_INSECURE:+1}
 RESUME=${CHAT_ONLY:+1}
 READ_ONLY=${CHAT_ONLY:+1}
-MAX_REQUESTS_SET= MAX_RPS_SET=
+MAX_REQUESTS_SET=${PARTEX_MAX_REQUESTS:+1} MAX_RPS_SET=${PARTEX_MAX_RPS:+1}  # --resume: override the stored budget/rate
 NO_TUI=${NO_TUI:-}
 MAX_REQUESTS=${PARTEX_MAX_REQUESTS:-50}
 MAX_RPS=${PARTEX_MAX_RPS:-2}
@@ -192,6 +193,8 @@ print(runs[-1]["id"] if runs else "")')
   if [[ -n $READ_ONLY ]]; then
     exec uv run --quiet partex chat "$RUN_ID" --db "$DB" --model "$MODEL" ${ROUTE:+--gateway-route "$ROUTE"}
   fi
+  [[ -z $TARGET_URL ]] || { echo "--resume continues the run's recorded target; drop $TARGET_URL (or start a new session without --resume)" >&2; exit 2; }
+  [[ -z $NMAP_FILE ]] || { echo "--resume keeps the run's recorded scope; -N needs a new session and attestation" >&2; exit 2; }
   TARGET_URL=$(python3 "$SCRIPT_DIR/scripts/resume_engagement.py" "$DB" "$RUN_ID" --target) || exit 1
   echo "continuing $RUN_ID on $TARGET_URL (a new run; the earlier one stays unchanged)"
 fi
@@ -255,7 +258,8 @@ json_str() { python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[
 TLS_JSON=; [[ -z $INSECURE ]] || TLS_JSON='"tls": {"verify": false},'
 if [[ -n $RESUME ]]; then
   python3 "$SCRIPT_DIR/scripts/resume_engagement.py" "$DB" "$RUN_ID" ${MAX_REQUESTS_SET:+--max-requests "$MAX_REQUESTS"} \
-    ${MAX_RPS_SET:+--max-rps "$MAX_RPS"} ${INSECURE:+--insecure} > "$eng/engagement.json" || exit 1
+    ${MAX_RPS_SET:+--max-rps "$MAX_RPS"} ${INSECURE:+--insecure} ${ATTESTATION:+--attestation "$ATTESTATION"} \
+    > "$eng/engagement.json" || exit 1
 else
 cat > "$eng/engagement.json" <<JSON
 {
