@@ -37,6 +37,7 @@ from ..models_config import (
 )
 from ..probes import plan_seed_probes, plan_summary, seed_lines
 from ..storage import RunReader, RunStore, run_artifact_dir
+from ..telemetry import bind_run_id
 from .approval import WriteGate
 from .decide import ChoiceSpec, DecisionResult, DecisionRunner, frame_decision_excerpt
 from .reviewer import BRIEFING_PROMPT, build_reviewer_agent
@@ -144,27 +145,28 @@ async def run_chat(
     async with await RunReader.open(db_path) as reader:
         await reader.get_run(run_id)  # unknown run → StoreError(run-not-found) before any model call or UI
         deps = ReviewDeps(run_id=run_id, reader=reader)
-        summary = await brief(model, deps, console, model_settings=safety) if briefing else None
-        await _pause_on(summary, console)
-        agent = build_reviewer_agent(model, briefing=summary, skills=skills, model_settings=safety)
-        # Pax stores conversations, input history, and telemetry beside its settings database.
-        chat_dir = db_path.with_name(f'{db_path.name}.clai2')
-        chat_dir.mkdir(mode=0o700, exist_ok=True)
-        targets_control = await TargetsControl.for_reader(reader, run_id)
-        token = current_targets.set(targets_control)
-        try:
-            await chat(
-                agent,
-                deps=deps,
-                load_plugins=True,
-                store=SettingsStore(chat_dir / 'config.db'),
-                builtin_plugins=(PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),),
-                console=console,
-                settings=CHAT_SETTINGS,
-                usage_limits=UsageLimits(request_limit=request_limit),
-            )
-        finally:
-            current_targets.reset(token)
+        with bind_run_id(run_id):
+            summary = await brief(model, deps, console, model_settings=safety) if briefing else None
+            await _pause_on(summary, console)
+            agent = build_reviewer_agent(model, briefing=summary, skills=skills, model_settings=safety)
+            # Pax stores conversations, input history, and telemetry beside its settings database.
+            chat_dir = db_path.with_name(f'{db_path.name}.clai2')
+            chat_dir.mkdir(mode=0o700, exist_ok=True)
+            targets_control = await TargetsControl.for_reader(reader, run_id)
+            token = current_targets.set(targets_control)
+            try:
+                await chat(
+                    agent,
+                    deps=deps,
+                    load_plugins=True,
+                    store=SettingsStore(chat_dir / 'config.db'),
+                    builtin_plugins=(PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),),
+                    console=console,
+                    settings=CHAT_SETTINGS,
+                    usage_limits=UsageLimits(request_limit=request_limit),
+                )
+            finally:
+                current_targets.reset(token)
 
 
 async def run_agent(

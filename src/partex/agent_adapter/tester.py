@@ -394,21 +394,30 @@ async def http_request_batch(ctx: RunContext[TesterDeps], requests: list[BatchRe
     return await _discovery_note(ctx) + frame_untrusted('http_exchange_batch', resolved)
 
 
-async def run_check(ctx: RunContext[TesterDeps], check_id: str) -> str:
+def _reuse_fields(reused: list[str]) -> dict[str, Any]:
+    """Audit fields naming the exchanges a check reused instead of sending; empty when it reused none."""
+    return {'reused_probes': len(reused), 'reused_evidence_ids': reused} if reused else {}
+
+
+async def run_check(ctx: RunContext[TesterDeps], check_id: str, refresh: bool = False) -> str:
     """Run a registered partex check against this session and return its findings.
 
-    Active checks probe the target through the same scoped client; passive checks review every
-    exchange captured so far in this session. Findings are validated and stored by partex; this is
-    the only way to record a finding.
+    Active checks probe the target through the same scoped client (reusing matching in-run exchanges
+    unless *refresh* is true); passive checks review every exchange captured so far in this session.
+    Findings are validated and stored by partex; this is the only way to record a finding.
 
     Args:
         check_id: A registered check ID (for example ``header-security`` or ``version-disclosure``), never a rule
             or finding title: a rule such as ``error-page-disclosure`` is reported by its owning check
             (``version-disclosure``), so run that.
+        refresh: If True, force active checks to re-send probes instead of reusing matching in-run
+            exchanges (default False).
     """
     session = ctx.deps.session
+    audit_args: dict[str, Any] = {'check_id': check_id, 'refresh': True} if refresh else {'check_id': check_id}
+    reused: list[str] = []
     try:
-        findings = await session.run_check(check_id)
+        findings = await session.run_check(check_id, refresh=refresh, reused_out=reused)
     except CheckSelectionError as exc:
         name = check_id.strip()
         owner = RULE_OWNERS.get(name)
@@ -420,13 +429,17 @@ async def run_check(ctx: RunContext[TesterDeps], check_id: str) -> str:
             raise ModelRetry(hint) from exc
         raise ModelRetry(str(exc)) from exc
     except BudgetExhausted as exc:
-        await _audit(ctx, 'run_check', {'check_id': check_id}, {'refused': 'budget'})
+        await _audit(ctx, 'run_check', audit_args, {'refused': 'budget', **_reuse_fields(reused)})
         raise ToolFailed(f'the engagement request budget is spent: {exc}') from exc
     except CheckFailed as exc:
-        await _audit(ctx, 'run_check', {'check_id': check_id}, {'error': str(exc)})
+        await _audit(ctx, 'run_check', audit_args, {'error': str(exc), **_reuse_fields(reused)})
         raise ToolFailed(str(exc)) from exc
-    await _audit(ctx, 'run_check', {'check_id': check_id}, {'finding_ids': [finding.id for finding in findings]})
-    return frame_untrusted('check_result', {'check_id': check_id, 'findings': [_finding_row(f) for f in findings]})
+    audit_result = {'finding_ids': [finding.id for finding in findings], **_reuse_fields(reused)}
+    await _audit(ctx, 'run_check', audit_args, audit_result)
+    payload: dict[str, Any] = {'check_id': check_id, 'findings': [_finding_row(f) for f in findings]}
+    if reused:
+        payload['reused_probes'] = len(reused)
+    return frame_untrusted('check_result', payload)
 
 
 async def download_asset(ctx: RunContext[TesterDeps], path: str, headers: dict[str, str] | None = None) -> str:

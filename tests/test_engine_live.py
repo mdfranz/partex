@@ -5,22 +5,27 @@ socket block stays armed.  Refusals and aborts are asserted to leave the app's
 request log untouched — no bytes on the wire.
 """
 
+import http.server
 import importlib.util
+import json
+import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
 
+from partex.checks import TargetClient
 from partex.engine import (
     CheckFailed,
     CheckSelectionError,
     default_live_checks,
     installed_checks,
+    live_session,
     order_for_live_run,
     run_test,
     select_live_checks,
 )
-from partex.models import HttpEvidence
+from partex.models import Evidence, FindingDraft, HttpEvidence
 from partex.storage import RunStore
 
 # tmp_store comes from the root conftest's pytest_plugins (registered there by #8).
@@ -500,3 +505,334 @@ async def test_a_bad_coverage_hook_fails_the_run_like_a_bad_draft(
         registry={'bad-coverage': BadCoverage()},
     )
     assert result.state == 'checks_failed' and 'check_observed' in (result.error or '')
+
+
+async def test_live_session_run_check_reuses_captured_probes_and_refresh_forces_resend(
+    target_app: object, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    """#270: active checks reuse matching in-run exchanges by default and re-send only with refresh=True."""
+    async with live_session(
+        engagement_dir(tmp_path, target_app), tmp_store, authorized=True, checks=('version-disclosure',)
+    ) as session:
+        initial_requests = len(target_app.requests)  # pyright: ignore[reportAttributeAccessIssue]
+        initial_spent = session.requests_spent
+        assert initial_requests == 3  # baseline GET / + GET /robots.txt + GET /partex-nonexistent-probe-0
+
+        reused: list[str] = []
+        second_findings = await session.run_check('version-disclosure', reused_out=reused)
+        assert len(target_app.requests) == initial_requests  # pyright: ignore[reportAttributeAccessIssue]
+        assert session.requests_spent == initial_spent
+        assert len(reused) == 2
+        assert {f.id for f in second_findings} == {f.id for f in session.findings}
+
+        reused_refresh: list[str] = []
+        await session.run_check('version-disclosure', refresh=True, reused_out=reused_refresh)
+        assert reused_refresh == []
+        assert len(target_app.requests) == initial_requests + 2  # pyright: ignore[reportAttributeAccessIssue]
+        assert session.requests_spent == initial_spent + 2
+
+
+async def test_probe_reuse_respects_auth_headers_and_cookie_jar_changes(tmp_path: Path, tmp_store: RunStore) -> None:
+    """#270: probe reuse requires matching request headers (Authorization and client cookie jar)."""
+    import http.server
+    import threading
+
+    hits: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        server_version = 'FixtureTarget/2.3.1'
+        sys_version = ''
+
+        def do_GET(self) -> None:
+            hits.append(self.path)
+            if self.path == '/set-cookie':
+                self.send_response(200)
+                self.send_header('Set-Cookie', 'sid=session2; Path=/')
+                self.send_header('Content-Length', '2')
+                self.end_headers()
+                self.wfile.write(b'ok')
+                return
+            self.send_response(200 if self.path in ('/', '/robots.txt') else 404)
+            self.send_header('Content-Type', 'text/plain')
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'ok')
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+    thread.start()
+    try:
+        eng_dir = tmp_path / 'cookie-eng'
+        eng_dir.mkdir()
+        (eng_dir / 'engagement.json').write_text(
+            __import__('json').dumps(
+                {
+                    'schema_version': 1,
+                    'target': {'name': 'cookie-app', 'base_url': f'http://127.0.0.1:{port}'},
+                    'scope': {
+                        'hosts': ['127.0.0.1'],
+                        'path_prefixes': ['/'],
+                        'ports': [port],
+                        'max_rps': 64,
+                        'max_requests': 50,
+                    },
+                    'authorization': {'attestation': 'local loopback fixture', 'operator': 'test'},
+                }
+            )
+        )
+        async with live_session(eng_dir, tmp_store, authorized=True, checks=()) as session:
+            # An authenticated GET /robots.txt must NOT satisfy unauthenticated version-disclosure probes.
+            await session.request('GET', f'http://127.0.0.1:{port}/robots.txt', headers={'Authorization': 'Bearer tok'})
+            hits.clear()
+
+            reused_first: list[str] = []
+            await session.run_check('version-disclosure', reused_out=reused_first)
+            assert reused_first == []
+            assert len(hits) == 2
+
+            # Second unauthenticated run reuses both probes.
+            reused_second: list[str] = []
+            await session.run_check('version-disclosure', reused_out=reused_second)
+            assert len(reused_second) == 2
+            assert len(hits) == 2
+
+            # Updating the client cookie jar changes outbound headers -> next run re-probes instead of stale reuse.
+            await session.request('GET', f'http://127.0.0.1:{port}/set-cookie')
+            hits.clear()
+            reused_after_cookie: list[str] = []
+            await session.run_check('version-disclosure', reused_out=reused_after_cookie)
+            assert reused_after_cookie == []
+            assert len(hits) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+class ListProbe:
+    """Active check that sends ``(method, url)`` calls in order."""
+
+    version = '1'
+    title = 'List probe'
+    description = 'Sends a list of requests.'
+
+    def __init__(self, check_id: str, *calls: tuple[str, str]) -> None:
+        self.check_id = check_id
+        self.calls = calls
+
+    def applies_to(self, evidence: Sequence[Evidence]) -> bool:
+        return True
+
+    async def probe(self, evidence: Sequence[Evidence], client: TargetClient) -> list[FindingDraft]:
+        for method, url in self.calls:
+            await client.request(method, url)
+        return []
+
+
+@pytest.fixture
+def flaky_app() -> Iterator[tuple[str, int, list[str], list[int]]]:
+    """Loopback server answering GET with ``status[0]`` and POST with 200; yields ``(url, port, hits, status)``."""
+    hits: list[str] = []
+    status = [200]
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _reply(self, code: int) -> None:
+            hits.append(f'{self.command} {self.path}')
+            self.send_response(code)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'ok')
+
+        def do_GET(self) -> None:
+            self._reply(status[0])
+
+        def do_POST(self) -> None:
+            self._reply(200)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+    thread.start()
+    try:
+        yield f'http://127.0.0.1:{port}', port, hits, status
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def flaky_engagement(tmp_path: Path, url: str, port: int) -> Path:
+    directory = tmp_path / 'flaky-eng'
+    directory.mkdir()
+    (directory / 'engagement.json').write_text(
+        json.dumps(
+            {
+                'schema_version': 1,
+                'target': {'name': 'flaky-app', 'base_url': url},
+                'scope': {
+                    'hosts': ['127.0.0.1'],
+                    'path_prefixes': ['/'],
+                    'ports': [port],
+                    'max_rps': 64,
+                    'max_requests': 50,
+                },
+                'authorization': {'attestation': 'local loopback fixture', 'operator': 'test'},
+            }
+        )
+    )
+    return directory
+
+
+@pytest.mark.parametrize('failure', [429, 503])
+async def test_probe_reuse_resends_after_a_transient_failure(
+    flaky_app: tuple[str, int, list[str], list[int]], tmp_path: Path, tmp_store: RunStore, failure: int
+) -> None:
+    """#270: a 429/5xx is never replayed, nor skipped over in favour of an older success."""
+    url, port, hits, status = flaky_app
+    check = ListProbe('one', ('GET', f'{url}/x'))
+    async with live_session(
+        flaky_engagement(tmp_path, url, port), tmp_store, authorized=True, registry={'one': check}
+    ) as session:
+        await session.run_check('one')  # an older success
+        status[0] = failure
+        await session.run_check('one', refresh=True)
+        status[0] = 200
+        counts: list[int] = []
+        for _ in range(3):
+            before = len(hits)
+            await session.run_check('one')
+            counts.append(len(hits) - before)
+        assert counts == [1, 0, 0]
+
+
+async def test_probe_reuse_is_dropped_after_a_write(
+    flaky_app: tuple[str, int, list[str], list[int]], tmp_path: Path, tmp_store: RunStore
+) -> None:
+    """#270: nothing captured before a state-changing request is reused, including within the writing probe."""
+    url, port, hits, _ = flaky_app
+    registry = {
+        'read': ListProbe('read', ('GET', f'{url}/x')),
+        'write-read': ListProbe('write-read', ('POST', f'{url}/w'), ('GET', f'{url}/x')),
+    }
+    async with live_session(
+        flaky_engagement(tmp_path, url, port),
+        tmp_store,
+        authorized=True,
+        registry=registry,
+        allow_methods=('POST',),
+        max_writes=5,
+    ) as session:
+        await session.run_check('read')
+        hits.clear()
+        await session.run_check('write-read')
+        assert hits == ['POST /w', 'GET /x']
+
+        await session.request('POST', f'{url}/w')
+        hits.clear()
+        await session.run_check('read')
+        await session.run_check('read')
+        assert hits == ['GET /x']
+
+
+async def test_run_test_audits_probe_reuse_even_when_the_check_fails_and_refresh_disables_it(
+    flaky_app: tuple[str, int, list[str], list[int]], tmp_path: Path, tmp_store: RunStore
+) -> None:
+    """#270: the batch path records what it reused and can be told to send everything."""
+    url, port, hits, _ = flaky_app
+
+    class ReuseThenFail(ListProbe):
+        async def probe(self, evidence: Sequence[Evidence], client: TargetClient) -> list[FindingDraft]:
+            await super().probe(evidence, client)
+            raise RuntimeError('boom')
+
+    check = ReuseThenFail('reuse-then-fail', ('GET', url))  # the baseline request, so it is reusable
+    directory = flaky_engagement(tmp_path, url, port)
+    for refresh, sends in ((False, 1), (True, 2)):
+        hits.clear()
+        result = await run_test(
+            directory,
+            tmp_store,
+            [check.check_id],
+            authorized=True,
+            registry={check.check_id: check},
+            refresh=refresh,
+        )
+        assert result.state == 'checks_failed' and 'boom' in (result.error or '')
+        assert len(hits) == sends
+        rows = [c for c in await tmp_store.tool_calls(result.run_id) if c.tool == 'probe_reuse']
+        if refresh:
+            assert rows == []
+        else:
+            (row,) = rows
+            assert row.args == {'check_id': check.check_id}
+            assert row.result['reused_probes'] == 1
+
+
+class RepeatingProbe:
+    """Active check that repeats one request on purpose, then varies only the ``Host`` header."""
+
+    check_id = 'repeating-probe'
+    version = '1'
+    title = 'Repeating probe'
+    description = 'Sends deliberate repeats.'
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.evidence_ids: list[str] = []
+
+    def applies_to(self, evidence: Sequence[Evidence]) -> bool:
+        return True
+
+    async def probe(self, evidence: Sequence[Evidence], client: TargetClient) -> list[FindingDraft]:
+        sent = [await client.request('GET', self.url) for _ in range(3)]
+        sent.append(await client.request('GET', self.url, headers={'Host': 'evil.example'}))
+        self.evidence_ids = [item.id for item in sent]
+        return []
+
+
+async def test_live_session_probe_repeats_and_host_overrides_reach_the_target(
+    target_app: object, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    """#270: only exchanges captured before the probe started are reusable, and ``Host`` takes part in matching."""
+    check = RepeatingProbe(f'{target_app.base_url}/robots.txt')  # pyright: ignore[reportAttributeAccessIssue]
+    async with live_session(
+        engagement_dir(tmp_path, target_app),
+        tmp_store,
+        authorized=True,
+        checks=(),
+        registry={check.check_id: check},
+    ) as session:
+        before = len(target_app.requests)  # pyright: ignore[reportAttributeAccessIssue]
+        reused: list[str] = []
+        await session.run_check(check.check_id, reused_out=reused)
+        assert reused == []
+        assert len(target_app.requests) == before + 4  # pyright: ignore[reportAttributeAccessIssue]
+
+        # A re-run may reuse the earlier run's exchanges, each matched on its own Host.
+        host_override_id = check.evidence_ids[-1]
+        await session.run_check(check.check_id, reused_out=reused)
+        assert len(reused) == 4
+        assert check.evidence_ids[-1] == host_override_id
+        assert host_override_id not in check.evidence_ids[:-1]
+        assert len(target_app.requests) == before + 4  # pyright: ignore[reportAttributeAccessIssue]
+
+
+async def test_run_test_probe_repeats_reach_the_target(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+    """#270: the batch path snapshots captured evidence too."""
+    check = RepeatingProbe(f'{target_app.base_url}/robots.txt')  # pyright: ignore[reportAttributeAccessIssue]
+    result = await run_test(
+        engagement_dir(tmp_path, target_app),
+        tmp_store,
+        authorized=True,
+        checks=(check.check_id,),
+        registry={check.check_id: check},
+    )
+    assert result.state != 'checks_failed', result.error
+    assert len(target_app.requests) == 5  # baseline + four probe sends  # pyright: ignore[reportAttributeAccessIssue]

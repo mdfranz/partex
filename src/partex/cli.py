@@ -753,6 +753,7 @@ def _cmd_import_har(args: argparse.Namespace) -> int:
                 'dropped_out_of_scope': result.dropped_out_of_scope,
                 'dropped_hosts': result.dropped_hosts,
                 'dropped_oversize': result.dropped_oversize,
+                'dropped_reasons': result.dropped_reasons,
                 'duplicates': result.duplicates,
             }
         )
@@ -762,8 +763,9 @@ def _cmd_import_har(args: argparse.Namespace) -> int:
         if result.dropped_out_of_scope:
             histogram = ', '.join(f'{host} {count}' for host, count in result.dropped_hosts.items())
             drops.append(f'{result.dropped_out_of_scope} out-of-scope ({histogram})')
-        if result.dropped_oversize:
-            drops.append(f'{result.dropped_oversize} oversize')
+        if result.dropped_reasons:
+            reasons = ', '.join(f'{reason} {count}' for reason, count in result.dropped_reasons.items())
+            drops.append(f'{sum(result.dropped_reasons.values())} unusable ({reasons})')
         if result.duplicates:
             drops.append(f'{result.duplicates} duplicates')
         if drops:
