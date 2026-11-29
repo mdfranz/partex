@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from partex import cli, engine
-from partex.bundle import MANIFEST_NAME, load_bundle
+from partex.bundle import MANIFEST_NAME, MAX_CONTENT_BYTES, load_bundle
 from partex.engine import ReviewResult, run_review, run_test
 from partex.errors import PartexError, ValidationFailed
 from partex.export import IncludeSecretsWarning
@@ -32,11 +32,13 @@ from partex.models import (
     HttpRequest,
     HttpResponse,
     Scope,
+    redact,
 )
 from partex.storage import RunStore
 
 FIXTURES = Path(__file__).parent.parent / 'fixtures'
 FIXTURE_HAR = FIXTURES / 'har' / 'fixture.har'
+CORPUS_DIR = FIXTURES / 'har' / 'corpus'
 VALID_BUNDLE = FIXTURES / 'bundles' / 'valid'
 SECRET = 'Bearer har-test-secret-token'
 FINDING_FIELDS = ('id', 'check_id', 'severity', 'subject', 'title', 'status')
@@ -467,6 +469,199 @@ def test_cli_export_bundle(capsys: pytest.CaptureFixture[str], db: Path, tmp_pat
     code, _out, err = _run_cli(capsys, 'export-bundle', 'run_missing', '--db', str(db), '--out', str(out))
     assert code == 1
     assert 'partex:' in err
+
+
+def test_import_reconstructs_post_data_params_and_marks_secret_body(tmp_path: Path) -> None:
+    """#239: ``postData.params`` reconstructs form/multipart bodies, skips binary uploads, and marks secret bodies."""
+    params_only = har_entry(
+        'https://app.example.test/login',
+        method='POST',
+        request_headers=[('Content-Type', 'application/x-www-form-urlencoded')],
+    )
+    params_only['request']['postData'] = {
+        'mimeType': 'application/x-www-form-urlencoded',
+        'params': [{'name': 'username', 'value': 'alice'}, {'name': 'password', 'value': 'fixture-pass-123'}],
+    }
+
+    empty_text_with_params = har_entry(
+        'https://app.example.test/token',
+        method='POST',
+        request_headers=[('Content-Type', 'application/x-www-form-urlencoded')],
+    )
+    empty_text_with_params['request']['postData'] = {
+        'mimeType': 'application/x-www-form-urlencoded',
+        'text': '',
+        'params': [{'name': 'grant_type', 'value': 'refresh_token'}, {'name': 'refresh_token', 'value': 'tok-xyz'}],
+    }
+
+    multipart_mixed = har_entry(
+        'https://app.example.test/upload',
+        method='POST',
+        request_headers=[('Content-Type', 'multipart/form-data; boundary=----TestBoundary')],
+    )
+    multipart_mixed['request']['postData'] = {
+        'mimeType': 'multipart/form-data; boundary=----TestBoundary',
+        'params': [
+            {'name': 'api_key', 'value': 'fixture-api-key'},
+            {'name': 'avatar', 'fileName': 'avatar.png', 'contentType': 'image/png'},
+        ],
+    }
+
+    binary_only = har_entry(
+        'https://app.example.test/avatar',
+        method='POST',
+        request_headers=[('Content-Type', 'multipart/form-data; boundary=----BinBoundary')],
+    )
+    binary_only['request']['postData'] = {
+        'mimeType': 'multipart/form-data; boundary=----BinBoundary',
+        'params': [{'name': 'file', 'fileName': 'avatar.png', 'contentType': 'image/png'}],
+    }
+
+    non_secret_search = har_entry(
+        'https://app.example.test/search',
+        method='POST',
+        request_headers=[('Content-Type', 'application/x-www-form-urlencoded')],
+    )
+    non_secret_search['request']['postData'] = {
+        'mimeType': 'application/x-www-form-urlencoded',
+        'params': [{'name': 'q', 'value': 'hello world'}, {'name': 'page', 'value': '2'}],
+    }
+
+    oversize_params = har_entry(
+        'https://app.example.test/big-form',
+        method='POST',
+        request_headers=[('Content-Type', 'application/x-www-form-urlencoded')],
+    )
+    oversize_params['request']['postData'] = {
+        'mimeType': 'application/x-www-form-urlencoded',
+        'params': [{'name': 'payload', 'value': 'a' * (MAX_CONTENT_BYTES + 512)}],
+    }
+
+    har = write_har(
+        tmp_path / 'params.har',
+        [params_only, empty_text_with_params, multipart_mixed, binary_only, non_secret_search, oversize_params],
+    )
+    out = tmp_path / 'bundle'
+    result = import_har(har, out)
+    assert result.evidence_count == 6
+
+    loaded = load_bundle(out)
+    by_url = {item.http.request.url: item for item in loaded.evidence if isinstance(item, HttpEvidence)}
+
+    login_ev = by_url['https://app.example.test/login']
+    assert login_ev.http.request.body == 'username=alice&password=fixture-pass-123'
+    assert '$.http.request.body' in login_ev.secret_fields
+    redacted_login = redact(login_ev)
+    assert isinstance(redacted_login, HttpEvidence)
+    assert redacted_login.http.request.body == '<redacted>'
+
+    token_ev = by_url['https://app.example.test/token']
+    assert token_ev.http.request.body == 'grant_type=refresh_token&refresh_token=tok-xyz'
+    assert '$.http.request.body' in token_ev.secret_fields
+
+    upload_ev = by_url['https://app.example.test/upload']
+    assert upload_ev.http.request.body is not None
+    assert 'name="api_key"\r\n\r\nfixture-api-key' in upload_ev.http.request.body
+    assert 'filename="avatar.png"' in upload_ev.http.request.body
+    assert '$.http.request.body' in upload_ev.secret_fields
+
+    assert by_url['https://app.example.test/avatar'].http.request.body is None
+
+    search_ev = by_url['https://app.example.test/search']
+    assert search_ev.http.request.body == 'q=hello+world&page=2'
+    assert search_ev.secret_fields == []
+
+    big_ev = by_url['https://app.example.test/big-form']
+    assert big_ev.http.request.body is not None
+    assert len(big_ev.http.request.body.encode()) == MAX_CONTENT_BYTES
+
+
+def test_import_exporter_corpus_is_byte_comparable_and_deterministic(tmp_path: Path) -> None:
+    """#239: Chrome, Firefox, and Burp fixtures produce byte-identical evidence records and deterministic bundles."""
+    evidence_by_exporter: dict[str, dict[str, bytes]] = {}
+    for exporter in ('chrome', 'firefox', 'burp'):
+        har_path = CORPUS_DIR / f'{exporter}.har'
+        out_a = tmp_path / f'{exporter}-a'
+        out_b = tmp_path / f'{exporter}-b'
+        res = import_har(har_path, out_a)
+        import_har(har_path, out_b)
+        assert bundle_files(out_a) == bundle_files(out_b)
+        assert res.evidence_count == 3
+        assert res.dropped_out_of_scope == 1
+        loaded = load_bundle(out_a)
+        assert len(loaded.evidence) == 3
+        assert not loaded.warnings
+        if exporter == 'chrome':
+            assert res.dropped_reasons == {'invalid_status': 1}
+            manifest = json.loads((out_a / MANIFEST_NAME).read_text())
+            assert '1 unusable (invalid_status 1)' in manifest['target']['notes']
+        else:
+            assert res.dropped_reasons == {}
+        evidence_by_exporter[exporter] = {
+            name: content for name, content in bundle_files(out_a).items() if name.startswith('evidence/')
+        }
+
+    assert evidence_by_exporter['chrome'] == evidence_by_exporter['firefox']
+    assert evidence_by_exporter['chrome'] == evidence_by_exporter['burp']
+    login_post = json.loads(evidence_by_exporter['chrome']['evidence/0002.json'])
+    assert login_post['http']['request']['body'] == 'username=alice&password=fixture-login-pass'
+    assert '$.http.request.body' in login_post['secret_fields']
+
+
+def test_import_drop_reason_histogram_and_cli_summary(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#239: dropped entries record per-reason counts in ImportResult, manifest notes, har-empty, and CLI output."""
+    valid = har_entry('https://app.example.test/ok')
+    bad_method = har_entry('https://app.example.test/bad-method', method='')
+    bad_status = har_entry('https://app.example.test/aborted', status=0)
+    bad_headers = har_entry('https://app.example.test/bad-headers')
+    bad_headers['request']['headers'] = 'not-a-list'
+    long_url = har_entry('https://app.example.test/' + 'a' * (64 * 1024 + 1))
+    many_headers = har_entry(
+        'https://app.example.test/headers', response_headers=[(f'X-H{i}', 'v') for i in range(101)]
+    )
+    oos = har_entry('https://cdn.example.test/lib.js')
+
+    har = write_har(
+        tmp_path / 'drops.har',
+        [valid, bad_method, bad_status, bad_headers, long_url, many_headers, oos],
+    )
+    bundle_dir = tmp_path / 'bundle'
+    result = import_har(har, bundle_dir)
+    assert result.evidence_count == 1
+    assert result.dropped_out_of_scope == 1
+    assert result.dropped_oversize == 2
+    assert result.dropped_reasons == {
+        'invalid_method': 1,
+        'invalid_status': 1,
+        'malformed_headers': 1,
+        'oversize_url': 1,
+        'too_many_headers': 1,
+    }
+    manifest = json.loads((bundle_dir / MANIFEST_NAME).read_text())
+    assert (
+        '5 unusable (invalid_method 1, invalid_status 1, malformed_headers 1, oversize_url 1, too_many_headers 1)'
+        in (manifest['target']['notes'])
+    )
+
+    code, out, _err = _run_cli(capsys, 'import-har', str(har), '--out', str(tmp_path / 'cli-json'))
+    assert code == 0
+    payload = json.loads(out)
+    assert payload['dropped_reasons'] == result.dropped_reasons
+
+    monkeypatch.setattr(cli, '_wants_json', lambda *_a, **_kw: False)
+    code, text_out, _err = _run_cli(capsys, 'import-har', str(har), '--out', str(tmp_path / 'cli-text'))
+    assert code == 0
+    assert (
+        '5 unusable (invalid_method 1, invalid_status 1, malformed_headers 1, oversize_url 1, too_many_headers 1)'
+        in text_out
+    )
+
+    all_dropped = write_har(tmp_path / 'all-dropped.har', [bad_status, bad_headers])
+    with pytest.raises(ValidationFailed, match='invalid_status 1') as excinfo:
+        import_har(all_dropped, tmp_path / 'empty-bundle')
+    assert excinfo.value.rule_code == 'har-empty'
 
 
 def _run_cli(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:

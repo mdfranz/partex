@@ -19,9 +19,10 @@ snapshot (a live run's engagement path may already be gone, e.g. a script's temp
 import base64
 import binascii
 import json
+import re
 import urllib.parse
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, cast
 from warnings import warn
@@ -48,6 +49,17 @@ _EVIDENCE_DIR = 'evidence'
 # Request headers whose values are always credentials in an operator capture, mirroring the live
 # client's blanket marking (target.py `_CREDENTIAL_REQUEST_HEADERS`); response Set-Cookie values too.
 _CREDENTIAL_REQUEST_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie'})
+_CREDENTIAL_BODY_KEY_RE = re.compile(
+    r'(?:pass(?:word|wd|phrase)|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|'
+    r'credential|csrf|xsrf|jwt|bearer|session[_-]?id|auth[_-]?token)|^(?:pass|pwd|otp|totp|mfa|pin|auth)$',
+    re.IGNORECASE,
+)
+_BOUNDARY_RE = re.compile(r'boundary=(?:"([^"]+)"|([^\s;]+))', re.IGNORECASE)
+_MULTIPART_NAME_RE = re.compile(r'Content-Disposition:\s*form-data;[^\r\n]*?\bname="([^"]+)"', re.IGNORECASE)
+_BINARY_MIME_PREFIXES = ('image/', 'audio/', 'video/')
+_BINARY_MIMES = frozenset({'application/octet-stream', 'application/pdf', 'application/zip', 'application/gzip'})
+_TEXT_PART_KINDS = ('text/', 'json', 'xml', 'javascript', 'x-www-form-urlencoded')
+_OVERSIZE_REASONS = frozenset({'oversize_url', 'too_many_headers'})
 
 
 # ── Result types ─────────────────────────────────────────────────────────────
@@ -68,6 +80,8 @@ class ImportResult:
     """Entries skipped for exceeding a bundle cap (URL or header count) before any file was written."""
     duplicates: int
     """Entries skipped as byte-identical to an earlier one (the loader would dedup them anyway)."""
+    dropped_reasons: dict[str, int] = field(default_factory=dict[str, int])
+    """Per-reason counts of in-scope entries dropped before bundle writing (caps and malformed fields)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,60 +225,186 @@ def _har_body(content: Any) -> tuple[str | None, Literal['truncated', 'refused']
     return text, None
 
 
+def _is_binary_mime(mime: str) -> bool:
+    return mime.startswith(_BINARY_MIME_PREFIXES) or mime in _BINARY_MIMES
+
+
+def _reconstruct_post_params(post: dict[str, Any], request_headers: Headers) -> str | None:
+    """Reconstruct a request body from HAR ``postData.params`` when ``text`` is absent.
+
+    Returns ``None`` when there are no usable params or the payload is binary (never invents
+    binary file bytes). Respects :data:`~partex.bundle.MAX_CONTENT_BYTES`.
+    """
+    raw_params = post.get('params')
+    if not isinstance(raw_params, list) or not raw_params:
+        return None
+    params = [cast(dict[str, Any], item) for item in cast(list[Any], raw_params) if isinstance(item, dict)]
+    named = [param for param in params if isinstance(param.get('name'), str)]
+    if not named:
+        return None
+
+    raw_mime = post.get('mimeType')
+    mime_str = raw_mime if isinstance(raw_mime, str) and raw_mime.strip() else ''
+    if not mime_str:
+        for header_name, header_value in request_headers:
+            if header_name.lower() == 'content-type' and header_value.strip():
+                mime_str = header_value
+                break
+    base_mime = mime_str.split(';', 1)[0].strip().lower()
+    if _is_binary_mime(base_mime):
+        return None
+
+    if base_mime == 'multipart/form-data':
+        match = _BOUNDARY_RE.search(mime_str)
+        boundary = (match.group(1) or match.group(2)) if match else '----partex-har-boundary'
+        part_specs: list[tuple[str, str | None, str | None, str, bool]] = []
+        has_text_part = False
+        for param in named:
+            name = cast(str, param['name'])
+            value = param.get('value')
+            file_name = param.get('fileName')
+            part_ctype = param.get('contentType')
+            has_file = isinstance(file_name, str) and bool(file_name)
+            ctype_str = part_ctype.strip() if isinstance(part_ctype, str) and part_ctype.strip() else None
+            binary_part = (has_file and not isinstance(value, str)) or (
+                ctype_str is not None and not any(kind in ctype_str.lower() for kind in _TEXT_PART_KINDS)
+            )
+            if not binary_part:
+                has_text_part = True
+            text_value = '' if binary_part else (value if isinstance(value, str) else '')
+            part_specs.append((name, file_name if has_file else None, ctype_str, text_value, binary_part))
+        if not has_text_part:
+            return None
+        chunks: list[str] = []
+        for name, file_name, ctype_str, text_value, _ in part_specs:
+            safe_name = name.replace('\r', '').replace('\n', '').replace('"', '\\"')
+            disposition = f'Content-Disposition: form-data; name="{safe_name}"'
+            if file_name is not None:
+                safe_file = file_name.replace('\r', '').replace('\n', '').replace('"', '\\"')
+                disposition += f'; filename="{safe_file}"'
+            lines = [f'--{boundary}', disposition]
+            if ctype_str is not None:
+                lines.append(f'Content-Type: {ctype_str}')
+            lines.extend(['', text_value])
+            chunks.append('\r\n'.join(lines) + '\r\n')
+        chunks.append(f'--{boundary}--\r\n')
+        return _capped_text(''.join(chunks))
+
+    pairs: list[tuple[str, str]] = []
+    for param in named:
+        name = cast(str, param['name'])
+        value = param.get('value')
+        file_name = param.get('fileName')
+        if isinstance(file_name, str) and file_name and not isinstance(value, str):
+            continue
+        pairs.append((name, value if isinstance(value, str) else ''))
+    if not pairs:
+        return None
+    return _capped_text(urllib.parse.urlencode(pairs))
+
+
+def _json_has_secret(value: Any) -> bool:
+    if isinstance(value, dict):
+        for key, item in cast(dict[Any, Any], value).items():
+            if isinstance(key, str) and _CREDENTIAL_BODY_KEY_RE.search(key) and item is not None and item != '':
+                return True
+            if _json_has_secret(item):
+                return True
+    elif isinstance(value, list):
+        for item in cast(list[Any], value):
+            if _json_has_secret(item):
+                return True
+    return False
+
+
+def _body_has_secret(body: str) -> bool:
+    """Whether a captured request body appears to carry credentials (password, token, secret, CSRF)."""
+    stripped = body.strip()
+    if stripped.startswith(('{', '[')):
+        try:
+            parsed: Any = json.loads(stripped)
+        except ValueError:
+            pass
+        else:
+            if _json_has_secret(parsed):
+                return True
+    multipart_names = _MULTIPART_NAME_RE.findall(body)
+    if multipart_names:
+        return any(_CREDENTIAL_BODY_KEY_RE.search(name) for name in multipart_names)
+    if '=' in body:
+        for key, val in urllib.parse.parse_qsl(body, keep_blank_values=True):
+            if _CREDENTIAL_BODY_KEY_RE.search(key) and val:
+                return True
+    return False
+
+
 def _secret_fields(exchange: HttpExchange) -> list[str]:
-    """Blanket-mark credential header values, mirroring the live client's policy.
+    """Blanket-mark credential header values and secret-bearing request bodies, mirroring live captures.
 
     An operator capture carries whatever the browser sent and the target issued: request
-    ``Cookie``/``Authorization``/``Proxy-Authorization`` values and every response ``Set-Cookie``
-    value are secrets until proven otherwise, so export/show redaction works unchanged.
+    ``Cookie``/``Authorization``/``Proxy-Authorization`` values, login/credential request bodies,
+    and every response ``Set-Cookie`` value are secrets until proven otherwise, so export/show
+    redaction works unchanged.
     """
     paths: list[str] = []
     for index, (name, _) in enumerate(exchange.request.headers):
         if name.lower() in _CREDENTIAL_REQUEST_HEADERS:
             paths.append(f'$.http.request.headers[{index}][1]')
+    if exchange.request.body and _body_has_secret(exchange.request.body):
+        paths.append('$.http.request.body')
     for index, (name, _) in enumerate(exchange.response.headers):
         if name.lower() == 'set-cookie':
             paths.append(f'$.http.response.headers[{index}][1]')
     return paths
 
 
-def _entry_to_exchange(entry: dict[str, Any]) -> HttpExchange | None:
-    """Build the :class:`~partex.models.HttpExchange` for one HAR entry; ``None`` when unusable.
+def _entry_to_exchange(entry: dict[str, Any]) -> tuple[HttpExchange | None, str | None]:
+    """Build the :class:`~partex.models.HttpExchange` for one HAR entry, or ``(None, drop_reason)``.
 
-    ``None`` means the entry exceeds a bundle cap (oversize URL or header count) — importing it
-    would produce evidence the loader must refuse, so it is dropped with a reported count
-    instead. Malformed structure inside the entry was already rejected by :func:`_read_har`'s
-    looser pass only for the outer shape; field-level problems (non-string method, non-int
-    status) are treated the same way: dropped, not fatal — a real browser HAR never has them,
-    and one bad entry should not cost the operator the whole capture.
+    Drops happen for bundle cap violations (``oversize_url``, ``too_many_headers``) or field-level
+    problems (``invalid_method``, ``invalid_url``, ``invalid_status``, ``malformed_headers``) — a
+    single aborted or malformed entry (such as Chrome's ``status: 0``) is counted by reason instead
+    of failing the whole capture.
     """
     request = entry['request']
     response = entry['response']
     method = request.get('method')
     url = request.get('url')
-    if not isinstance(method, str) or not isinstance(url, str) or not isinstance(response.get('status'), int):
-        return None
-    if _origin(url) is None or len(url.encode()) > MAX_URL_BYTES:
-        return None
+    status = response.get('status')
+    if not isinstance(method, str) or not method.strip():
+        return None, 'invalid_method'
+    if not isinstance(url, str) or _origin(url) is None:
+        return None, 'invalid_url'
+    if isinstance(status, bool) or not isinstance(status, int) or status <= 0:
+        return None, 'invalid_status'
+    if len(url.encode()) > MAX_URL_BYTES:
+        return None, 'oversize_url'
     request_headers = _har_headers(request.get('headers'))
     response_headers = _har_headers(response.get('headers'))
     if request_headers is None or response_headers is None:
-        return None
+        return None, 'malformed_headers'
     if len(request_headers) > MAX_HEADERS or len(response_headers) > MAX_HEADERS:
-        return None
+        return None, 'too_many_headers'
     request_body = request.get('postData')
     body: str | None = None
     if isinstance(request_body, dict):
         post = cast(dict[str, Any], request_body)
         text = post.get('text')
-        if isinstance(text, str):
+        if isinstance(text, str) and text:
             body = _capped_text(text)
+        else:
+            body = _reconstruct_post_params(post, request_headers)
+            if body is None and isinstance(text, str):
+                body = _capped_text(text)
     response_body, body_note = _har_body(response.get('content'))
-    return HttpExchange(
-        request=HttpRequest(method=method, url=url, headers=request_headers, body=body),
-        response=HttpResponse(
-            status_code=response['status'], headers=response_headers, body=response_body, body_note=body_note
+    return (
+        HttpExchange(
+            request=HttpRequest(method=method, url=url, headers=request_headers, body=body),
+            response=HttpResponse(
+                status_code=status, headers=response_headers, body=response_body, body_note=body_note
+            ),
         ),
+        None,
     )
 
 
@@ -307,7 +447,7 @@ def import_har(
 
     kept: list[HttpExchange] = []
     dropped_hosts: Counter[str] = Counter()
-    dropped_oversize = 0
+    dropped_reasons: Counter[str] = Counter()
     duplicates = 0
     seen: set[str] = set()
     for entry in entries:
@@ -319,9 +459,9 @@ def import_har(
                 host = urllib.parse.urlsplit(url).hostname or '<no host>'
             dropped_hosts[host.lower()] += 1
             continue
-        exchange = _entry_to_exchange(entry)
+        exchange, reason = _entry_to_exchange(entry)
         if exchange is None:
-            dropped_oversize += 1
+            dropped_reasons[reason or 'invalid_entry'] += 1
             continue
         probe = HttpEvidence(id='', source='', http=exchange)
         content_id = evidence_id(probe)
@@ -331,9 +471,15 @@ def import_har(
         seen.add(content_id)
         kept.append(exchange)
 
+    dropped_oversize = sum(count for reason, count in dropped_reasons.items() if reason in _OVERSIZE_REASONS)
+
     if not kept:
-        histogram = ', '.join(f'{host} {count}' for host, count in sorted(dropped_hosts.items()))
-        detail = f' ({histogram})' if histogram else ''
+        details: list[str] = []
+        if dropped_hosts:
+            details.append(', '.join(f'{host} {count}' for host, count in sorted(dropped_hosts.items())))
+        if dropped_reasons:
+            details.append(', '.join(f'{reason} {count}' for reason, count in sorted(dropped_reasons.items())))
+        detail = f' ({"; ".join(details)})' if details else ''
         raise ValidationFailed(f'no in-scope HAR entries for target {base_url}{detail}', rule_code='har-empty')
     if len(kept) > MAX_EVIDENCE_FILES:
         raise ValidationFailed(
@@ -346,8 +492,9 @@ def import_har(
     if dropped:
         histogram = ', '.join(f'{host} {count}' for host, count in sorted(dropped_hosts.items()))
         drops.append(f'{dropped} out-of-scope (hosts: {histogram})')
-    if dropped_oversize:
-        drops.append(f'{dropped_oversize} oversize')
+    if dropped_reasons:
+        reason_histogram = ', '.join(f'{reason} {count}' for reason, count in sorted(dropped_reasons.items()))
+        drops.append(f'{sum(dropped_reasons.values())} unusable ({reason_histogram})')
     if duplicates:
         drops.append(f'{duplicates} duplicates')
     if drops:
@@ -386,6 +533,7 @@ def import_har(
         dropped_hosts=dict(sorted(dropped_hosts.items())),
         dropped_oversize=dropped_oversize,
         duplicates=duplicates,
+        dropped_reasons=dict(sorted(dropped_reasons.items())),
     )
 
 
