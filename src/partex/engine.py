@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import anyio
 import anyio.to_thread
@@ -41,6 +41,7 @@ from .engagement import MANIFEST_NAME, check_credentials_available, load_engagem
 from .errors import BudgetExhausted, PartexError, ScopeViolation, ValidationFailed
 from .ids import finding_id
 from .models import (
+    SAFE_METHODS,
     WRITE_METHODS,
     ArtifactEvidence,
     ConfigEvidence,
@@ -49,6 +50,7 @@ from .models import (
     Evidence,
     Finding,
     FindingDraft,
+    Headers,
     HttpEvidence,
     HttpPolicy,
     Scope,
@@ -60,7 +62,7 @@ from .probes import SeedPlan, plan_seed_probes
 from .roles import RoleHandle, role_handles
 from .scope import apply_urls, check_url, entry_url, extend_scope, parse_urls_file, validate_scope
 from .storage import RunState, RunStore, run_artifact_dir
-from .target import DEFAULT_MAX_ASSET_BYTES, RequestBudget, ScopedHttpClient, tls_unverified
+from .target import DEFAULT_MAX_ASSET_BYTES, RequestBudget, ScopedHttpClient, preview_request_headers, tls_unverified
 
 ENTRY_POINT_GROUP = 'partex.checks'
 MAX_DRAFTS_PER_CHECK = 1000
@@ -697,7 +699,13 @@ async def run_test(
                     if getattr(check, 'role_aware', False):
                         drafts = await check.probe(captured, client, roles=role_client_handles)
                     else:
-                        drafts = await check.probe(captured, client)
+                        probe_client = _ReusingProbeClient(
+                            client,
+                            scope=engagement.scope,
+                            captured=captured,
+                            expected_source=f'capture:{run_id}',
+                        )
+                        drafts = await check.probe(captured, probe_client)
                 except BudgetExhausted:
                     # Rule 5: exhaustion ends active work cleanly, not as failure.
                     budget_exhausted = True
@@ -985,6 +993,76 @@ def _is_discovery_source(item: Evidence) -> bool:
     return isinstance(item, ConfigEvidence) and item.config.format.lower() == 'openapi'
 
 
+def _normalize_probe_url(url: str) -> str:
+    """Canonicalize scheme, lowercase host, default port, and non-empty path for probe matching."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or '').lower()
+    if not scheme or not host:
+        return url
+    default_port = {'http': 80, 'https': 443}.get(scheme)
+    port = parts.port
+    bracketed = f'[{host}]' if ':' in host else host
+    netloc = bracketed if (port is None or port == default_port) else f'{bracketed}:{port}'
+    path = parts.path or '/'
+    return urlunsplit((scheme, netloc, path, parts.query, ''))
+
+
+def _normalize_probe_headers(headers: Headers) -> tuple[tuple[str, str], ...]:
+    """Order-insensitive wire header comparison preserving auth/cookie/UA/custom headers."""
+    return tuple(
+        sorted((name.lower(), value) for name, value in headers if name.lower() not in {'host', 'content-length'})
+    )
+
+
+class _ReusingProbeClient:
+    """``TargetClient`` wrapper that reuses matching in-run safe exchanges before sending (#270)."""
+
+    def __init__(
+        self,
+        client: ScopedHttpClient,
+        *,
+        scope: Scope,
+        captured: Sequence[Evidence],
+        expected_source: str,
+    ) -> None:
+        self._client = client
+        self._scope = scope
+        self._captured = captured
+        self._expected_source = expected_source
+        self.reused_evidence_ids: list[str] = []
+
+    async def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: HeaderInput | None = None,
+        body: str | None = None,
+    ) -> HttpEvidence:
+        verb = method.upper()
+        check_url(self._scope, url)
+        if verb in SAFE_METHODS and verb in self._scope.allowed_methods:
+            want_url = _normalize_probe_url(url)
+            want_headers = _normalize_probe_headers(
+                preview_request_headers(self._client, verb, url, headers=headers, body=body)
+            )
+            want_body = body or ''
+            for item in reversed(self._captured):
+                if not isinstance(item, HttpEvidence) or item.source != self._expected_source:
+                    continue
+                req = item.http.request
+                if (
+                    req.method.upper() == verb
+                    and _normalize_probe_url(req.url) == want_url
+                    and _normalize_probe_headers(req.headers) == want_headers
+                    and (req.body or '') == want_body
+                ):
+                    self.reused_evidence_ids.append(item.id)
+                    return item
+        return await self._client.request(method, url, headers=headers, body=body)
+
+
 class LiveSession:
     """One open live run that an operator (through an agent) extends with further requests and checks.
 
@@ -1168,12 +1246,19 @@ class LiveSession:
                 failed=tuple(failed),
             )
 
-    async def run_check(self, check_id: str) -> list[Finding]:
+    async def run_check(
+        self,
+        check_id: str,
+        *,
+        refresh: bool = False,
+        reused_out: list[str] | None = None,
+    ) -> list[Finding]:
         """Run one registered check over this session and commit its new findings; returns all of its findings.
 
-        Active checks probe through the session's scoped client; passive checks review every exchange
-        captured so far. Raises :class:`CheckSelectionError` for an unknown ID, ``BudgetExhausted`` when
-        the budget runs out, and :class:`CheckFailed` when the check raises or returns invalid drafts.
+        Active checks probe through the session's scoped client, reusing matching in-run exchanges
+        unless *refresh* is true; passive checks review every exchange captured so far. Raises
+        :class:`CheckSelectionError` for an unknown ID, ``BudgetExhausted`` when the budget runs out,
+        and :class:`CheckFailed` when the check raises or returns invalid drafts.
         """
         check = self.registry.get(check_id)
         if check is None:
@@ -1182,7 +1267,18 @@ class LiveSession:
         evidence = list(self.captured)
         try:
             if callable(getattr(check, 'probe', None)):
-                drafts = await check.probe(evidence, self.client)
+                if refresh:
+                    drafts = await check.probe(evidence, self.client)
+                else:
+                    probe_client = _ReusingProbeClient(
+                        self.client,
+                        scope=self.engagement.scope,
+                        captured=self.captured,
+                        expected_source=f'capture:{self.run_id}',
+                    )
+                    drafts = await check.probe(evidence, probe_client)
+                    if reused_out is not None:
+                        reused_out.extend(probe_client.reused_evidence_ids)
             else:
                 drafts = await anyio.to_thread.run_sync(check.review, evidence)
         except BudgetExhausted:

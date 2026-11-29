@@ -16,6 +16,7 @@ from partex.engine import (
     CheckSelectionError,
     default_live_checks,
     installed_checks,
+    live_session,
     order_for_live_run,
     run_test,
     select_live_checks,
@@ -500,3 +501,109 @@ async def test_a_bad_coverage_hook_fails_the_run_like_a_bad_draft(
         registry={'bad-coverage': BadCoverage()},
     )
     assert result.state == 'checks_failed' and 'check_observed' in (result.error or '')
+
+
+async def test_live_session_run_check_reuses_captured_probes_and_refresh_forces_resend(
+    target_app: object, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    """#270: active checks reuse matching in-run exchanges by default and re-send only with refresh=True."""
+    async with live_session(
+        engagement_dir(tmp_path, target_app), tmp_store, authorized=True, checks=('version-disclosure',)
+    ) as session:
+        initial_requests = len(target_app.requests)  # pyright: ignore[reportAttributeAccessIssue]
+        initial_spent = session.requests_spent
+        assert initial_requests == 3  # baseline GET / + GET /robots.txt + GET /partex-nonexistent-probe-0
+
+        reused: list[str] = []
+        second_findings = await session.run_check('version-disclosure', reused_out=reused)
+        assert len(target_app.requests) == initial_requests  # pyright: ignore[reportAttributeAccessIssue]
+        assert session.requests_spent == initial_spent
+        assert len(reused) == 2
+        assert {f.id for f in second_findings} == {f.id for f in session.findings}
+
+        reused_refresh: list[str] = []
+        await session.run_check('version-disclosure', refresh=True, reused_out=reused_refresh)
+        assert reused_refresh == []
+        assert len(target_app.requests) == initial_requests + 2  # pyright: ignore[reportAttributeAccessIssue]
+        assert session.requests_spent == initial_spent + 2
+
+
+async def test_probe_reuse_respects_auth_headers_and_cookie_jar_changes(tmp_path: Path, tmp_store: RunStore) -> None:
+    """#270: probe reuse requires matching request headers (Authorization and client cookie jar)."""
+    import http.server
+    import threading
+
+    hits: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        server_version = 'FixtureTarget/2.3.1'
+        sys_version = ''
+
+        def do_GET(self) -> None:
+            hits.append(self.path)
+            if self.path == '/set-cookie':
+                self.send_response(200)
+                self.send_header('Set-Cookie', 'sid=session2; Path=/')
+                self.send_header('Content-Length', '2')
+                self.end_headers()
+                self.wfile.write(b'ok')
+                return
+            self.send_response(200 if self.path in ('/', '/robots.txt') else 404)
+            self.send_header('Content-Type', 'text/plain')
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'ok')
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+    thread.start()
+    try:
+        eng_dir = tmp_path / 'cookie-eng'
+        eng_dir.mkdir()
+        (eng_dir / 'engagement.json').write_text(
+            __import__('json').dumps(
+                {
+                    'schema_version': 1,
+                    'target': {'name': 'cookie-app', 'base_url': f'http://127.0.0.1:{port}'},
+                    'scope': {
+                        'hosts': ['127.0.0.1'],
+                        'path_prefixes': ['/'],
+                        'ports': [port],
+                        'max_rps': 64,
+                        'max_requests': 50,
+                    },
+                    'authorization': {'attestation': 'local loopback fixture', 'operator': 'test'},
+                }
+            )
+        )
+        async with live_session(eng_dir, tmp_store, authorized=True, checks=()) as session:
+            # An authenticated GET /robots.txt must NOT satisfy unauthenticated version-disclosure probes.
+            await session.request('GET', f'http://127.0.0.1:{port}/robots.txt', headers={'Authorization': 'Bearer tok'})
+            hits.clear()
+
+            reused_first: list[str] = []
+            await session.run_check('version-disclosure', reused_out=reused_first)
+            assert reused_first == []
+            assert len(hits) == 2
+
+            # Second unauthenticated run reuses both probes.
+            reused_second: list[str] = []
+            await session.run_check('version-disclosure', reused_out=reused_second)
+            assert len(reused_second) == 2
+            assert len(hits) == 2
+
+            # Updating the client cookie jar changes outbound headers -> next run re-probes instead of stale reuse.
+            await session.request('GET', f'http://127.0.0.1:{port}/set-cookie')
+            hits.clear()
+            reused_after_cookie: list[str] = []
+            await session.run_check('version-disclosure', reused_out=reused_after_cookie)
+            assert reused_after_cookie == []
+            assert len(hits) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

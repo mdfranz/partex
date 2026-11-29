@@ -1405,3 +1405,30 @@ async def test_repeated_identical_calls_are_nudged(tmp_store: RunStore, tmp_path
         result = await agent.run('go', deps=deps, model=model)
     nudges = [p for m in result.all_messages() for p in m.parts if isinstance(p, LoopNudgePart)]
     assert nudges
+
+
+async def test_run_check_tool_reuses_probes_audits_reuse_and_supports_refresh(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#270: run_check tool reuses captured probes, records reuse in audit, and honors refresh=True."""
+    async with live_session(
+        engagement(tmp_path, target_app), tmp_store, authorized=True, checks=('version-disclosure',)
+    ) as session:
+        before_first = len(target_app.requests)
+        first = await drive(session, tmp_store, [('run_check', {'check_id': 'version-disclosure'})])
+        assert len(target_app.requests) == before_first
+        (first_return,) = tool_returns(first.all_messages())
+        assert '"reused_probes": 2' in str(first_return.content)
+
+        second = await drive(session, tmp_store, [('run_check', {'check_id': 'version-disclosure', 'refresh': True})])
+        assert len(target_app.requests) == before_first + 2
+        (second_return,) = tool_returns(second.all_messages())
+        assert 'reused_probes' not in str(second_return.content)
+
+        calls = [c for c in await tmp_store.tool_calls(session.run_id) if c.tool == 'run_check']
+        assert len(calls) == 2
+        assert calls[0].args == {'check_id': 'version-disclosure'}
+        assert calls[0].result['reused_probes'] == 2
+        assert len(calls[0].result['reused_evidence_ids']) == 2
+        assert calls[1].args == {'check_id': 'version-disclosure', 'refresh': True}
+        assert 'reused_probes' not in calls[1].result
