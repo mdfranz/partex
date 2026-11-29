@@ -39,7 +39,7 @@
 #                            [PARTEX_URLS_FILE]. Only those URLs can be requested. <target-url> is then optional: the first
 #                            URL in the file is the baseline target; an explicit one must be listed.
 #       --recursive          with -u or --resume: treat every listed URL as a path prefix (http://foo/ allows all of foo)
-#                            [PARTEX_RECURSIVE=1]
+#                            [PARTEX_RECURSIVE=1, with -u only; a resumed run needs the flag itself]
 #   -N, --nmap-file PATH     import authorized targets from an `nmap -oX` scan file: its open HTTP(S) ports become the
 #                            authorized-URL list (one scheme://host:port/* entry each; everything else is reported and
 #                            skipped), so only scanned host:port targets can be requested [PARTEX_NMAP_FILE]. The session
@@ -88,6 +88,7 @@ ATTESTATION=${PARTEX_ATTESTATION:-}
 URLS_FILE=${PARTEX_URLS_FILE:-}
 NMAP_FILE=${PARTEX_NMAP_FILE:-}
 RECURSIVE=${PARTEX_RECURSIVE:+1}
+RECURSIVE_FLAG=  # --recursive typed on this command line; only that may widen a resumed run's stored URL list
 LIST=
 INSECURE=${PARTEX_INSECURE:+1}
 RESUME=${CHAT_ONLY:+1}
@@ -113,7 +114,7 @@ while [[ $# -gt 0 ]]; do
     -f|--from) RUN_ID=${2?$1 needs a value}; shift 2 ;;
     --resume) RESUME=1; shift; if [[ ${1:-} == run_* ]]; then RUN_ID=$1; shift; fi ;;
     --read-only) RESUME=1 READ_ONLY=1; shift; if [[ ${1:-} == run_* ]]; then RUN_ID=$1; shift; fi ;;
-    --recursive) RECURSIVE=1; shift ;;
+    --recursive) RECURSIVE=1 RECURSIVE_FLAG=1; shift ;;
     -u|--urls-file) URLS_FILE=${2?$1 needs a value}; shift 2 ;;
     -N|--nmap-file) NMAP_FILE=${2?$1 needs a value}; shift 2 ;;
     -k|--insecure) INSECURE=1; shift ;;
@@ -257,8 +258,8 @@ if [[ -z $ATTESTATION && -z $RESUME ]]; then  # a resumed session reuses the run
   read -r -p "Authorization (e.g. 'I own this host and authorize this test, $(date +%F)'): " ATTESTATION
   [[ -n $ATTESTATION ]] || { echo "no authorization given; nothing was sent" >&2; exit 1; }
 fi
-[[ -z $RECURSIVE || -n $URLS_FILE || -n $RESUME ]] || { echo "--recursive needs a URLs file (-u) or --resume" >&2; exit 2; }
-RESUME_RECURSIVE=; [[ -z $URLS_FILE && -n $RECURSIVE ]] && RESUME_RECURSIVE=1
+[[ -z $RECURSIVE || -n $URLS_FILE || -n $RESUME && -n $RECURSIVE_FLAG ]] || { echo "--recursive needs a URLs file (-u) or --resume (typed as a flag: PARTEX_RECURSIVE does not widen a resumed run)" >&2; exit 2; }
+RESUME_RECURSIVE=; [[ -z $URLS_FILE && -n $RECURSIVE_FLAG ]] && RESUME_RECURSIVE=1
 CLI_RECURSIVE=; [[ -n $URLS_FILE && -n $RECURSIVE ]] && CLI_RECURSIVE=1
 [[ $TARGET_URL =~ ^(https?)://([^/:]+)(:([0-9]+))?(/.*)?$ ]] || { echo "bad TARGET_URL: $TARGET_URL" >&2; exit 1; }
 host=${BASH_REMATCH[2]} port=${BASH_REMATCH[4]:-$([[ ${BASH_REMATCH[1]} == https ]] && echo 443 || echo 80)}

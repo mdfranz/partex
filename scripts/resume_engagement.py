@@ -8,7 +8,8 @@ target under the same written authorization; ``--target`` prints only the base U
 
 - Scope is the run's latest scope (``runs.scope_snapshot``, which carries accepted amendments), falling back to
   the engagement's scope at start.
-- ``--recursive`` promotes every entry in ``scope.urls`` to a ``/*`` path prefix (refusing if the run had no URL list).
+- ``--recursive`` promotes the entries in ``scope.urls`` to ``/*`` path prefixes (refusing if the run had no URL
+  list), listing each change on stderr; an entry that cannot be a prefix stays exact.
 - Write authority is never carried over: ``allowed_methods`` and ``max_write_requests`` are dropped, so writes
   come back only when the operator passes ``-M``/``-w``/``-W`` again.
 - TLS: the run's recorded ``tls_verify_disabled`` audit row restores its policy; ``--insecure`` turns
@@ -22,16 +23,8 @@ import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 WRITE_SCOPE_KEYS = ('allowed_methods', 'max_write_requests')
-
-
-def _as_prefix(url: str) -> str:
-    if url.endswith('/*'):
-        return url
-    parts = urlsplit(url)
-    return f'{parts.scheme}://{parts.netloc}{parts.path.rstrip("/")}/*'
 
 
 parser = argparse.ArgumentParser()
@@ -74,9 +67,15 @@ if args.recursive:
     raw_urls: list[str] = scope.get('urls') or []
     if not raw_urls:
         sys.exit(f'{args.run_id} has no authorized URL list to make recursive')
+    from partex.scope import as_prefix  # only here: the other modes need nothing but the standard library
+
     promoted: list[str] = []
     for entry in raw_urls:
-        prefixed = _as_prefix(entry)
+        prefixed = as_prefix(entry)
+        if prefixed not in raw_urls:
+            print(f'--recursive: {entry} -> {prefixed}', file=sys.stderr)
+        elif prefixed == entry and not entry.endswith('/*'):
+            print(f'--recursive: kept exact (cannot be a prefix) {entry}', file=sys.stderr)
         if prefixed not in promoted:
             promoted.append(prefixed)
     scope['urls'] = promoted

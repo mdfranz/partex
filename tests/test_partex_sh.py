@@ -262,6 +262,26 @@ def test_resume_recursive_promotes_stored_urls_to_prefixes(tmp_path: Path) -> No
     )  # engagement.json carries the promoted urls; agent needs --urls-file for --recursive
 
 
+def test_resume_ignores_recursive_from_the_environment(tmp_path: Path) -> None:
+    """Only a typed --recursive may widen a stored URL list; a leftover PARTEX_RECURSIVE must not."""
+    db = _resume_db(tmp_path, scope_snapshot='{"hosts":["app.test"],"urls":["https://app.test/x"]}')
+    result, recorded = _resume(tmp_path, db, '--resume', RESUME_RUN, env={'PARTEX_RECURSIVE': '1'})
+    assert result.returncode == 2 and 'PARTEX_RECURSIVE does not widen' in result.stderr
+    assert recorded == ''
+
+
+def test_resume_recursive_lists_changes_and_keeps_unpromotable_urls_exact(tmp_path: Path) -> None:
+    db = _resume_db(
+        tmp_path,
+        scope_snapshot='{"hosts":["app.test"],"urls":["https://app.test/x","https://app.test/my%20docs"]}',
+    )
+    result, recorded = _resume(tmp_path, db, '--resume', RESUME_RUN, '--recursive')
+    assert result.returncode == 0, result.stderr
+    assert '"urls": ["https://app.test/x/*", "https://app.test/my%20docs"]' in recorded
+    assert 'https://app.test/x -> https://app.test/x/*' in result.stderr
+    assert 'kept exact (cannot be a prefix) https://app.test/my%20docs' in result.stderr
+
+
 def test_resume_recursive_refuses_run_without_urls_list(tmp_path: Path) -> None:
     result, recorded = _resume(tmp_path, _resume_db(tmp_path), '--resume', RESUME_RUN, '--recursive')
     assert result.returncode == 1
