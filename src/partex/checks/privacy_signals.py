@@ -18,16 +18,14 @@ A finding needs at least one *strong* marker; *weak* markers only corroborate.  
 copied into a finding (it can contain a project key); only the marker's label is.
 """
 
-import hashlib
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
 from ..models import ArtifactEvidence, Evidence, FindingDraft, HttpEvidence, Severity, get_header
-from .js_analysis import iter_js_sources
+from .js_analysis import iter_js_sources, read_artifact
 
 CHECK_ID = 'privacy-signals'
 CHECK_VERSION = '1.1'
@@ -269,36 +267,39 @@ class _Source:
 
 _TEXT_CONTENT_KINDS = ('html', 'json', 'javascript', 'ecmascript', 'text', 'xml')
 _TEXT_EXTENSIONS = ('.js', '.mjs', '.cjs', '.json', '.html', '.htm', '.xhtml', '.xml', '.txt')
+# Downloaded files are matched on the exact media type: a substring test would let SVG (`image/svg+xml`),
+# zipped Office documents (`application/vnd.openxmlformats-...`) and CSV/CSS through as scannable text.
+_TEXT_MEDIA_TYPES = frozenset(
+    {
+        'text/html',
+        'application/xhtml+xml',
+        'application/json',
+        'text/json',
+        'application/xml',
+        'text/xml',
+        'text/plain',
+        'application/javascript',
+        'application/x-javascript',
+        'text/javascript',
+        'application/ecmascript',
+        'text/ecmascript',
+    }
+)
+
+
+def _is_text_media_type(content_type: str) -> bool:
+    media_type = content_type.split(';', 1)[0].strip().lower()
+    return media_type in _TEXT_MEDIA_TYPES or media_type.endswith('+json')
 
 
 def _is_scannable_artifact(item: ArtifactEvidence) -> bool:
-    """Whether a 2xx downloaded artifact has a text/JSON/HTML/XML/JS content type or fallback extension."""
+    """Whether a 2xx downloaded artifact has a text/JSON/HTML/XML/JS media type or, untyped, a text extension."""
     if not 200 <= item.artifact.status_code < 300:
         return False
-    content_type = (item.artifact.content_type or get_header(item.artifact.headers, 'content-type') or '').lower()
+    content_type = item.artifact.content_type or get_header(item.artifact.headers, 'content-type') or ''
     if content_type:
-        return any(kind in content_type for kind in _TEXT_CONTENT_KINDS)
+        return _is_text_media_type(content_type)
     return urlsplit(item.artifact.url).path.lower().endswith(_TEXT_EXTENSIONS)
-
-
-def _read_verified_artifact(item: ArtifactEvidence) -> bytes | None:
-    """Read a downloaded artifact only if it sits in ``*.artifacts`` and matches its recorded sha256."""
-    if item.file_path is None:
-        return None
-    path = Path(item.file_path)
-    digest = item.artifact.sha256
-    in_artifacts = path.parent.name.endswith('.artifacts') or (
-        path.parent.parent.name.endswith('.artifacts') and path.parent.name.startswith('run_')
-    )
-    if path.name != digest or not in_artifacts:
-        return None
-    try:
-        data = path.read_bytes()
-    except OSError:
-        return None
-    if hashlib.sha256(data).hexdigest() != digest:
-        return None
-    return data
 
 
 def _sources(evidence: Sequence[Evidence]) -> Iterator[_Source]:
@@ -314,7 +315,7 @@ def _sources(evidence: Sequence[Evidence]) -> Iterator[_Source]:
         if isinstance(item, ArtifactEvidence):
             if not _is_scannable_artifact(item):
                 continue
-            data = _read_verified_artifact(item)
+            data = read_artifact(item)
             if data:
                 seen.add(item.id)
                 yield _Source(item.id, item.artifact.url, data.decode('utf-8', 'replace')[:MAX_SCAN_CHARS])

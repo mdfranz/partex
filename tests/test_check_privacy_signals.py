@@ -10,6 +10,8 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
+import pytest
+
 from partex.checks.privacy_signals import CONSENT_MARKERS, TRACKERS, PrivacySignalsCheck
 from partex.ids import evidence_id
 from partex.models import (
@@ -299,7 +301,31 @@ def test_artifact_evidence_rejects_binary_non_2xx_missing_forged_and_tampered(tm
     assert tampered.file_path is not None
     Path(tampered.file_path).write_bytes(payload)
 
-    rejected = [binary_png, binary_octet, unknown_no_ctype, non_2xx, missing_file, no_file_path, forged, tampered]
+    # Media types that merely contain "xml"/"text" are not text documents to scan (#287 review).
+    svg = _stored_artifact(
+        tmp_path, payload + b' /* svg */', url='https://app.test/i.svg', content_type='image/svg+xml'
+    )
+    xlsx = _stored_artifact(
+        tmp_path,
+        payload + b' /* xlsx */',
+        url='https://app.test/r.xlsx',
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    css = _stored_artifact(tmp_path, payload + b' /* css */', url='https://app.test/s.css', content_type='text/css')
+
+    rejected = [
+        binary_png,
+        binary_octet,
+        unknown_no_ctype,
+        non_2xx,
+        missing_file,
+        no_file_path,
+        forged,
+        tampered,
+        svg,
+        xlsx,
+        css,
+    ]
     assert check.applies_to(rejected) is False
     assert check.review(rejected) == []
 
@@ -327,3 +353,14 @@ def test_mixed_http_and_artifact_evidence_is_order_independent(tmp_path: Path) -
         'consent:no-cmp-signal',
     ]
     assert forward[-1]['evidence_ids'] == sorted([http_gtm.id, js_art.id])
+
+
+@pytest.mark.parametrize(
+    'content_type', ['application/json; charset=utf-8', 'application/ld+json', 'TEXT/HTML', 'text/javascript']
+)
+def test_artifact_text_media_types_with_parameters_or_json_suffix_are_scanned(
+    tmp_path: Path, content_type: str
+) -> None:
+    payload = b'Sentry.init({}); posthog.init("phc_' + b'A' * 24 + b'");'
+    artifact = _stored_artifact(tmp_path, payload, url='https://app.test/config', content_type=content_type)
+    assert check.applies_to([artifact]) is True
