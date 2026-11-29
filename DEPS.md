@@ -12,28 +12,27 @@
 
 | Doc | Boundary |
 |---|---|
-| `PLAN.md` §3.1 | Owns the environment contract (uv, local path sources, dev toolchain). This doc's amendments are **applied** to `PLAN.md` (§1 non-goals, §2 layer rules, §3.1 deps, §5 source convention, §8 CLI, §13.4, §13.6, §15 M7, §16, §17.5, §18); the review questions are resolved in §8 below. |
+| `PLAN.md` §3.1 | Owns the environment contract (uv, hash-pinned PyPI lockfile, 2-day cool-off with Pydantic-stack exemptions, dev toolchain). This doc's amendments are **applied** to `PLAN.md` (§1 non-goals, §2 layer rules, §3.1 deps, §5 source convention, §8 CLI, §13.4, §13.6, §15 M7, §16, §17.5, §18); the review questions are resolved in §8 below. |
 | `RUNTIME.md` | Owns execution environments (Monty Code Mode, microVM deferral). The browser capture harness gained its section there (M7). |
 | `docs/skills/PLAN.md` §4 | Owns slice sequencing. The S1 `api-inventory` skill is the first consumer of the harness's captures. |
 
 ## 2. What the locked stack already provides
 
-Direct dependencies of the local packages `partex` must install anyway (verified against the
-checkout pyprojects, November 2026):
+Direct and transitive packages provided by the locked Pydantic AI / Pax / Monty / Logfire stack (`pyproject.toml` + `uv.lock`):
 
 | Library | Floor | Via | Used by partex for |
 |---|---|---|---|
-| `httpx` | 0.28.1 | `pydantic-ai-pax` (direct, transitional until its own httpx2 migration) | Fallback for `target.py` if the M0 API gate fails (§3.9, §8.1) |
+| `httpx` | 0.28.1 | `pydantic-ai-pax` (direct, transitional until its own httpx2 migration) | Retained by Pax only; M0 API gate passed for `httpx2` (§3.9, §8.1) |
 | `httpx2` | 2.7 | `pydantic-ai-slim`, `pydantic-ai-harness` (direct) | `target.py` scoped client — **decided §8.1**, M0 API gate §3.9 |
 | `anyio` | 4.7.0 | `pydantic-ai-slim` (direct, pinned for cancellation delivery) | Worker task groups, `CapacityLimiter`, `fail_after`, `to_thread` (`PLAN.md` §7.1) |
 | `pydantic` | 2.12 | `pydantic-ai-slim` | All data contracts (`PLAN.md` §5) |
-| `pyyaml` | 6.0.2 | `pydantic-ai-pax` (direct) | `SKILL.md` frontmatter lint (D6) and `format: openapi` `ConfigExcerpt`s, which may be YAML |
+| `pyyaml` | 6.0 | `pydantic-ai-pax` (declared direct in `pyproject.toml`) | `SKILL.md` frontmatter lint (D6) and `format: openapi` `ConfigExcerpt`s, which may be YAML |
 | `referencing` | 0.37.0 | `mcp` (via `pydantic-ai-slim`, declared direct in #153) | JSON Schema / OpenAPI `$ref`, `$id`, `$anchor`, and `$dynamicRef` resolution in `openapi_resolver.py` |
 | `rich` | 14 | `pydantic-ai-pax` (direct) | CLI summary output |
 | `prompt-toolkit` | 3.0.52 | `pydantic-ai-pax` (direct) | `chat` TUI (via Pax) |
-| `logfire[httpx]` | 4.31.0 | `pydantic-ai-pax` (direct) | Opt-in observability (`PLAN.md` §11.1) |
-| `pydantic-monty` family | >=1.5.0,<2 | `pydantic-ai-harness[code-mode]` | Pax Code Mode; required by Pax even when Code Mode is off (`RUNTIME.md`) |
-| `opentelemetry-api` | 1.28.0 | `pydantic-ai-slim` | Tracing surface (already imported by the agent stack) |
+| `logfire` (`logfire-sdk`, `logfire-api`, `logfire-cli`) | >=6.0 | Declared direct + `pydantic-ai-pax` (`logfire[httpx]`) | Default local JSONL span log + opt-in `--logfire` remote observability (`PLAN.md` §11.1) |
+| `pydantic-monty` family | >=1.0.0,<2 | `pydantic-ai-pax`, `pydantic-ai-harness[code-mode]` | Monty `CodeMode` sandbox; required by Pax even when Code Mode is off (`RUNTIME.md`) |
+| `opentelemetry-api` / `opentelemetry-sdk` | 1.28.0 | `pydantic-ai-slim`, `logfire-sdk` | Tracing surface + local `JsonlSpanExporter` (`telemetry.py`) |
 
 **Headline claim (initial baseline, amended by §8.9):** the original v1 milestones (M0–M6)
 targeted zero new direct PyPI dependencies beyond the locked agent stack (`httpx2`, `anyio`,
@@ -127,7 +126,7 @@ No ORM, no migration library; `PRAGMA user_version` per `PLAN.md` §7.
 | Tool | Purpose | Note |
 |---|---|---|
 | `coverage` / `pytest-cov` | The 100% branch target (`PLAN.md` §14) is unachievable without it; §3.1 currently omits it | PyPI, dev-only |
-| `capfire` / `InMemorySpanExporter` | Logfire span assertions in the hermetic suite (`PLAN.md` §14) | From the pydantic-ai checkout; pin as a local path source like the other checkout test fixtures |
+| `capfire` / `InMemorySpanExporter` | Logfire span assertions in the hermetic suite (`PLAN.md` §14) | Provided by locked PyPI `logfire-sdk` (`logfire.testing`) and `opentelemetry-sdk`; exposed in `tests/conftest.py` |
 | `pytest`, `anyio` (plugin), `ruff`, `pyright`, `inline-snapshot` | Already named in §3.1 | Unchanged |
 
 ### 3.9 `target.py` pins `httpx2` (decided §8.1; M0 API gate)
@@ -156,9 +155,14 @@ itself.
 
 ## 4. Supply-chain posture (unchanged, restated)
 
-All `pydantic-*` and `pydantic-monty*` packages resolve from PyPI, pinned with hashes in
+All `pydantic-*`, `pydantic-monty*`, and `logfire*` packages resolve from PyPI, pinned with hashes in
 `uv.lock` and installed with `uv sync --frozen` (issue #13, superseding the local-checkout rule
 of #1; the November 2026 backdoor — `docs/lineage/SOURCES.md` — is why the lockfile hashes are the control).
+`[tool.uv] exclude-newer = "2 days"` enforces a 48-hour PyPI cool-off on every third-party package,
+while `exclude-newer-package` in `pyproject.toml` (#107) exempts only the named Pydantic stack
+(`pydantic-ai-slim`, `pydantic-graph`, `pydantic-ai-harness`, `pydantic-ai-pax`, `pydantic-monty`,
+`pydantic-monty-client`, `pydantic-monty-runtime`, `logfire`, `logfire-sdk`, `logfire-api`,
+`logfire-cli`) so Pydantic releases can be tracked immediately without widening to a global override.
 All third-party deps resolve from the pinned lockfile. Apart from the reviewed `tree-sitter`
 addition (§8.9, #69), `playwright`/`websockets` arrive with the scheduled harness milestone
 (§7), while `ada-url`, PyJWT, and `openapi-core` stay behind their §3 triggers.
@@ -168,11 +172,29 @@ addition (§8.9, #69), `playwright`/`websockets` arrive with the scheduled harne
 `uv.lock` is the single source of truth for the audited versions (issue #13). CI runs
 `uv lock --check` and `uv sync --frozen`, and `scripts/check_greenfield.py` fails the build if
 any locked requirement is unpinned, unhashed, or from a path/VCS/URL source, or if an `artex`
-or `strix` distribution appears. Bumping the stack is an explicit, reviewed `uv.lock` change
-(`uv lock --upgrade-package pydantic-ai-pax`).
+or `strix` distribution appears. Bumping the Pydantic stack is an explicit, reviewed `uv.lock`
+change naming each Pydantic family explicitly (passing only `pydantic-ai-pax` leaves already-satisfied
+sibling packages such as `logfire*` on older versions):
 
-Observed at the switch (2026-11-18): `pydantic-ai-slim` 2.68.0, `pydantic-ai-harness` 0.68.0,
-`pydantic-clai2` 0.68.0 (since renamed `pydantic-ai-pax`), `pydantic-monty` (metapackage, client, runtime) 1.6.0, `httpx2` 2.16.2.
+```sh
+uv lock \
+  --upgrade-package pydantic-ai-slim \
+  --upgrade-package pydantic-graph \
+  --upgrade-package pydantic-ai-harness \
+  --upgrade-package pydantic-ai-pax \
+  --upgrade-package pydantic-monty \
+  --upgrade-package pydantic-monty-client \
+  --upgrade-package pydantic-monty-runtime \
+  --upgrade-package logfire \
+  --upgrade-package logfire-sdk \
+  --upgrade-package logfire-api \
+  --upgrade-package logfire-cli
+uv sync --frozen
+```
+
+Current locked stack (`uv.lock`): `pydantic-ai-slim` 2.76.0, `pydantic-ai-harness` 0.76.0,
+`pydantic-ai-pax` 0.76.0 (formerly `pydantic-clai2`), `pydantic-monty` (metapackage, client, runtime) 1.7.0,
+`logfire` / `logfire-sdk` / `logfire-api` 6.0.1 (`logfire-cli` 0.1.21), `httpx2` 2.16.2.
 
 ## 5. Capture and probe surfaces: three required paths
 

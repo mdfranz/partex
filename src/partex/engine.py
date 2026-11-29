@@ -58,7 +58,7 @@ from .models import (
 from .openapi_resolver import derive_openapi_config_evidence
 from .probes import SeedPlan, plan_seed_probes
 from .roles import RoleHandle, role_handles
-from .scope import apply_urls, check_url, entry_url, extend_scope, parse_urls_file, validate_scope
+from .scope import apply_urls, as_prefix, check_url, entry_url, extend_scope, parse_urls_file, validate_scope
 from .storage import RunState, RunStore, run_artifact_dir
 from .target import DEFAULT_MAX_ASSET_BYTES, RequestBudget, ScopedHttpClient, tls_unverified
 
@@ -1101,7 +1101,16 @@ class LiveSession:
         ordering guarantee as :meth:`extend_scope`).
         """
         before = self.engagement.scope
-        after = apply_urls(before, [*before.urls, *entries])
+        promoted_prefixes = {entry for entry in entries if entry.endswith('/*')}
+        merged: list[str] = []
+        for existing in before.urls:
+            candidate = as_prefix(existing) if as_prefix(existing) in promoted_prefixes else existing
+            if candidate not in merged:
+                merged.append(candidate)
+        for entry in entries:
+            if entry not in merged:
+                merged.append(entry)
+        after = apply_urls(before, merged)
         problems = validate_scope(after)
         if problems:
             raise PartexError(f'imported scope is invalid: {"; ".join(problems)}', rule_code='scope-invalid')

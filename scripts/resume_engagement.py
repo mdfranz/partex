@@ -1,13 +1,14 @@
 """Rebuild an engagement file from an earlier run's stored engagement record; used by ``partex.sh --resume``.
 
 Usage: ``python3 scripts/resume_engagement.py DB RUN_ID [--max-requests N] [--max-rps N] [--insecure]
-[--attestation TEXT] [--target]``
+[--recursive] [--attestation TEXT] [--target]``
 
 Prints the engagement JSON (target, scope, authorization) for a new session that continues testing the same
 target under the same written authorization; ``--target`` prints only the base URL. Reads the database read-only.
 
 - Scope is the run's latest scope (``runs.scope_snapshot``, which carries accepted amendments), falling back to
   the engagement's scope at start.
+- ``--recursive`` promotes every entry in ``scope.urls`` to a ``/*`` path prefix (refusing if the run had no URL list).
 - Write authority is never carried over: ``allowed_methods`` and ``max_write_requests`` are dropped, so writes
   come back only when the operator passes ``-M``/``-w``/``-W`` again.
 - TLS: the run's recorded ``tls_verify_disabled`` audit row restores its policy; ``--insecure`` turns
@@ -21,8 +22,17 @@ import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 WRITE_SCOPE_KEYS = ('allowed_methods', 'max_write_requests')
+
+
+def _as_prefix(url: str) -> str:
+    if url.endswith('/*'):
+        return url
+    parts = urlsplit(url)
+    return f'{parts.scheme}://{parts.netloc}{parts.path.rstrip("/")}/*'
+
 
 parser = argparse.ArgumentParser()
 parser.add_argument('db')
@@ -30,6 +40,7 @@ parser.add_argument('run_id')
 parser.add_argument('--max-requests', type=int)
 parser.add_argument('--max-rps', type=int)
 parser.add_argument('--insecure', action='store_true')
+parser.add_argument('--recursive', action='store_true')
 parser.add_argument('--attestation')
 parser.add_argument('--target', action='store_true')
 args = parser.parse_args()
@@ -59,6 +70,16 @@ if args.max_requests is not None:
     scope['max_requests'] = args.max_requests
 if args.max_rps is not None:
     scope['max_rps'] = args.max_rps
+if args.recursive:
+    raw_urls: list[str] = scope.get('urls') or []
+    if not raw_urls:
+        sys.exit(f'{args.run_id} has no authorized URL list to make recursive')
+    promoted: list[str] = []
+    for entry in raw_urls:
+        prefixed = _as_prefix(entry)
+        if prefixed not in promoted:
+            promoted.append(prefixed)
+    scope['urls'] = promoted
 tls: dict[str, Any] | None = None
 if tls_row is not None:
     recorded: dict[str, Any] = json.loads(tls_row[0])

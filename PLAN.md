@@ -64,9 +64,12 @@ or runtime.
 
 Several initial assumptions in earlier drafts have been explicitly amended as implementation progressed:
 
-1. **PyPI-locked stack instead of sibling checkouts (#13, #16):** `pydantic-*` and `pydantic-monty*`
-   resolve from PyPI via hash-pinned `uv.lock` with a 2-day `exclude-newer` cool-off, never
-   `[tool.uv.sources]` path overrides.
+1. **PyPI-locked stack instead of sibling checkouts (#13, #16, #107):** `pydantic-*`,
+   `pydantic-monty*`, and `logfire*` resolve from PyPI via hash-pinned `uv.lock`, never
+   `[tool.uv.sources]` path overrides. `[tool.uv] exclude-newer = "2 days"` enforces a 48-hour
+   cool-off on third-party PyPI releases, while `exclude-newer-package` in `pyproject.toml`
+   exempts only the named Pydantic stack (`pydantic-ai-*`, `pydantic-graph`, `pydantic-monty*`,
+   `logfire*`) so Pydantic releases can be tracked without cool-off delay.
 2. **Reviewed runtime addition for JS analysis (#69):** Relaxed the "zero new PyPI runtime deps in
    M0–M6" baseline to add `tree-sitter` + `tree-sitter-javascript` for deterministic, non-executing
    JavaScript AST analysis (`DEPS.md` §8.9).
@@ -88,12 +91,14 @@ Several initial assumptions in earlier drafts have been explicitly amended as im
 
 ### Constraints
 
-- Dependent `pydantic-*` packages (`pydantic-ai-slim`, `pydantic-ai-harness`, `pydantic-ai-pax`)
-  resolve from PyPI, pinned with hashes in `uv.lock` and installed with `uv sync --frozen`
-  (issue #13). Given the November 2026 prebuilt-image backdoor in the Artex lineage (see
-  `README.md`), the lockfile hashes and the §13.1 check are the supply-chain control, and the
-  package publishes no prebuilt artifacts; every other dependency (`httpx2`, `rich`,
-  `prompt-toolkit`, etc.) resolves from the same lockfile.
+- Dependent Pydantic stack packages (`pydantic-ai-slim`, `pydantic-graph`, `pydantic-ai-harness`,
+  `pydantic-ai-pax`, `pydantic-monty*`, `logfire*`) resolve from PyPI, pinned with hashes in
+  `uv.lock` and installed with `uv sync --frozen` (issue #13; exempt from the 2-day third-party
+  `exclude-newer` cool-off via `exclude-newer-package`, #107). Given the November 2026
+  prebuilt-image backdoor in the Artex lineage (see `README.md`), the lockfile hashes, the 2-day
+  third-party cool-off, and the §13.1 check are the supply-chain control, and the package publishes
+  no prebuilt artifacts; every other dependency (`httpx2`, `rich`, `prompt-toolkit`, etc.) resolves
+  from the same lockfile.
 - **Authorization is a hard gate, not a convention.** Every live run requires an engagement
   file containing an explicit authorization attestation, and every outbound request passes a
   scope check in the target client (§4.2). There is no code path that sends traffic without
@@ -243,26 +248,29 @@ architectural boundaries in §2 are unchanged (`agent_adapter` is still the only
   generic class syntax, and PEP 649 deferred annotations (so `from __future__ import
   annotations` is never needed). Monty's PyO3 0.30 supports 3.14. Managed with `uv`.
 - A standalone uv project with no `[tool.uv.sources]` or `[tool.uv.overrides]`: direct dependencies
-  carry minimum-version bounds (`pydantic-ai-harness[repair-tool-arguments]` for `json-repair`),
-  and `pydantic-monty` with its exact-pinned client and runtime arrives transitively through
+  carry minimum-version bounds (`logfire>=6.0`, `pydantic-ai-slim[google]`,
+  `pydantic-ai-harness[repair-tool-arguments]` for `json-repair`, `pydantic-ai-pax`), and
+  `pydantic-monty` with its exact-pinned client and runtime arrives transitively through
   `pydantic-ai-pax` as prebuilt wheels (no Rust/Maturin build). Pax requires
-  `pydantic-monty>=1.0.0,<2` even when Code Mode is disabled. Upgrading the stack is an explicit,
-  reviewed `uv.lock` change (`DEPS.md` §4.1).
+  `pydantic-monty>=1.0.0,<2` even when Code Mode is disabled. `[tool.uv] exclude-newer = "2 days"`
+  enforces a 2-day cool-off on third-party packages while `exclude-newer-package` exempts the named
+  Pydantic stack (`pydantic-ai-*`, `pydantic-graph`, `pydantic-monty*`, `logfire*`; #107). Upgrading
+  the stack is an explicit, reviewed `uv.lock` change (`DEPS.md` §4.1).
 - Other runtime dependencies: the target client uses **httpx2** (decided, `DEPS.md` §8.1: the
   HTTP library the `pydantic-ai-slim`/`pydantic-ai-harness` stack builds on throughout;
   pinned via the lockfile). The DNS-rebinding guard and correct SNI + hostname cert
   verification on a pre-resolved address are security-critical; `follow_redirects=False` and
-  a custom transport provide them without hand-rolling sockets/`ssl`. M0 runs the
-  API-equivalence gate on that custom-transport surface (§4.2); on failure the fallback is
-  `httpx` 0.28.x (present via `pydantic-ai-pax` until its own httpx2 migration). No other
-  HTTP library is introduced; anything beyond the locked set is a reviewed `uv.lock` addition. Dev dependencies: `pytest`, `anyio`, `ruff`, `pyright`,
-  `inline-snapshot`, plus `coverage`/`pytest-cov` (the 100% branch target) and the
-  `capfire` fixture for Logfire span assertions. The M0–M6 milestones add **no other PyPI
-  runtime dependency** (`DEPS.md` documents the per-module decisions: minimal OpenAPI
-  resolver as check code, stdlib-only JWT crafting, hand-rolled RFC 6265 cookie parsing);
-  the M7 browser harness adds lockfile-pinned `playwright` (fallback: `websockets` for
-  capture-only raw CDP) as the single scheduled post-M6 addition.
-- Tooling conventions mirror the checkout: ruff with single quotes and 120-column lines, pyright
+  a custom transport provide them without hand-rolling sockets/`ssl` (verified by
+  `scripts/check_httpx2_gate.py`, §4.2). No other HTTP library is introduced; anything beyond
+  the locked set is a reviewed `uv.lock` addition (`pyyaml` for skill/OpenAPI YAML, `referencing`
+  for OpenAPI `$ref` resolution #153, `tree-sitter` + `tree-sitter-javascript` for non-executing
+  JS AST analysis #69; `DEPS.md` documents why JWT crafting and RFC 6265 cookie parsing remain
+  stdlib/in-package). Dev dependencies: `pytest`, `anyio`, `ruff`, `pyright`, `inline-snapshot`,
+  plus `coverage`/`pytest-cov` (the 100% branch target); `capfire` (`logfire.testing`) and
+  `InMemorySpanExporter` come from the locked `logfire-sdk`/`opentelemetry-sdk` wheels. The M7
+  browser harness adds lockfile-pinned `playwright` (fallback: `websockets` for capture-only raw
+  CDP) as the scheduled post-M6 addition.
+- Tooling conventions: ruff with single quotes and 120-column lines, pyright
   strict, `anyio_mode = "auto"`, coverage target 100% branch with narrow pragmas on true I/O
   edges.
 

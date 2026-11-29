@@ -457,6 +457,11 @@ def _extend_hosts_ports(scope: Scope, spec: str) -> Scope:
     return extended
 
 
+def as_prefix(url: str) -> str:
+    """*url* as a ``/*`` path-prefix entry: query and fragment dropped, so ``http://foo/`` becomes ``http://foo/*``."""
+    return _as_prefix(url)
+
+
 def _as_prefix(url: str) -> str:
     """*url* as a ``/*`` path-prefix entry: query and fragment dropped, so ``http://foo/`` becomes ``http://foo/*``."""
     if url.endswith(_PREFIX_SUFFIX):
