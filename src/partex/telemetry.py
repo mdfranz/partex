@@ -13,7 +13,8 @@ default is ``logs/<command>-<UTC time>-<pid>.jsonl`` within the Partex state dir
 import json
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -124,8 +125,31 @@ CONTENT_ATTRIBUTES = frozenset(
 )
 
 
+def keep_target_path(match: ScrubMatch) -> Any:
+    """Keep pre-scrubbed target-request ``path`` and ``query_keys`` out of Logfire's keyword scrubber (#269).
+
+    ``ScopedHttpClient._request_span`` already checks every path and query parameter name against registered
+    secrets (raw and percent-decoded) and drops all query values. Without this callback, Logfire replaces
+    paths like ``/api/oauth/authorize`` or ``/link-secret.js`` with ``[Scrubbed due to 'auth']`` / ``'secret'``.
+    """
+    path = match.path
+    if (
+        len(path) >= 2
+        and path[0] in {'attributes', 'message'}
+        and path[1] == 'path'
+        and isinstance(match.value, str)
+        and match.value.startswith('/')
+    ):
+        return match.value
+    if len(path) >= 2 and path[0] == 'attributes' and path[1] == 'query_keys':
+        return match.value
+    return None
+
+
 def keep_content(match: ScrubMatch) -> Any:
-    """Scrub callback: return the original value for :data:`CONTENT_ATTRIBUTES`, else ``None`` (scrub it)."""
+    """Scrub callback: return the original value for :data:`CONTENT_ATTRIBUTES` and target paths, else ``None``."""
+    if (kept := keep_target_path(match)) is not None:
+        return kept
     path = match.path
     return match.value if len(path) >= 2 and path[0] == 'attributes' and path[1] in CONTENT_ATTRIBUTES else None
 
@@ -134,6 +158,8 @@ def configure_telemetry(*, log_path: Path | None, remote: bool, service_version:
     """Configure Logfire once for the process: the local JSONL log, and remote export only if *remote*.
 
     With *content*, model and tool content skips the default scrubber (see :data:`CONTENT_ATTRIBUTES`).
+    Target-request ``path`` and ``query_keys`` are pre-scrubbed by ``ScopedHttpClient`` and skip keyword
+    scrubbing in all modes (#269).
 
     Never ``instrument_httpx()``: the target client carries engagement credentials.
     """
@@ -146,9 +172,18 @@ def configure_telemetry(*, log_path: Path | None, remote: bool, service_version:
         send_to_logfire='if-token-present' if remote else False,
         console=False,
         additional_span_processors=processors,
-        scrubbing=logfire.ScrubbingOptions(callback=keep_content) if content else None,
+        scrubbing=logfire.ScrubbingOptions(callback=keep_content if content else keep_target_path),
     )
     logfire.instrument_pydantic_ai()
+
+
+@contextmanager
+def bind_run_id(run_id: str) -> Generator[None]:
+    """Attach *run_id* to OTel baggage so every child span (agent, chat, tool, target request) carries it (#269)."""
+    import logfire
+
+    with logfire.set_baggage(run_id=run_id):
+        yield
 
 
 def suppress_unconfigured_warning() -> None:

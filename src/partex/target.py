@@ -42,11 +42,13 @@ from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Literal, Self
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 import anyio
 import httpx2
 import logfire
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 
 from partex.bundle import MAX_CONTENT_BYTES
 from partex.checks import HeaderInput
@@ -408,24 +410,34 @@ class ScopedHttpClient:
 
     @contextmanager
     def _request_span(self, request: httpx2.Request) -> Generator[logfire.LogfireSpan]:
-        """Record only request metadata, before the transport substitutes the pinned address."""
-        path = urlsplit(str(request.url)).path or '/'
+        """Record only request metadata, before the transport substitutes the pinned address (#58, #269)."""
+        parts = urlsplit(str(request.url))
+        scheme = parts.scheme.lower()
+        port = parts.port or {'http': 80, 'https': 443}.get(scheme, 0)
+        path = parts.path or '/'
+        query_keys = sorted({self._trace_value(key) for key, _ in parse_qsl(parts.query, keep_blank_values=True)})
         suppress_unconfigured_warning()
         with ExitStack() as stack:
             span = stack.enter_context(
                 logfire.span(
-                    'target request {method} {host}{path}',
+                    'target request {method} {scheme}://{host}:{port}{path}',
                     method=self._trace_value(request.method),
+                    scheme=self._trace_value(scheme),
                     host=self._trace_value(request.url.host),
+                    port=port,
                     path=self._trace_value(path),
+                    query_keys=query_keys,
                     run_id=self._run_id,
                 )
             )
             try:
                 yield span
-            except BaseException:
+            except BaseException as exc:
                 # Logfire would otherwise record the raw exception, which can contain the URL or payload.
+                failure_class = type(exc.__cause__ or exc).__name__
                 span.set_attribute('request_failed', True)
+                span.set_attribute('error_type', failure_class)
+                trace.get_current_span().set_status(Status(StatusCode.ERROR, failure_class))
                 stack.close()
                 raise
 

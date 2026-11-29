@@ -11,10 +11,18 @@ from typing import Any
 import logfire
 import pytest
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic_ai import Agent
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.models.test import TestModel
 
-from partex.telemetry import JsonlSpanExporter, configure_telemetry, resolve_log_path
+from partex.agent_adapter import TesterDeps, build_tester_agent
+from partex.engine import live_session
+from partex.storage import RunStore
+from partex.telemetry import JsonlSpanExporter, bind_run_id, configure_telemetry, resolve_log_path
+
+pytest_plugins = ['plugins.target_server']
 
 
 def test_default_path_is_under_the_state_dir_for_logged_commands(tmp_path: Path) -> None:
@@ -144,3 +152,84 @@ def test_suppress_unconfigured_warning_silences_noop_span_in_clean_process() -> 
     )
     assert proc.returncode == 0
     assert 'LogfireNotConfiguredWarning' not in proc.stderr
+
+
+async def test_live_session_propagates_run_id_to_agent_chat_and_tool_spans(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    """Under a live session, ``invoke_agent``, ``chat``, ``execute_tool``, and target-request spans carry ``run_id`` (#269)."""
+    from collections.abc import AsyncIterator
+
+    eng_dir = tmp_path / 'engagement'
+    eng_dir.mkdir()
+    (eng_dir / 'engagement.json').write_text(
+        json.dumps(
+            {
+                'schema_version': 1,
+                'target': {'name': 'fixture', 'base_url': target_server.base_url + '/'},
+                'scope': {
+                    'hosts': ['127.0.0.1'],
+                    'path_prefixes': ['/'],
+                    'ports': [target_server.port],
+                    'max_rps': 64,
+                    'max_requests': 50,
+                },
+                'authorization': {'attestation': 'loopback fixture', 'operator': 'test'},
+            }
+        )
+    )
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen_returns = sum(isinstance(part, ToolReturnPart) for m in messages for part in m.parts)
+        if seen_returns == 0:
+            return ModelResponse(
+                parts=[ToolCallPart('http_request', {'method': 'GET', 'path': '/status?k=v'}, tool_call_id='c0')]
+            )
+        return ModelResponse(parts=[TextPart('done')])
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        deltas: DeltaToolCalls = {}
+        for part in respond(messages, info).parts:
+            if isinstance(part, TextPart):
+                yield part.content
+            elif isinstance(part, ToolCallPart):
+                deltas[len(deltas)] = DeltaToolCall(
+                    name=part.tool_name, json_args=part.args_as_json_str(), tool_call_id=part.tool_call_id
+                )
+        if deltas:
+            yield deltas
+
+    exporter = InMemorySpanExporter()
+    logfire.configure(
+        send_to_logfire=False,
+        console=False,
+        additional_span_processors=[SimpleSpanProcessor(exporter)],
+    )
+    logfire.instrument_pydantic_ai()
+
+    try:
+        async with live_session(eng_dir, tmp_store, authorized=True, checks=()) as session:
+            run_id = session.run_id
+            agent = build_tester_agent('test')
+            deps = TesterDeps(run_id=run_id, reader=tmp_store, session=session, store=tmp_store)
+            await agent.run('probe status', deps=deps, model=FunctionModel(respond, stream_function=stream))
+    finally:
+        logfire.configure(send_to_logfire=False, console=False)
+
+    spans = exporter.get_finished_spans()
+    by_prefix = {
+        prefix: [sp for sp in spans if sp.name.startswith(prefix)]
+        for prefix in ('invoke_agent ', 'chat ', 'execute_tool ', 'target request ')
+    }
+    for prefix, matched in by_prefix.items():
+        assert matched, f'expected at least one span starting with {prefix!r}'
+        for sp in matched:
+            assert sp.attributes is not None and sp.attributes.get('run_id') == run_id
+
+
+def test_bind_run_id_attaches_baggage_to_nested_spans(in_memory_span_exporter: InMemorySpanExporter) -> None:
+    with bind_run_id('run_baggage_test'), logfire.span('outer'), logfire.span('inner'):
+        pass
+    spans = in_memory_span_exporter.get_finished_spans()
+    assert [sp.name for sp in spans] == ['inner', 'outer']
+    assert all(sp.attributes is not None and sp.attributes.get('run_id') == 'run_baggage_test' for sp in spans)

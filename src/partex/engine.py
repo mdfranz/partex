@@ -61,6 +61,7 @@ from .roles import RoleHandle, role_handles
 from .scope import apply_urls, check_url, entry_url, extend_scope, parse_urls_file, validate_scope
 from .storage import RunState, RunStore, run_artifact_dir
 from .target import DEFAULT_MAX_ASSET_BYTES, RequestBudget, ScopedHttpClient, tls_unverified
+from .telemetry import bind_run_id
 
 ENTRY_POINT_GROUP = 'partex.checks'
 MAX_DRAFTS_PER_CHECK = 1000
@@ -1259,34 +1260,35 @@ async def live_session(
     )
     await _record_tls_policy(store, run_id, engagement)
     session = LiveSession(run_id=run_id, engagement=engagement, registry=registry, store=store)
-    try:
-        await session.request('GET', engagement.target.base_url)
-        # #215 initial probe pass: one GET per active URL-list entry, before the checks, so
-        # passive review covers every imported host:port and active checks see all of it.
-        if engagement.scope.urls:
-            probe_outcomes: dict[str, str] = {}
-            await probe_url_entries(
-                partial(session.request, 'GET'),
-                entries=engagement.scope.urls,
-                base_url=engagement.target.base_url,
-                outcomes=probe_outcomes,
-            )
-            if probe_outcomes:
-                await store.record_tool_call(
-                    run_id, 'initial_probe', {'total': len(probe_outcomes)}, {'outcomes': probe_outcomes}
+    with bind_run_id(run_id):
+        try:
+            await session.request('GET', engagement.target.base_url)
+            # #215 initial probe pass: one GET per active URL-list entry, before the checks, so
+            # passive review covers every imported host:port and active checks see all of it.
+            if engagement.scope.urls:
+                probe_outcomes: dict[str, str] = {}
+                await probe_url_entries(
+                    partial(session.request, 'GET'),
+                    entries=engagement.scope.urls,
+                    base_url=engagement.target.base_url,
+                    outcomes=probe_outcomes,
                 )
-        active, passive = order_for_live_run(selected)
-        for check in (*active, *passive):  # probes first, so passive checks also see their traffic
-            if check.applies_to(session.captured):
-                await session.run_check(check.check_id)
-        await session.refresh_discovery()  # a baseline that is itself a spec or asset feeds discovery right away
-        yield session
-    except BaseException as exc:
-        with anyio.CancelScope(shield=True):
-            await store.set_state(run_id, 'checks_failed', error=f'{type(exc).__name__}: {exc}')
-            await session.client.aclose()
-        raise
-    else:
-        with anyio.CancelScope(shield=True):
-            await store.set_state(run_id, 'checks_complete')
-            await session.client.aclose()
+                if probe_outcomes:
+                    await store.record_tool_call(
+                        run_id, 'initial_probe', {'total': len(probe_outcomes)}, {'outcomes': probe_outcomes}
+                    )
+            active, passive = order_for_live_run(selected)
+            for check in (*active, *passive):  # probes first, so passive checks also see their traffic
+                if check.applies_to(session.captured):
+                    await session.run_check(check.check_id)
+            await session.refresh_discovery()  # a baseline that is itself a spec or asset feeds discovery right away
+            yield session
+        except BaseException as exc:
+            with anyio.CancelScope(shield=True):
+                await store.set_state(run_id, 'checks_failed', error=f'{type(exc).__name__}: {exc}')
+                await session.client.aclose()
+            raise
+        else:
+            with anyio.CancelScope(shield=True):
+                await store.set_state(run_id, 'checks_complete')
+                await session.client.aclose()
