@@ -46,6 +46,12 @@
 #                            opens with one initial GET per listed target, each captured as evidence and shown live on a
 #                            terminal (--max-requests is raised automatically when the import needs the room). Merges
 #                            with -u. <target-url> is then optional: the first imported entry is the baseline target.
+#   -b, --bundle PATH        seed the session with a captured surface (#76): a bundle directory (import-har or
+#                            export-bundle output) or a .har file, imported first to the session's temp dir and filtered
+#                            to the target origin; entries outside it are dropped (a HAR with no in-scope entries
+#                            refuses) [PARTEX_BUNDLE]. In the session the surface is read-only: the model directs probes
+#                            itself; under --no-tui the bundle's GET/HEAD/OPTIONS surface is sent automatically as
+#                            seeded probes under the session budget (--max-requests change them).
 #       --logfire            also send traces to Logfire [PARTEX_LOGFIRE=1]; needs LOGFIRE_TOKEN (local log is always kept)
 #       --logfire-content    keep prompts and tool I/O out of the secret scrubber in traces [PARTEX_LOGFIRE_CONTENT=1];
 #                            raw tool results can then carry secrets, so use it on non-sensitive targets only
@@ -87,6 +93,7 @@ DB=${PARTEX_DB:-}
 ATTESTATION=${PARTEX_ATTESTATION:-}
 URLS_FILE=${PARTEX_URLS_FILE:-}
 NMAP_FILE=${PARTEX_NMAP_FILE:-}
+BUNDLE=${PARTEX_BUNDLE:-}
 RECURSIVE=${PARTEX_RECURSIVE:+1}
 LIST=
 INSECURE=${PARTEX_INSECURE:+1}
@@ -116,6 +123,7 @@ while [[ $# -gt 0 ]]; do
     --recursive) RECURSIVE=1; shift ;;
     -u|--urls-file) URLS_FILE=${2?$1 needs a value}; shift 2 ;;
     -N|--nmap-file) NMAP_FILE=${2?$1 needs a value}; shift 2 ;;
+    -b|--bundle) BUNDLE=${2?$1 needs a value}; shift 2 ;;
     -k|--insecure) INSECURE=1; shift ;;
     --logfire) export PARTEX_LOGFIRE=1; shift ;;
     --logfire-content) export PARTEX_LOGFIRE_CONTENT=1; shift ;;
@@ -168,6 +176,7 @@ DB=${DB:-$state_dir/partex.db}
 case $DB in /*) ;; *) DB=$PWD/$DB ;; esac  # absolute, before the cd below (BSD realpath has no -m)
 case $URLS_FILE in ''|/*) ;; *) URLS_FILE=$PWD/$URLS_FILE ;; esac  # likewise
 case $NMAP_FILE in ''|/*) ;; *) NMAP_FILE=$PWD/$NMAP_FILE ;; esac  # and likewise
+case $BUNDLE in ''|/*) ;; *) BUNDLE=$PWD/$BUNDLE ;; esac  # and likewise
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)  # absolute, resolved before the cd (works from any directory)
 cd "$SCRIPT_DIR"
 partex() { uv run --quiet partex "$@"; }
@@ -198,6 +207,7 @@ print(runs[-1]["id"] if runs else "")')
     echo "resuming $RUN_ID (pick another with --resume RUN_ID)"
   fi
   if [[ -n $READ_ONLY ]]; then
+    [[ -z $BUNDLE ]] || { echo "--read-only reviews a saved run; drop -b/--bundle (nothing is sent)" >&2; exit 2; }
     exec uv run --quiet partex chat "$RUN_ID" --db "$DB" --model "$MODEL" ${ROUTE:+--gateway-route "$ROUTE"}
   fi
   [[ -z $TARGET_URL ]] || { echo "--resume continues the run's recorded target; drop $TARGET_URL (or start a new session without --resume)" >&2; exit 2; }
@@ -262,6 +272,17 @@ fi
 host=${BASH_REMATCH[2]} port=${BASH_REMATCH[4]:-$([[ ${BASH_REMATCH[1]} == https ]] && echo 443 || echo 80)}
 json_str() { python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1]))' "$1"; }
 
+if [[ -n $BUNDLE ]]; then  # -b: seed the session with a captured surface (#76; wrapper wiring #304)
+  if [[ -f $BUNDLE && $BUNDLE == *.har ]]; then
+    # Imported into the session temp dir (cleaned with the engagement): entries outside the
+    # target origin are dropped; a HAR with none in scope refuses as `har-empty`.
+    partex import-har "$BUNDLE" --out "$eng/seed-bundle" --target "$TARGET_URL"
+    BUNDLE=$eng/seed-bundle
+    echo "seed bundle imported from HAR (surface filtered to $TARGET_URL's origin)"
+  fi
+  [[ -d $BUNDLE ]] || { echo "-b needs a bundle directory or a .har file, not: $BUNDLE" >&2; exit 1; }
+fi
+
 TLS_JSON=; [[ -z $INSECURE ]] || TLS_JSON='"tls": {"verify": false},'
 if [[ -n $RESUME ]]; then
   python3 "$SCRIPT_DIR/scripts/resume_engagement.py" "$DB" "$RUN_ID" ${MAX_REQUESTS_SET:+--max-requests "$MAX_REQUESTS"} \
@@ -289,7 +310,7 @@ fi
 
 if [[ -n $NO_TUI ]]; then
   rc=0
-  result=$(partex test "$eng" --authorized --checks version-disclosure --db "$DB" ${URLS_FILE:+--urls-file "$URLS_FILE"} ${RECURSIVE:+--recursive}) || rc=$?
+  result=$(partex test "$eng" --authorized --checks version-disclosure --db "$DB" ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${RECURSIVE:+--recursive}) || rc=$?
   printf '%s\n' "$result"
   run=$(grep -o 'run_[0-9a-f]\{32\}' <<<"$result" | head -1 || true)
   [[ -n $run ]] && partex show "$run" --db "$DB" --format text
@@ -303,4 +324,4 @@ if [[ -n $ROUTE || $MODEL == gateway/* || $MODEL != *:* ]] && [[ -z ${PYDANTIC_A
 fi
 echo "opening a partex agent session on $TARGET_URL (db: $DB)"
 uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" --request-limit "$REQUEST_LIMIT" ${THINKING:+--thinking "$THINKING"} ${ROUTE:+--gateway-route "$ROUTE"} \
-  ${SEARCH_MODEL:+--search-model "$SEARCH_MODEL"} ${DECISION_MODEL:+--decision-model "$DECISION_MODEL"} ${URLS_FILE:+--urls-file "$URLS_FILE"} ${RECURSIVE:+--recursive} ${WRITE_ARGS[@]+"${WRITE_ARGS[@]}"} ${RUN_ID:+--from "$RUN_ID"}
+  ${SEARCH_MODEL:+--search-model "$SEARCH_MODEL"} ${DECISION_MODEL:+--decision-model "$DECISION_MODEL"} ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${RECURSIVE:+--recursive} ${WRITE_ARGS[@]+"${WRITE_ARGS[@]}"} ${RUN_ID:+--from "$RUN_ID"}
