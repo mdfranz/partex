@@ -42,11 +42,13 @@ from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Literal, Self
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 import anyio
 import httpx2
 import logfire
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 
 from partex.bundle import MAX_CONTENT_BYTES
 from partex.checks import HeaderInput
@@ -418,24 +420,40 @@ class ScopedHttpClient:
 
     @contextmanager
     def _request_span(self, request: httpx2.Request) -> Generator[logfire.LogfireSpan]:
-        """Record only request metadata, before the transport substitutes the pinned address."""
-        path = urlsplit(str(request.url)).path or '/'
+        """Record only request metadata, before the transport substitutes the pinned address (#58, #269)."""
+        parts = urlsplit(str(request.url))
+        scheme = parts.scheme.lower()
+        port = parts.port or {'http': 80, 'https': 443}.get(scheme, 0)
+        path = parts.path or '/'
+        query_keys = sorted({self._trace_value(key) for key, _ in parse_qsl(parts.query, keep_blank_values=True)})
         suppress_unconfigured_warning()
         with ExitStack() as stack:
             span = stack.enter_context(
                 logfire.span(
-                    'target request {method} {host}{path}',
+                    'target request {method} {scheme}://{host}:{port}{target_path}',
                     method=self._trace_value(request.method),
+                    scheme=self._trace_value(scheme),
                     host=self._trace_value(request.url.host),
-                    path=self._trace_value(path),
+                    port=port,
+                    # Uniquely named so telemetry.keep_target_path relaxes scrubbing for these spans only.
+                    target_path=self._trace_value(path),
+                    target_query_keys=query_keys,
                     run_id=self._run_id,
                 )
             )
             try:
                 yield span
-            except BaseException:
+            except BaseException as exc:
                 # Logfire would otherwise record the raw exception, which can contain the URL or payload.
                 span.set_attribute('request_failed', True)
+                if isinstance(exc, Exception):  # cancellation / Ctrl-C is not a target failure
+                    failure_class = type(exc.__cause__ or exc).__name__
+                    span.set_attribute('error_type', failure_class)
+                    current = trace.get_current_span()
+                    if current.get_span_context() == span.get_span_context():  # never mark a parent span
+                        current.set_status(Status(StatusCode.ERROR, failure_class))
+                else:
+                    span.set_attribute('request_cancelled', True)
                 stack.close()
                 raise
 

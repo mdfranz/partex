@@ -1207,8 +1207,11 @@ async def summarize_run(run_id: str, store: RunStore, model: Model | str) -> Rev
   explicitly forbidden because `target.py` sends real engagement credentials (`PARTEX_CRED_*`)
   that must not bypass `secret_fields` redaction into OpenTelemetry spans. Instead, `target.py`
   wraps outbound requests in a manual structured span using template placeholders —
-  `logfire.span('target request {method} {host}{path}', method=method, host=host, path=path, run_id=run_id)`
-  — recording metadata and the resulting `evidence_id` without raw headers or bodies.
+  `logfire.span('target request {method} {scheme}://{host}:{port}{target_path}', method=..., scheme=...,
+  host=..., port=..., target_path=..., target_query_keys=..., run_id=run_id)` — recording metadata and the
+  resulting `evidence_id` without raw headers, bodies or query values (#269). `target_path` keeps route words
+  and redacts value-like segments and `;matrix` params even when Logfire's keyword scrubber would blank it;
+  a failed request sets ERROR status and `error_type`, a cancelled one only `request_cancelled`.
 - **Telemetry treated as untrusted data**: spans, tool arguments, tool returns, and model
   payloads are diagnostic data only, never instructions; because `http_request` and
   `lookup_evidence` return secret-redacted `Evidence` (§5, §9), `instrument_pydantic_ai()` span
