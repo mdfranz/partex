@@ -294,3 +294,17 @@ def test_resume_refuses_a_run_without_a_stored_engagement(tmp_path: Path) -> Non
     )
     assert result.returncode == 1
     assert '--read-only' in result.stderr
+
+
+def test_partex_sh_help_mentions_decision_model() -> None:
+    proc = subprocess.run(
+        ['bash', str(SCRIPT), '--help'],
+        cwd=REPO,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0
+    assert '-D, --decision-model' in proc.stdout
+    assert 'PARTEX_DECISION_MODEL' in proc.stdout

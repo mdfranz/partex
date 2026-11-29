@@ -14,7 +14,7 @@
 |---|---|
 | `PLAN.md` §3.1 | Owns the environment contract (uv, local path sources, dev toolchain). This doc's amendments are **applied** to `PLAN.md` (§1 non-goals, §2 layer rules, §3.1 deps, §5 source convention, §8 CLI, §13.4, §13.6, §15 M7, §16, §17.5, §18); the review questions are resolved in §8 below. |
 | `RUNTIME.md` | Owns execution environments (Monty Code Mode, microVM deferral). The browser capture harness gained its section there (M7). |
-| `PARTX_SKILL_PLAN.md` §4 | Owns slice sequencing. The S1 `api-inventory` skill is the first consumer of the harness's captures. |
+| `docs/skills/PLAN.md` §4 | Owns slice sequencing. The S1 `api-inventory` skill is the first consumer of the harness's captures. |
 
 ## 2. What the locked stack already provides
 
@@ -23,16 +23,16 @@ checkout pyprojects, November 2026):
 
 | Library | Floor | Via | Used by partex for |
 |---|---|---|---|
-| `httpx` | 0.28.1 | `pydantic-clai2` (direct, transitional until its own httpx2 migration) | Fallback for `target.py` if the M0 API gate fails (§3.9, §8.1) |
+| `httpx` | 0.28.1 | `pydantic-ai-pax` (direct, transitional until its own httpx2 migration) | Fallback for `target.py` if the M0 API gate fails (§3.9, §8.1) |
 | `httpx2` | 2.7 | `pydantic-ai-slim`, `pydantic-ai-harness` (direct) | `target.py` scoped client — **decided §8.1**, M0 API gate §3.9 |
 | `anyio` | 4.7.0 | `pydantic-ai-slim` (direct, pinned for cancellation delivery) | Worker task groups, `CapacityLimiter`, `fail_after`, `to_thread` (`PLAN.md` §7.1) |
 | `pydantic` | 2.12 | `pydantic-ai-slim` | All data contracts (`PLAN.md` §5) |
-| `pyyaml` | 6.0.2 | `pydantic-clai2` (direct) | `SKILL.md` frontmatter lint (D6) and `format: openapi` `ConfigExcerpt`s, which may be YAML |
+| `pyyaml` | 6.0.2 | `pydantic-ai-pax` (direct) | `SKILL.md` frontmatter lint (D6) and `format: openapi` `ConfigExcerpt`s, which may be YAML |
 | `referencing` | 0.37.0 | `mcp` (via `pydantic-ai-slim`, declared direct in #153) | JSON Schema / OpenAPI `$ref`, `$id`, `$anchor`, and `$dynamicRef` resolution in `openapi_resolver.py` |
-| `rich` | 14 | `pydantic-clai2` (direct) | CLI summary output |
-| `prompt-toolkit` | 3.0.52 | `pydantic-clai2` (direct) | `chat` TUI (via CLAI2) |
-| `logfire[httpx]` | 4.31.0 | `pydantic-clai2` (direct) | Opt-in observability (`PLAN.md` §11.1) |
-| `pydantic-monty` family | >=1.5.0,<2 | `pydantic-ai-harness[code-mode]` | CLAI2 Code Mode; required by CLAI2 even when Code Mode is off (`RUNTIME.md`) |
+| `rich` | 14 | `pydantic-ai-pax` (direct) | CLI summary output |
+| `prompt-toolkit` | 3.0.52 | `pydantic-ai-pax` (direct) | `chat` TUI (via Pax) |
+| `logfire[httpx]` | 4.31.0 | `pydantic-ai-pax` (direct) | Opt-in observability (`PLAN.md` §11.1) |
+| `pydantic-monty` family | >=1.5.0,<2 | `pydantic-ai-harness[code-mode]` | Pax Code Mode; required by Pax even when Code Mode is off (`RUNTIME.md`) |
 | `opentelemetry-api` | 1.28.0 | `pydantic-ai-slim` | Tracing surface (already imported by the agent stack) |
 
 **Headline claim (initial baseline, amended by §8.9):** the original v1 milestones (M0–M6)
@@ -133,7 +133,7 @@ No ORM, no migration library; `PRAGMA user_version` per `PLAN.md` §7.
 ### 3.9 `target.py` pins `httpx2` (decided §8.1; M0 API gate)
 
 `pydantic-ai-slim` and `pydantic-ai-harness` depend on **`httpx2>=2.7`** and import it
-throughout, while `pydantic-clai2` pins **`httpx>=0.28.1`** only transitionally (its
+throughout, while `pydantic-ai-pax` pins **`httpx>=0.28.1`** only transitionally (its
 pyproject comments the pin as "until its own `httpx2` migration"). `target.py` therefore
 pins **`httpx2`** — one HTTP API surface to audit, on the line the stack itself maintains.
 The M0 gate stands: verify by inspection that the custom-transport API covers §4.2 (pinned
@@ -169,10 +169,10 @@ addition (§8.9, #69), `playwright`/`websockets` arrive with the scheduled harne
 `uv lock --check` and `uv sync --frozen`, and `scripts/check_greenfield.py` fails the build if
 any locked requirement is unpinned, unhashed, or from a path/VCS/URL source, or if an `artex`
 or `strix` distribution appears. Bumping the stack is an explicit, reviewed `uv.lock` change
-(`uv lock --upgrade-package pydantic-clai2`).
+(`uv lock --upgrade-package pydantic-ai-pax`).
 
 Observed at the switch (2026-11-18): `pydantic-ai-slim` 2.68.0, `pydantic-ai-harness` 0.68.0,
-`pydantic-clai2` 0.68.0, `pydantic-monty` (metapackage, client, runtime) 1.6.0, `httpx2` 2.16.2.
+`pydantic-clai2` 0.68.0 (since renamed `pydantic-ai-pax`), `pydantic-monty` (metapackage, client, runtime) 1.6.0, `httpx2` 2.16.2.
 
 ## 5. Capture and probe surfaces: three required paths
 
@@ -190,7 +190,7 @@ Why paths 2 and 3 are load-bearing: the S1 `api-inventory` skill builds its obse
 from `HttpExchange` records, and path 1 alone cannot produce the hundreds of authenticated
 XHR/fetch exchanges a real SPA emits during ordinary use — a plain HTTP client has no JS
 runtime, no session bootstrapping, and no way to walk UI trigger points.
-`PARTX_SKILL_PLAN.md` §2 declined to port the forks' `scripts/` tree *as scripts* — which
+`docs/skills/PLAN.md` §2 declined to port the forks' `scripts/` tree *as scripts* — which
 is exactly why the capability must return as engine machinery (a harness), not as a
 data-only skill's leftover Node tooling.
 
@@ -268,7 +268,7 @@ All three §5 paths ship. The proposal below sequences them and picks the path-2
 4. **Agent-driven active probing via browser, after the harness.** Expose a small
    `browser_*` toolset over the harness (open/snapshot/click/fill/wait), with the
    interaction model as data-only skill guidance — the same port the forks' `playwright-cli`
-   skill already gets in `PARTX_SKILL_PLAN.md` §7, minus the Bash tool gate. Do not give
+   skill already gets in `docs/skills/PLAN.md` §7, minus the Bash tool gate. Do not give
    the agent a shell to a browser CLI (the strix model); give it constrained tools scoped
    and audited like `http_request`. Deterministic `ActiveCheck`s stay on the scoped client
    in the near term; whether checks ever gain browser access (a protocol variant receiving
@@ -286,7 +286,7 @@ above stay terse.
 
 1. **§3.9 (httpx vs httpx2) — decided**: `target.py` pins **`httpx2`**. The whole agent
    stack already builds on it (`pydantic-ai-slim` imports `httpx2` throughout;
-   `pydantic-clai2` comments its legacy `httpx` pin as "until its own `httpx2` migration"),
+   `pydantic-ai-pax` comments its legacy `httpx` pin as "until its own `httpx2` migration"),
    so one HTTP API surface is audited instead of two, on the line the stack itself
    maintains. The M0 gate stands: verify the custom-transport API covers §4.2 (pinned
    resolver connect-to-IP with original `Host`/SNI/hostname cert verification,
@@ -336,7 +336,7 @@ above stay terse.
    browser-driven active testing enters via the agent `browser_*` tools, where
    nondeterminism is acceptable. If a DOM-dependent check is ever needed, the shape is a
    new evidence kind (a harness-captured DOM snapshot) plus a passive check over it —
-   revisited through the D-series amendment process (`PARTX_SKILL_PLAN.md` §5) with a
+   revisited through the D-series amendment process (`docs/skills/PLAN.md` §5) with a
    concrete skill in hand, not before.
 9. **JS AST parsing (`#69`) — decided**: add `tree-sitter` (`>=0.26`) and `tree-sitter-javascript`
    (`>=0.25`) as locked PyPI runtime dependencies (prebuilt wheels, no `[tool.uv.sources]`
