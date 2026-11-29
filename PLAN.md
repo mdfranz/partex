@@ -358,7 +358,11 @@ tool — is validated immediately before send:
    refused as `scope-invalid` before any socket, the listed hosts and ports are added to
    `scope.hosts`/`scope.ports`, and `target.base_url` must be listed. Exclusions still win, and unlisted
    probes (such as a check's `/robots.txt`) are refused by the scope gate rather than failing the run. `--recursive` (requires `--urls-file`; `partex.sh --recursive`) turns every entry into a `/*` prefix,
-   dropping any query or fragment, so `http://foo/` allows every path on that host and port.
+   dropping any query or fragment, so `http://foo/` allows every path on that host and port. An entry whose
+   path has percent-encoding, `//`, `;` parameters or dot segments stays exact, since its prefix would not
+   admit it. `partex.sh --resume --recursive` applies the same promotion to the resumed run's stored list and
+   prints each change; only the typed flag does this (never `PARTEX_RECURSIVE`), and it is recorded in the new
+   run's scope snapshot, not as a `scope_amend` row.
    A refusal carries its rule (`host`, `port`, `path`, `url-list`) so the model's advice to the operator fits it;
    with a list active, the operator's `/scope add <url>` (`…/*` for a prefix) adds a URL after `/scope confirm`, and a bare
    host is refused with that hint.
@@ -438,7 +442,10 @@ unless `verify --user-agent` is given. No rotation: one consistent value keeps e
 **Live scope extension (operator only).** In a live `agent` session the operator can add a host
 and port with the Pax slash command `/scope add <host[:port]|url>`, which only *stages* the
 change and shows the exact additions (ports apply to every host in scope); `/scope confirm`
-applies it, `/scope cancel` drops it. Slash commands are handled by the terminal shell and never
+applies it, `/scope cancel` drops it. `/scope add --recursive <url>` stages a `/*` prefix,
+`/scope urls <file> [--recursive]` stages a URLs file (adding a baseline entry only when neither it nor the
+active list covers `target.base_url`), and `/scope recursive` stages the promotion of the active list; each
+batch is one `scope_amend` row. Slash commands are handled by the terminal shell and never
 reach the model, and the model has no scope tool, so a chat message cannot widen scope. The scope
 only grows (`ScopedHttpClient.set_scope` rejects any removal, budget, or method-policy change and
 re-runs E3), each amendment is recorded on the run as a `scope_amend` tool call, and
