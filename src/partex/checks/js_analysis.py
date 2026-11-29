@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import tree_sitter
@@ -113,8 +113,14 @@ class _ScriptTagParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.srcs: list[str] = []
+        self.base: str | None = None  # the first ``<base href>``: relative ``src`` values resolve against it
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == 'base' and self.base is None:
+            for name, value in attrs:
+                if name.lower() == 'href' and value and value.strip():
+                    self.base = value.strip()
+            return
         if tag.lower() != 'script':
             return
         for name, value in attrs:
@@ -129,9 +135,16 @@ def _is_js_content_type(content_type: str | None) -> bool:
     return 'javascript' in lower or 'ecmascript' in lower
 
 
+def _url_path(url: str) -> str:
+    """The lower-cased path of *url*, or ``''`` when it cannot be split (e.g. an unbalanced IPv6 bracket)."""
+    try:
+        return urlsplit(url).path.lower()
+    except ValueError:
+        return ''
+
+
 def _is_js_url(url: str) -> bool:
-    path = urlsplit(url).path.lower()
-    return path.endswith(('.js', '.mjs', '.cjs'))
+    return _url_path(url).endswith(('.js', '.mjs', '.cjs'))
 
 
 def _is_html_content_type(content_type: str | None) -> bool:
@@ -164,7 +177,7 @@ def _is_sourcemap_evidence(item: Evidence) -> bool:
     if not isinstance(item, ArtifactEvidence):
         return False
     asset = item.artifact
-    return 200 <= asset.status_code < 300 and urlsplit(asset.url).path.lower().endswith('.map')
+    return 200 <= asset.status_code < 300 and _url_path(asset.url).endswith('.map')
 
 
 def _clean_endpoint(url: str) -> str:
@@ -480,8 +493,11 @@ def _without_query(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
 
 
-def _origin_of(url: str) -> str:
-    """Normalized ``scheme://host[:port]`` origin with default HTTP(S) ports elided."""
+def _scheme_netloc(url: str) -> tuple[str, str, str]:
+    """``(scheme, host[:port], path)`` lower-cased, userinfo dropped, default HTTP(S) ports elided.
+
+    Raises ``ValueError`` for a malformed port or IPv6 literal (``urlsplit(...).port``).
+    """
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     host = (parts.hostname or '').lower()
@@ -490,20 +506,41 @@ def _origin_of(url: str) -> str:
     default_port = {'http': 80, 'https': 443}.get(scheme)
     port = parts.port
     netloc = host if (port is None or port == default_port) else f'{host}:{port}'
+    return scheme, netloc, parts.path
+
+
+def _origin_of(url: str) -> str:
+    """Normalized ``scheme://host[:port]`` origin with default HTTP(S) ports elided."""
+    scheme, netloc, _ = _scheme_netloc(url)
     return f'{scheme}://{netloc}' if scheme and netloc else url
 
 
 def _normalize_script_url(url: str) -> str:
     """Origin-normalized URL without userinfo, query, or fragment for matching referenced vs captured scripts."""
-    parts = urlsplit(url)
-    scheme = parts.scheme.lower()
-    host = (parts.hostname or '').lower()
-    if ':' in host and not host.startswith('['):
-        host = f'[{host}]'
-    default_port = {'http': 80, 'https': 443}.get(scheme)
-    port = parts.port
-    netloc = host if (port is None or port == default_port) else f'{host}:{port}'
-    return urlunsplit((scheme, netloc, parts.path or '/', '', ''))
+    scheme, netloc, path = _scheme_netloc(url)
+    return urlunsplit((scheme, netloc, path or '/', '', ''))
+
+
+def _script_key(url: str) -> tuple[str, str] | None:
+    """``(normalized_url, origin)`` for an absolute HTTP(S) URL; ``None`` when relative, empty, or malformed."""
+    try:
+        scheme, netloc, _ = _scheme_netloc(url)
+        if scheme not in {'http', 'https'} or not netloc:
+            return None
+        return _normalize_script_url(url), _origin_of(url)
+    except ValueError:
+        return None
+
+
+def _document_base(page_url: str, parser: _ScriptTagParser) -> str:
+    """The URL relative ``src`` values resolve against: ``<base href>`` (itself relative to the page) or the page."""
+    return urljoin(page_url, parser.base) if parser.base else page_url
+
+
+def _listed(urls: Sequence[str]) -> str:
+    """Up to :data:`MAX_LISTED` cleaned URLs, with a ``(+N more)`` tail."""
+    more = f' (+{len(urls) - MAX_LISTED} more)' if len(urls) > MAX_LISTED else ''
+    return ', '.join(_safe_name(url) for url in urls[:MAX_LISTED]) + more
 
 
 def _first_party_html_scripts(evidence: Sequence[Evidence]) -> dict[str, tuple[list[str], list[str]]]:
@@ -527,10 +564,11 @@ def _first_party_html_scripts(evidence: Sequence[Evidence]) -> dict[str, tuple[l
             continue
         parser = _ScriptTagParser()
         parser.feed(response.body)
+        page_base = _document_base(page_url, parser)
         matched_any = False
         for src in parser.srcs:
             try:
-                resolved = urljoin(page_url, src)
+                resolved = urljoin(page_base, src)
                 parts = urlsplit(resolved)
                 if parts.scheme.lower() not in {'http', 'https'}:
                     continue
@@ -732,8 +770,9 @@ def discover_js_urls(evidence: Sequence[Evidence], scope: Scope | None = None) -
             if _is_html_content_type(ct):
                 parser = _ScriptTagParser()
                 parser.feed(item.http.response.body)
+                page_base = _document_base(item.http.request.url, parser)
                 for src in parser.srcs:
-                    discovered.append(urljoin(item.http.request.url, src))
+                    discovered.append(urljoin(page_base, src))
         if _is_js_evidence(item):
             data, base_url, _, _ = _read_js_source(item)
             if data is not None:
@@ -784,6 +823,9 @@ class JsAnalysisCheck:
     title = CHECK_TITLE
     description = CHECK_DESCRIPTION
 
+    def __init__(self) -> None:
+        self._last_review: tuple[tuple[str, ...], tuple[FindingDraft, ...]] | None = None
+
     def applies_to(self, evidence: Sequence[Evidence]) -> bool:
         return any(_is_js_evidence(item) or _is_sourcemap_evidence(item) for item in evidence) or bool(
             _first_party_html_scripts(evidence)
@@ -796,12 +838,17 @@ class JsAnalysisCheck:
         unreadable_js_urls: dict[str, set[str]] = {}
         js_evidence_ids: dict[str, list[str]] = {}
         evidence_origin: dict[str, str] = {}
+        for origin, (_, html_ids) in html_scripts.items():
+            for eid in html_ids:
+                evidence_origin.setdefault(eid, origin)
 
         for item in evidence:
             if _is_js_evidence(item):
                 data, url, _, _ = _read_js_source(item)
-                norm = _normalize_script_url(url)
-                origin = _origin_of(norm)
+                key = _script_key(url)
+                if key is None:  # relative, empty, or malformed URL: no origin to attribute it to
+                    continue
+                norm, origin = key
                 js_evidence_ids.setdefault(origin, []).append(item.id)
                 evidence_origin[item.id] = origin
                 if data is not None:
@@ -811,8 +858,9 @@ class JsAnalysisCheck:
             elif _is_sourcemap_evidence(item):
                 map_item = cast(ArtifactEvidence, item)
                 data, _, _, _ = _read_js_source(map_item)
-                if data is not None:
-                    origin = _origin_of(map_item.artifact.url)
+                key = _script_key(map_item.artifact.url)
+                if data is not None and key is not None:
+                    origin = key[1]
                     js_evidence_ids.setdefault(origin, []).append(item.id)
                     evidence_origin[item.id] = origin
 
@@ -821,53 +869,35 @@ class JsAnalysisCheck:
             return []
 
         findings_by_origin: Counter[str] = Counter()
-        for draft in self.review(evidence):
-            origins_for_draft = {evidence_origin[eid] for eid in draft.evidence_ids if eid in evidence_origin}
-            for origin in origins_for_draft:
+        for draft in self._review_cached(evidence):
+            for origin in {evidence_origin[eid] for eid in draft.evidence_ids if eid in evidence_origin}:
                 findings_by_origin[origin] += 1
 
         entries: list[CoverageEntry] = []
         for origin in all_origins:
             referenced, html_ids = html_scripts.get(origin, ([], []))
             analyzed_urls = captured_js_urls.get(origin, set())
-            missing = [url for url in referenced if url not in analyzed_urls]
+            unreadable = sorted(unreadable_js_urls.get(origin, set()) - analyzed_urls)
+            missing = [url for url in referenced if url not in analyzed_urls and url not in unreadable]
             origin_js_ids = list(dict.fromkeys(js_evidence_ids.get(origin, [])))
+            outcome: Literal['reported', 'no_issue_found', 'needs_follow_up']
 
-            if missing:
-                listed = ', '.join(_safe_name(url) for url in missing[:MAX_LISTED])
-                more = f' (+{len(missing) - MAX_LISTED} more)' if len(missing) > MAX_LISTED else ''
-                if analyzed_urls:
-                    reason = (
-                        f'{len(analyzed_urls)} first-party script(s) analyzed, but {len(missing)} referenced in HTML '
-                        f'were not downloaded: {listed}{more}; download with download_asset'
+            if missing or unreadable:
+                outcome = 'needs_follow_up'
+                gaps: list[str] = []
+                if missing:
+                    gaps.append(
+                        f'{len(missing)} first-party script(s) referenced in HTML were not downloaded: '
+                        f'{_listed(missing)}; download with download_asset'
                     )
-                else:
-                    reason = (
-                        f'HTML references {len(missing)} first-party script(s) that were not downloaded: '
-                        f'{listed}{more}; download with download_asset'
+                if unreadable:
+                    gaps.append(
+                        f'{len(unreadable)} captured JavaScript artifact(s) could not be read locally: '
+                        f'{_listed(unreadable)}'
                     )
-                entries.append(
-                    CoverageEntry(
-                        surface=origin,
-                        risk_area=JS_ANALYSIS_RISK,
-                        outcome='needs_follow_up',
-                        source='check_observed',
-                        evidence_ids=list(dict.fromkeys([*origin_js_ids, *html_ids])),
-                        reason=reason,
-                    )
-                )
-            elif unreadable_js_urls.get(origin) and not analyzed_urls:
-                listed = ', '.join(_safe_name(url) for url in sorted(unreadable_js_urls[origin])[:MAX_LISTED])
-                entries.append(
-                    CoverageEntry(
-                        surface=origin,
-                        risk_area=JS_ANALYSIS_RISK,
-                        outcome='needs_follow_up',
-                        source='check_observed',
-                        evidence_ids=origin_js_ids,
-                        reason=f'captured JavaScript artifact(s) could not be read locally: {listed}',
-                    )
-                )
+                prefix = f'{len(analyzed_urls)} first-party script(s) analyzed, but ' if analyzed_urls else ''
+                reason = prefix + '; '.join(gaps)
+                evidence_ids = list(dict.fromkeys([*origin_js_ids, *html_ids]))
             else:
                 asset_count = len(analyzed_urls) or len(origin_js_ids)
                 finding_count = findings_by_origin.get(origin, 0)
@@ -877,17 +907,28 @@ class JsAnalysisCheck:
                 else:
                     outcome = 'no_issue_found'
                     reason = f'analyzed {asset_count} JavaScript asset(s) with no findings'
-                entries.append(
-                    CoverageEntry(
-                        surface=origin,
-                        risk_area=JS_ANALYSIS_RISK,
-                        outcome=outcome,  # pyright: ignore[reportArgumentType]
-                        source='check_observed',
-                        evidence_ids=origin_js_ids,
-                        reason=reason,
-                    )
+                evidence_ids = origin_js_ids
+            entries.append(
+                CoverageEntry(
+                    surface=origin,
+                    risk_area=JS_ANALYSIS_RISK,
+                    outcome=outcome,
+                    source='check_observed',
+                    evidence_ids=evidence_ids,
+                    reason=reason,
                 )
+            )
         return entries
+
+    def _review_cached(self, evidence: Sequence[Evidence]) -> Sequence[FindingDraft]:
+        """:meth:`review`, reusing the last result for the same evidence ids (the engine calls review, then coverage)."""
+        key = tuple(item.id for item in evidence)
+        cached = self._last_review
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        drafts = tuple(self.review(evidence))
+        self._last_review = (key, drafts)
+        return drafts
 
     def review(self, evidence: Sequence[Evidence]) -> Sequence[FindingDraft]:
         drafts: list[FindingDraft] = []

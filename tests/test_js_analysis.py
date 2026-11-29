@@ -15,6 +15,7 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls
 
 from partex.agent_adapter import TesterDeps, build_tester_agent
 from partex.checks.js_analysis import (
+    JsAnalysisCheck,
     analyze_js_bytes,
     discover_js_urls,
     extract_js_surface,
@@ -843,6 +844,64 @@ def test_html_with_only_third_party_scripts_does_not_trigger_js_analysis() -> No
     )
     assert js_analysis_check.applies_to([page]) is False
     assert js_analysis_check.coverage([page]) == []
+
+
+@pytest.mark.parametrize('bad_url', ['http://app.example.test:99999/a.js', 'http://[::1/a.js', '', 'static/rel.js'])
+def test_coverage_skips_scripts_with_malformed_or_relative_urls(tmp_path: Path, bad_url: str) -> None:
+    """One bad artifact URL must not raise or add a junk surface; the other origins still get coverage."""
+    good = _stored_artifact(tmp_path, b'const ok = 1;', url='https://app.example.test/ok.js')
+    bad = _stored_artifact(tmp_path, b'const bad = 1;', url=bad_url)
+    entries = js_analysis_check.coverage([good, bad])
+    assert [(e.surface, e.outcome) for e in entries] == [('https://app.example.test', 'no_issue_found')]
+
+
+def test_unreadable_download_is_not_reported_as_undownloaded(tmp_path: Path) -> None:
+    shell = _html_page('https://app.example.test/', '<html><script src="/main.js"></script></html>')
+    bundle = _stored_artifact(tmp_path, b'const gone = 1;', url='https://app.example.test/main.js')
+    Path(str(bundle.file_path)).unlink()
+    (entry,) = js_analysis_check.coverage([shell, bundle])
+    assert entry.outcome == 'needs_follow_up'
+    assert 'could not be read locally' in entry.reason and 'download_asset' not in entry.reason
+
+
+def test_unreadable_script_next_to_an_analyzed_one_keeps_the_gap_open(tmp_path: Path) -> None:
+    readable = _stored_artifact(tmp_path, b'const a = 1;', url='https://app.example.test/a.js')
+    unreadable = _stored_artifact(tmp_path, b'const b = 2;', url='https://app.example.test/b.js')
+    Path(str(unreadable.file_path)).unlink()
+    (entry,) = js_analysis_check.coverage([readable, unreadable])
+    assert entry.outcome == 'needs_follow_up'
+    assert entry.reason.startswith('1 first-party script(s) analyzed, but')
+    assert 'https://app.example.test/b.js' in entry.reason
+
+
+def test_script_srcs_resolve_against_base_href(tmp_path: Path) -> None:
+    shell = _html_page(
+        'https://app.example.test/x/', '<html><head><base href="/"></head><script src="static/main.js"></script></html>'
+    )
+    (before,) = js_analysis_check.coverage([shell])
+    assert 'https://app.example.test/static/main.js' in before.reason
+    assert '/x/static' not in before.reason
+    bundle = _stored_artifact(tmp_path, b'const m = 1;', url='https://app.example.test/static/main.js')
+    (after,) = js_analysis_check.coverage([shell, bundle])
+    assert after.outcome == 'no_issue_found'
+    assert discover_js_urls([shell]).in_scope == ('https://app.example.test/static/main.js',)
+
+
+def test_coverage_reuses_the_review_for_the_same_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    check = JsAnalysisCheck()
+    bundle = _stored_artifact(tmp_path, b"fetch('/api/v1/x');", url='https://app.example.test/a.js')
+    calls: list[int] = []
+    real_review = check.review
+
+    def counting_review(evidence: Any) -> Any:
+        calls.append(1)
+        return real_review(evidence)
+
+    monkeypatch.setattr(check, 'review', counting_review)
+    (first,) = check.coverage([bundle])
+    (second,) = check.coverage([bundle])
+    assert first.outcome == second.outcome == 'reported'
+    assert len(calls) == 1
 
 
 async def test_live_session_spa_shell_coverage_flips_after_download_asset(tmp_path: Path, tmp_store: RunStore) -> None:
