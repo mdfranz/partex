@@ -1405,3 +1405,129 @@ async def test_repeated_identical_calls_are_nudged(tmp_store: RunStore, tmp_path
         result = await agent.run('go', deps=deps, model=model)
     nudges = [p for m in result.all_messages() for p in m.parts if isinstance(p, LoopNudgePart)]
     assert nudges
+
+
+async def test_audit_rows_redact_engagement_secrets_in_urls(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``http_request``, ``http_request_batch``, and ``download_asset`` audit rows and model returns redact
+    engagement secrets in recorded URLs while sending the real URL on the wire (#260)."""
+    secret = 's3cr3t-query-tok'
+    monkeypatch.setenv('PARTEX_CRED_API_KEY', secret)
+    eng = engagement(tmp_path, target_app)
+    manifest = json.loads((eng / 'engagement.json').read_text())
+    manifest['credentials'] = {'api_key': 'PARTEX_CRED_API_KEY'}
+    (eng / 'engagement.json').write_text(json.dumps(manifest))
+
+    async with live_session(eng, tmp_store, authorized=True, checks=()) as session:
+        before = len(target_app.requests)
+        result = await drive(
+            session,
+            tmp_store,
+            [
+                ('http_request', {'method': 'GET', 'path': f'/robots.txt?api_key={secret}'}),
+                ('http_request', {'method': 'GET', 'path': f'/admin/shutdown?api_key={secret}'}),
+                (
+                    'http_request_batch',
+                    {
+                        'requests': [
+                            {'method': 'GET', 'path': f'/robots.txt?token={secret}'},
+                            {'method': 'GET', 'path': f'/admin/shutdown?token={secret}'},
+                        ]
+                    },
+                ),
+                ('download_asset', {'path': f'/robots.txt?api_key={secret}'}),
+            ],
+        )
+        returns = tool_returns(result.all_messages())
+        assert len(returns) == 4
+        # Every tool return to the model redacts the secret.
+        for ret in returns:
+            assert secret not in str(ret.content)
+
+        # Wire received the real query strings for the 3 in-scope requests (1 http_request + 1 batch item + 1 download).
+        sent_paths = [req['path'] for req in target_app.requests[before:]]
+        assert sent_paths == [
+            f'/robots.txt?api_key={secret}',
+            f'/robots.txt?token={secret}',
+            f'/robots.txt?api_key={secret}',
+        ]
+
+        # Every audit row (args and result) redacts the secret and records <redacted>.
+        calls = await tmp_store.tool_calls(session.run_id)
+        assert [c.tool for c in calls] == ['http_request', 'http_request', 'http_request_batch', 'download_asset']
+        for call in calls:
+            dumped = json.dumps(call.args) + json.dumps(call.result)
+            assert secret not in dumped, f'{call.tool} leaked secret: {dumped}'
+            assert REDACTED in json.dumps(call.args)
+        assert all(REDACTED in item['path'] for item in calls[2].result['items'])
+
+
+async def test_model_exchange_redacts_secret_in_httpx_normalized_url(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A secret with a space and a ``/`` sent as ``tok%20en/1`` matches no single ``quote`` form; still redacted (#260)."""
+    secret = 'tok en/1'
+    monkeypatch.setenv('PARTEX_CRED_API_KEY', secret)
+    eng = engagement(tmp_path, target_app)
+    manifest = json.loads((eng / 'engagement.json').read_text())
+    manifest['credentials'] = {'api_key': 'PARTEX_CRED_API_KEY'}
+    (eng / 'engagement.json').write_text(json.dumps(manifest))
+
+    async with live_session(eng, tmp_store, authorized=True, checks=()) as session:
+        result = await drive(
+            session,
+            tmp_store,
+            [
+                ('http_request', {'method': 'GET', 'path': '/robots.txt?api_key=tok%20en/1'}),
+                ('download_asset', {'path': '/robots.txt?api_key=tok%20en/1'}),
+            ],
+        )
+        returns = tool_returns(result.all_messages())
+        assert len(returns) == 2
+        for ret in returns:
+            content = str(ret.content)
+            assert 'tok%20en' not in content and 'tok en' not in content and 'tok+en' not in content
+            assert REDACTED in content
+        calls = await tmp_store.tool_calls(session.run_id)
+        for call in calls:
+            dumped = json.dumps(call.args) + json.dumps(call.result)
+            assert 'tok%20en' not in dumped and 'tok en' not in dumped
+
+
+async def test_failed_http_request_and_download_scrub_url_secrets_from_errors(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Transport errors carrying the URL never leak engagement secrets into audit rows or ToolFailed (#260)."""
+    secret = 's3cr3t-err-tok'
+    monkeypatch.setenv('PARTEX_CRED_API_KEY', secret)
+    eng = engagement(tmp_path, target_app)
+    manifest = json.loads((eng / 'engagement.json').read_text())
+    manifest['credentials'] = {'api_key': 'PARTEX_CRED_API_KEY'}
+    (eng / 'engagement.json').write_text(json.dumps(manifest))
+
+    async def fail_request(method: str, url: str, **kwargs: Any) -> Any:
+        raise PartexError(f'request to {url} failed: connect error')
+
+    async def fail_download(url: str, **kwargs: Any) -> Any:
+        raise PartexError(f'download {url} failed: connect error')
+
+    async with live_session(eng, tmp_store, authorized=True, checks=()) as session:
+        monkeypatch.setattr(session, 'request', fail_request)
+        monkeypatch.setattr(session, 'download_asset', fail_download)
+        result = await drive(
+            session,
+            tmp_store,
+            [
+                ('http_request', {'method': 'GET', 'path': f'/?api_key={secret}'}),
+                ('http_request_batch', {'requests': [{'method': 'GET', 'path': f'/?api_key={secret}'}]}),
+                ('download_asset', {'path': f'/?api_key={secret}'}),
+            ],
+        )
+        for ret in tool_returns(result.all_messages()):
+            assert secret not in str(ret.content)
+            assert REDACTED in str(ret.content)
+        for call in await tmp_store.tool_calls(session.run_id):
+            dumped = json.dumps(call.args) + json.dumps(call.result)
+            assert secret not in dumped
+            assert REDACTED in dumped

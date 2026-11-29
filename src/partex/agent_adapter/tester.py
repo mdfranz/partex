@@ -39,7 +39,6 @@ from ..checks.version_disclosure import ERROR_PAGE_RISK
 from ..engine import CheckFailed, CheckSelectionError, LiveSession
 from ..errors import BudgetExhausted, PartexError, ScopeViolation
 from ..models import (
-    REDACTED,
     SAFE_METHODS,
     WRITE_METHODS,
     ArtifactEvidence,
@@ -51,7 +50,7 @@ from ..models import (
 from ..registry import builtin_skill_root, load_skills
 from ..scope import check_url
 from ..storage import RunStore, run_reports_dir, write_report
-from .approval import WriteAction, WriteGate
+from .approval import WriteAction, WriteGate, scrub_secrets, scrub_secrets_counted
 from .search import WebSearcher
 from .tools import BRIEFING_TAG, REVIEWER_TOOLS, ReviewDeps, frame_untrusted
 
@@ -144,15 +143,16 @@ async def _discovery_note(ctx: RunContext[TesterDeps]) -> str:
     return update.note() + '\n\n'
 
 
-def _exchange_for_model(evidence: HttpEvidence) -> dict[str, Any]:
+def _exchange_for_model(evidence: HttpEvidence, secrets: Sequence[str]) -> dict[str, Any]:
     redacted = cast(HttpEvidence, redact(evidence))  # redaction keeps the evidence kind
     request, response = redacted.http.request, redacted.http.response
-    body = response.body
+    body = None if response.body is None else scrub_secrets(response.body, secrets)
+    response_headers = [(name, scrub_secrets(value, secrets)) for name, value in response.headers]
     return {
         'evidence_id': evidence.id,
-        'request': f'{request.method} {request.url}',
+        'request': f'{request.method} {scrub_secrets(request.url, secrets)}',
         'status': response.status_code,
-        'response_headers': response.headers,
+        'response_headers': response_headers,
         'body': None if body is None else body[:MODEL_BODY_CHARS],
         'body_note': response.body_note,
         'body_shortened_for_you': body is not None and len(body) > MODEL_BODY_CHARS,
@@ -197,29 +197,32 @@ async def http_request(
     verb = method.strip().upper()
     session = ctx.deps.session
     url = path if '://' in path else urljoin(session.engagement.target.base_url, path)
-    args: dict[str, Any] = {'method': verb, 'url': url, 'header_names': sorted(headers or {})}
+    secrets = _session_secrets(session)
+    args: dict[str, Any] = {'method': verb, 'url': scrub_secrets(url, secrets), 'header_names': sorted(headers or {})}
     if body is not None:
         args['body_chars'] = len(body)
         if len(body) > MAX_REQUEST_BODY_CHARS:
             await _audit(ctx, 'http_request', args, {'refused': 'body-size'})
             raise ToolFailed(f'the request body is over the {MAX_REQUEST_BODY_CHARS}-character limit; nothing was sent')
     if verb not in SAFE_METHODS:
-        await _approve_write(ctx, verb, url, headers, body, args)
+        await _approve_write(ctx, verb, url, headers, body, args, secrets)
     try:
         evidence = await session.request(verb, url, headers=headers, body=body)
     except ScopeViolation as exc:
-        await _audit(ctx, 'http_request', args, {'refused': 'scope', 'reason': str(exc)})
+        reason = scrub_secrets(str(exc), secrets)
+        await _audit(ctx, 'http_request', args, {'refused': 'scope', 'reason': reason})
         raise ToolFailed(
-            f'refused by the engagement scope (nothing was sent): {exc}. {scope_refusal_advice(exc)}'
+            f'refused by the engagement scope (nothing was sent): {reason}. {scope_refusal_advice(exc)}'
         ) from exc
     except BudgetExhausted as exc:
         await _audit(ctx, 'http_request', args, {'refused': 'budget'})
         raise ToolFailed(f'the engagement request budget is spent: {exc}') from exc
     except PartexError as exc:
-        await _audit(ctx, 'http_request', args, {'error': str(exc)})
-        raise ToolFailed(f'request failed: {exc}') from exc
+        reason = scrub_secrets(str(exc), secrets)
+        await _audit(ctx, 'http_request', args, {'error': reason})
+        raise ToolFailed(f'request failed: {reason}') from exc
     await _audit(ctx, 'http_request', args, {'evidence_id': evidence.id, 'status': evidence.http.response.status_code})
-    return await _discovery_note(ctx) + frame_untrusted('http_exchange', _exchange_for_model(evidence))
+    return await _discovery_note(ctx) + frame_untrusted('http_exchange', _exchange_for_model(evidence, secrets))
 
 
 async def _approve_write(
@@ -229,6 +232,7 @@ async def _approve_write(
     headers: dict[str, str] | None,
     body: str | None,
     args: dict[str, Any],
+    secrets: Sequence[str],
 ) -> None:
     """The §4.2 gate for one state-changing request: engagement, scope and budgets first, then the operator.
 
@@ -249,9 +253,10 @@ async def _approve_write(
     try:
         check_url(scope, url)
     except ScopeViolation as exc:
-        await _audit(ctx, 'http_request', args, {'refused': 'scope', 'reason': str(exc)})
+        reason = scrub_secrets(str(exc), secrets)
+        await _audit(ctx, 'http_request', args, {'refused': 'scope', 'reason': reason})
         raise ToolFailed(
-            f'refused by the engagement scope (nothing was sent): {exc}. {scope_refusal_advice(exc)}'
+            f'refused by the engagement scope (nothing was sent): {reason}. {scope_refusal_advice(exc)}'
         ) from exc
     budget = session.client.budget
     requests_spent_up = budget.requests_remaining is not None and budget.requests_remaining <= 0
@@ -260,7 +265,7 @@ async def _approve_write(
         await _audit(ctx, 'http_request', args, {'refused': 'budget', 'budget': which})
         raise ToolFailed(f'the engagement {which} budget is spent; nothing was sent')
 
-    action = WriteAction.build(verb, url, sorted(headers or {}), body, _session_secrets(session))
+    action = WriteAction.build(verb, url, sorted(headers or {}), body, secrets)
     decision = await ctx.deps.write_gate.decide(action)
     await _audit(
         ctx,
@@ -273,7 +278,7 @@ async def _approve_write(
         # Only a typed answer is the operator's own words; an unattended denial is the system's, not theirs.
         who = "The operator's reason" if decision.source == 'operator' else 'Reason'
         reason = f' {who}: {decision.reason}' if decision.reason else ''
-        raise ToolFailed(f'{verb} {url} was not approved, so nothing was sent.{reason}')
+        raise ToolFailed(f'{verb} {action.url_display} was not approved, so nothing was sent.{reason}')
 
 
 def _batch_url(session: LiveSession, item: BatchRequestItem) -> str:
@@ -295,30 +300,40 @@ def scope_refusal_advice(exc: ScopeViolation) -> str:
     return 'You cannot change scope; this URL is outside the engagement rules (path, exclusion, or malformed).'
 
 
-async def _run_batch_item(session: LiveSession, item: BatchRequestItem) -> dict[str, Any]:
+async def _run_batch_item(session: LiveSession, item: BatchRequestItem, secrets: Sequence[str]) -> dict[str, Any]:
     verb = item.method.strip().upper()
+    path_display = scrub_secrets(item.path, secrets)
     if verb not in SAFE_METHODS:
         return {
-            'path': item.path,
+            'path': path_display,
             'refused': 'method',
             'reason': f'{verb} is not available in a batch: send state-changing requests one at a time with http_request',
         }
     try:
         evidence = await session.request(verb, _batch_url(session, item), headers=item.headers)
     except ScopeViolation as exc:
+        reason = scrub_secrets(str(exc), secrets)
         return {
-            'path': item.path,
+            'path': path_display,
             'refused': 'scope',
             'kind': exc.kind,
-            'reason': f'refused by the engagement scope (nothing was sent): {exc}. {scope_refusal_advice(exc)}',
+            'reason': f'refused by the engagement scope (nothing was sent): {reason}. {scope_refusal_advice(exc)}',
         }
     except BudgetExhausted as exc:
-        return {'path': item.path, 'refused': 'budget', 'reason': f'the engagement request budget is spent: {exc}'}
+        return {
+            'path': path_display,
+            'refused': 'budget',
+            'reason': f'the engagement request budget is spent: {exc}',
+        }
     except PartexError as exc:
-        return {'path': item.path, 'error': 'request_failed', 'reason': str(exc)}
+        return {'path': path_display, 'error': 'request_failed', 'reason': scrub_secrets(str(exc), secrets)}
     except Exception as exc:  # noqa: BLE001 - one item's unexpected failure must not discard the rest of the batch
-        return {'path': item.path, 'error': 'internal', 'reason': f'{type(exc).__name__}: {exc}'}
-    return {'path': item.path, 'status': evidence.http.response.status_code, 'evidence_id': evidence.id}
+        return {
+            'path': path_display,
+            'error': 'internal',
+            'reason': scrub_secrets(f'{type(exc).__name__}: {exc}', secrets),
+        }
+    return {'path': path_display, 'status': evidence.http.response.status_code, 'evidence_id': evidence.id}
 
 
 async def http_request_batch(ctx: RunContext[TesterDeps], requests: list[BatchRequestItem]) -> str:
@@ -340,12 +355,13 @@ async def http_request_batch(ctx: RunContext[TesterDeps], requests: list[BatchRe
             f'split into batches of at most {BATCH_MAX_ITEMS} requests.'
         )
 
+    secrets = _session_secrets(session)
     limiter = anyio.CapacityLimiter(BATCH_CONCURRENCY)
     items: list[dict[str, Any] | None] = [None] * len(requests)
 
     async def _send_one(index: int, item: BatchRequestItem) -> None:
         async with limiter:
-            items[index] = await _run_batch_item(session, item)
+            items[index] = await _run_batch_item(session, item, secrets)
 
     async with anyio.create_task_group() as tg:
         for index, item in enumerate(requests):
@@ -355,13 +371,14 @@ async def http_request_batch(ctx: RunContext[TesterDeps], requests: list[BatchRe
     sent = sum(1 for row in resolved if 'evidence_id' in row)
     refused = sum(1 for row in resolved if 'refused' in row)
     errored = sum(1 for row in resolved if 'error' in row)
-    # Audit parity with http_request: every item's method/url/header names, and its outcome (header values never).
+    # Audit parity with http_request: every item's method, scrubbed url and header names, and its outcome
+    # (header values never).
     args = {
         'count': len(requests),
         'requests': [
             {
                 'method': item.method.strip().upper(),
-                'url': _batch_url(session, item),
+                'url': scrub_secrets(_batch_url(session, item), secrets),
                 'header_names': sorted(item.headers or {}),
             }
             for item in requests
@@ -425,20 +442,23 @@ async def download_asset(ctx: RunContext[TesterDeps], path: str, headers: dict[s
     """
     session = ctx.deps.session
     url = path if '://' in path else urljoin(session.engagement.target.base_url, path)
-    args = {'method': 'GET', 'url': url, 'header_names': sorted(headers or {})}
+    secrets = _session_secrets(session)
+    args = {'method': 'GET', 'url': scrub_secrets(url, secrets), 'header_names': sorted(headers or {})}
     try:
         evidence = await session.download_asset(url, headers=headers)
     except ScopeViolation as exc:
-        await _audit(ctx, 'download_asset', args, {'refused': 'scope', 'reason': str(exc)})
+        reason = scrub_secrets(str(exc), secrets)
+        await _audit(ctx, 'download_asset', args, {'refused': 'scope', 'reason': reason})
         raise ToolFailed(
-            f'refused by the engagement scope (nothing was sent): {exc}. {scope_refusal_advice(exc)}'
+            f'refused by the engagement scope (nothing was sent): {reason}. {scope_refusal_advice(exc)}'
         ) from exc
     except BudgetExhausted as exc:
         await _audit(ctx, 'download_asset', args, {'refused': 'budget'})
         raise ToolFailed(f'the engagement request budget is spent: {exc}') from exc
     except PartexError as exc:
-        await _audit(ctx, 'download_asset', args, {'error': str(exc)})
-        raise ToolFailed(str(exc)) from exc
+        reason = scrub_secrets(str(exc), secrets)
+        await _audit(ctx, 'download_asset', args, {'error': reason})
+        raise ToolFailed(reason) from exc
     redacted = cast(ArtifactEvidence, redact(evidence))
     await _audit(
         ctx,
@@ -455,12 +475,12 @@ async def download_asset(ctx: RunContext[TesterDeps], path: str, headers: dict[s
         'asset_download',
         {
             'evidence_id': evidence.id,
-            'url': redacted.artifact.url,
+            'url': scrub_secrets(redacted.artifact.url, secrets),
             'status': redacted.artifact.status_code,
             'content_type': redacted.artifact.content_type,
             'sha256': redacted.artifact.sha256,
             'size_bytes': redacted.artifact.size_bytes,
-            'response_headers': redacted.artifact.headers,
+            'response_headers': [(name, scrub_secrets(value, secrets)) for name, value in redacted.artifact.headers],
         },
     )
 
@@ -501,11 +521,7 @@ def _scrub_credentials(text: str, session: LiveSession) -> tuple[str, int]:
 
     Defense in depth: the model only ever sees redacted tool results, so this should never match.
     """
-    count = 0
-    for value in _session_secrets(session):
-        count += text.count(value)
-        text = text.replace(value, REDACTED)
-    return text, count
+    return scrub_secrets_counted(text, _session_secrets(session))
 
 
 async def web_search(ctx: RunContext[TesterDeps], query: str) -> str:
