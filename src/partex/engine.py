@@ -702,7 +702,7 @@ async def run_test(
                         probe_client = _ReusingProbeClient(
                             client,
                             scope=engagement.scope,
-                            captured=captured,
+                            captured=tuple(captured),
                             expected_source=f'capture:{run_id}',
                         )
                         drafts = await check.probe(captured, probe_client)
@@ -1009,21 +1009,23 @@ def _normalize_probe_url(url: str) -> str:
 
 
 def _normalize_probe_headers(headers: Headers) -> tuple[tuple[str, str], ...]:
-    """Order-insensitive wire header comparison preserving auth/cookie/UA/custom headers."""
-    return tuple(
-        sorted((name.lower(), value) for name, value in headers if name.lower() not in {'host', 'content-length'})
-    )
+    """Order-insensitive comparison of every wire header, including caller overrides such as ``Host``."""
+    return tuple(sorted((name.lower(), value) for name, value in headers))
 
 
 class _ReusingProbeClient:
-    """``TargetClient`` wrapper that reuses matching in-run safe exchanges before sending (#270)."""
+    """``TargetClient`` wrapper that reuses matching in-run safe exchanges before sending (#270).
+
+    *captured* must be a snapshot taken before the probe starts: a check that repeats a request on purpose
+    (rate-limit, consistency, replay) has to reach the target, not get its own earlier response back.
+    """
 
     def __init__(
         self,
         client: ScopedHttpClient,
         *,
         scope: Scope,
-        captured: Sequence[Evidence],
+        captured: tuple[Evidence, ...],
         expected_source: str,
     ) -> None:
         self._client = client
@@ -1273,7 +1275,7 @@ class LiveSession:
                     probe_client = _ReusingProbeClient(
                         self.client,
                         scope=self.engagement.scope,
-                        captured=self.captured,
+                        captured=tuple(self.captured),
                         expected_source=f'capture:{self.run_id}',
                     )
                     drafts = await check.probe(evidence, probe_client)

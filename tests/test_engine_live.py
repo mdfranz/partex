@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from partex.checks import TargetClient
 from partex.engine import (
     CheckFailed,
     CheckSelectionError,
@@ -21,7 +22,7 @@ from partex.engine import (
     run_test,
     select_live_checks,
 )
-from partex.models import HttpEvidence
+from partex.models import Evidence, FindingDraft, HttpEvidence
 from partex.storage import RunStore
 
 # tmp_store comes from the root conftest's pytest_plugins (registered there by #8).
@@ -607,3 +608,66 @@ async def test_probe_reuse_respects_auth_headers_and_cookie_jar_changes(tmp_path
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+class RepeatingProbe:
+    """Active check that repeats one request on purpose, then varies only the ``Host`` header."""
+
+    check_id = 'repeating-probe'
+    version = '1'
+    title = 'Repeating probe'
+    description = 'Sends deliberate repeats.'
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.evidence_ids: list[str] = []
+
+    def applies_to(self, evidence: Sequence[Evidence]) -> bool:
+        return True
+
+    async def probe(self, evidence: Sequence[Evidence], client: TargetClient) -> list[FindingDraft]:
+        sent = [await client.request('GET', self.url) for _ in range(3)]
+        sent.append(await client.request('GET', self.url, headers={'Host': 'evil.example'}))
+        self.evidence_ids = [item.id for item in sent]
+        return []
+
+
+async def test_live_session_probe_repeats_and_host_overrides_reach_the_target(
+    target_app: object, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    """#270: only exchanges captured before the probe started are reusable, and ``Host`` takes part in matching."""
+    check = RepeatingProbe(f'{target_app.base_url}/robots.txt')  # pyright: ignore[reportAttributeAccessIssue]
+    async with live_session(
+        engagement_dir(tmp_path, target_app),
+        tmp_store,
+        authorized=True,
+        checks=(),
+        registry={check.check_id: check},
+    ) as session:
+        before = len(target_app.requests)  # pyright: ignore[reportAttributeAccessIssue]
+        reused: list[str] = []
+        await session.run_check(check.check_id, reused_out=reused)
+        assert reused == []
+        assert len(target_app.requests) == before + 4  # pyright: ignore[reportAttributeAccessIssue]
+
+        # A re-run may reuse the earlier run's exchanges, each matched on its own Host.
+        host_override_id = check.evidence_ids[-1]
+        await session.run_check(check.check_id, reused_out=reused)
+        assert len(reused) == 4
+        assert check.evidence_ids[-1] == host_override_id
+        assert host_override_id not in check.evidence_ids[:-1]
+        assert len(target_app.requests) == before + 4  # pyright: ignore[reportAttributeAccessIssue]
+
+
+async def test_run_test_probe_repeats_reach_the_target(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+    """#270: the batch path snapshots captured evidence too."""
+    check = RepeatingProbe(f'{target_app.base_url}/robots.txt')  # pyright: ignore[reportAttributeAccessIssue]
+    result = await run_test(
+        engagement_dir(tmp_path, target_app),
+        tmp_store,
+        authorized=True,
+        checks=(check.check_id,),
+        registry={check.check_id: check},
+    )
+    assert result.state != 'checks_failed', result.error
+    assert len(target_app.requests) == 5  # baseline + four probe sends  # pyright: ignore[reportAttributeAccessIssue]
