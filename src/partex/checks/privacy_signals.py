@@ -18,12 +18,15 @@ A finding needs at least one *strong* marker; *weak* markers only corroborate.  
 copied into a finding (it can contain a project key); only the marker's label is.
 """
 
+import hashlib
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from ..models import Evidence, FindingDraft, HttpEvidence, Severity, get_header
+from ..models import ArtifactEvidence, Evidence, FindingDraft, HttpEvidence, Severity, get_header
 from .js_analysis import iter_js_sources
 
 CHECK_ID = 'privacy-signals'
@@ -264,21 +267,67 @@ class _Source:
     text: str
 
 
+_TEXT_CONTENT_KINDS = ('html', 'json', 'javascript', 'ecmascript', 'text', 'xml')
+_TEXT_EXTENSIONS = ('.js', '.mjs', '.cjs', '.json', '.html', '.htm', '.xhtml', '.xml', '.txt')
+
+
+def _is_scannable_artifact(item: ArtifactEvidence) -> bool:
+    """Whether a 2xx downloaded artifact has a text/JSON/HTML/XML/JS content type or fallback extension."""
+    if not 200 <= item.artifact.status_code < 300:
+        return False
+    content_type = (item.artifact.content_type or get_header(item.artifact.headers, 'content-type') or '').lower()
+    if content_type:
+        return any(kind in content_type for kind in _TEXT_CONTENT_KINDS)
+    return urlsplit(item.artifact.url).path.lower().endswith(_TEXT_EXTENSIONS)
+
+
+def _read_verified_artifact(item: ArtifactEvidence) -> bytes | None:
+    """Read a downloaded artifact only if it sits in ``*.artifacts`` and matches its recorded sha256."""
+    if item.file_path is None:
+        return None
+    path = Path(item.file_path)
+    digest = item.artifact.sha256
+    in_artifacts = path.parent.name.endswith('.artifacts') or (
+        path.parent.parent.name.endswith('.artifacts') and path.parent.name.startswith('run_')
+    )
+    if path.name != digest or not in_artifacts:
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(data).hexdigest() != digest:
+        return None
+    return data
+
+
 def _sources(evidence: Sequence[Evidence]) -> Iterator[_Source]:
-    """Every readable body worth scanning: JavaScript (inline, downloaded or response) and 2xx HTTP bodies."""
+    """Every readable body worth scanning: JS sources, 2xx text/JSON/HTML/XML artifacts, and 2xx HTTP bodies."""
     seen: set[str] = set()
     for evidence_id, url, data in iter_js_sources(evidence):
         seen.add(evidence_id)
-        yield _Source(evidence_id, url, data.decode('utf-8', 'replace')[:MAX_SCAN_CHARS])
+        if data:
+            yield _Source(evidence_id, url, data.decode('utf-8', 'replace')[:MAX_SCAN_CHARS])
     for item in evidence:
-        if not isinstance(item, HttpEvidence) or item.id in seen:
+        if item.id in seen:
+            continue
+        if isinstance(item, ArtifactEvidence):
+            if not _is_scannable_artifact(item):
+                continue
+            data = _read_verified_artifact(item)
+            if data:
+                seen.add(item.id)
+                yield _Source(item.id, item.artifact.url, data.decode('utf-8', 'replace')[:MAX_SCAN_CHARS])
+            continue
+        if not isinstance(item, HttpEvidence):
             continue
         response = item.http.response
         if not 200 <= response.status_code < 300 or not response.body:
             continue
         content_type = (get_header(response.headers, 'content-type') or '').lower()
-        if content_type and not any(kind in content_type for kind in ('html', 'json', 'javascript', 'text', 'xml')):
+        if content_type and not any(kind in content_type for kind in _TEXT_CONTENT_KINDS):
             continue
+        seen.add(item.id)
         yield _Source(item.id, item.http.request.url, response.body[:MAX_SCAN_CHARS])
 
 
