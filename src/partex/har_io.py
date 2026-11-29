@@ -112,11 +112,29 @@ def _origin(url: str) -> str | None:
         return None
     if parsed.scheme not in ('http', 'https') or not parsed.hostname:
         return None
-    port = parsed.port
+    try:
+        port = parsed.port
+    except ValueError:  # a non-numeric or out-of-range port
+        return None
     default = 443 if parsed.scheme == 'https' else 80
     if port is None or port == default:
         return f'{parsed.scheme}://{parsed.hostname.lower()}'
     return f'{parsed.scheme}://{parsed.hostname.lower()}:{port}'
+
+
+def _is_invalid_url(url: object) -> bool:
+    """Whether a HAR entry's URL is malformed: not a string, unparseable, bad port, no scheme, or http(s) without host.
+
+    Well-formed non-HTTP URLs (``data:``, ``chrome-extension://``) are not invalid: they are out of scope.
+    """
+    if not isinstance(url, str):
+        return True
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        _ = parsed.port
+    except ValueError:
+        return True
+    return not parsed.scheme or (parsed.scheme in ('http', 'https') and not parsed.hostname)
 
 
 def _target_host(base_url: str) -> str:
@@ -229,6 +247,22 @@ def _is_binary_mime(mime: str) -> bool:
     return mime.startswith(_BINARY_MIME_PREFIXES) or mime in _BINARY_MIMES
 
 
+_FORM_ENCODED_RE = re.compile(r"[A-Za-z0-9\-._~!*'()+]*(?:%[0-9A-Fa-f]{2}[A-Za-z0-9\-._~!*'()+]*)*")
+
+
+def _form_encode(text: str) -> str:
+    """Encode one ``postData.params`` name or value for an ``x-www-form-urlencoded`` body.
+
+    Exporters disagree: Chrome DevTools copies params from the raw body (still encoded, e.g. ``a%40b.com``,
+    ``a+b``), Firefox decodes them (``a@b.com``, ``a b``). A value that is already valid form encoding and
+    contains an escape (``%XX`` or ``+``) passes through unchanged; anything else is encoded. A decoded value
+    that is itself valid encoding (a literal ``a+b``) is ambiguous and passes through.
+    """
+    if ('%' in text or '+' in text) and _FORM_ENCODED_RE.fullmatch(text):
+        return text
+    return urllib.parse.quote_plus(text)
+
+
 def _reconstruct_post_params(post: dict[str, Any], request_headers: Headers) -> str | None:
     """Reconstruct a request body from HAR ``postData.params`` when ``text`` is absent.
 
@@ -255,7 +289,12 @@ def _reconstruct_post_params(post: dict[str, Any], request_headers: Headers) -> 
         return None
 
     if base_mime == 'multipart/form-data':
-        match = _BOUNDARY_RE.search(mime_str)
+        # The stored request keeps its Content-Type header, so the rebuilt body must use that header's
+        # boundary when postData.mimeType omits one (a bare 'multipart/form-data').
+        header_ctypes = [value for name, value in request_headers if name.lower() == 'content-type']
+        match = next(
+            (m for m in (_BOUNDARY_RE.search(text) for text in [mime_str, *header_ctypes]) if m is not None), None
+        )
         boundary = (match.group(1) or match.group(2)) if match else '----partex-har-boundary'
         part_specs: list[tuple[str, str | None, str | None, str, bool]] = []
         has_text_part = False
@@ -300,7 +339,7 @@ def _reconstruct_post_params(post: dict[str, Any], request_headers: Headers) -> 
         pairs.append((name, value if isinstance(value, str) else ''))
     if not pairs:
         return None
-    return _capped_text(urllib.parse.urlencode(pairs))
+    return _capped_text('&'.join(f'{_form_encode(name)}={_form_encode(value)}' for name, value in pairs))
 
 
 def _json_has_secret(value: Any) -> bool:
@@ -452,12 +491,13 @@ def import_har(
     seen: set[str] = set()
     for entry in entries:
         url = entry['request'].get('url')
-        entry_origin = _origin(url) if isinstance(url, str) else None
+        if _is_invalid_url(url):
+            dropped_reasons['invalid_url'] += 1
+            continue
+        url = cast(str, url)
+        entry_origin = _origin(url)
         if entry_origin != normalized:
-            host = '<no host>'
-            if isinstance(url, str):
-                host = urllib.parse.urlsplit(url).hostname or '<no host>'
-            dropped_hosts[host.lower()] += 1
+            dropped_hosts[(urllib.parse.urlsplit(url).hostname or '<no host>').lower()] += 1
             continue
         exchange, reason = _entry_to_exchange(entry)
         if exchange is None:

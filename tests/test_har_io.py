@@ -673,3 +673,56 @@ def _run_cli(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, 
         code = exc.code
     captured = capsys.readouterr()
     return code, captured.out, captured.err
+
+
+def _params_entry(mime: str, params: list[dict[str, Any]], request_headers: Headers | None = None) -> dict[str, Any]:
+    entry = har_entry('https://app.example.test/form', method='POST', request_headers=request_headers)
+    entry['request']['postData'] = {'mimeType': mime, 'params': params}
+    return entry
+
+
+def test_multipart_rebuild_uses_the_request_header_boundary_when_mime_type_has_none() -> None:
+    from partex.har_io import _entry_to_exchange
+
+    entry = _params_entry(
+        'multipart/form-data',
+        [{'name': 'q', 'value': 'x'}],
+        request_headers=[('Content-Type', 'multipart/form-data; boundary=abc')],
+    )
+    exchange, reason = _entry_to_exchange(entry)
+    assert reason is None and exchange is not None
+    assert exchange.request.body == '--abc\r\nContent-Disposition: form-data; name="q"\r\n\r\nx\r\n--abc--\r\n'
+
+
+@pytest.mark.parametrize(
+    ('value', 'encoded'),
+    [
+        ('a%40b.com', 'a%40b.com'),  # Chrome: copied from the raw body, already encoded
+        ('a@b.com', 'a%40b.com'),  # Firefox: decoded
+        ('a b', 'a+b'),
+        ('a+b', 'a+b'),
+        ('100%', '100%25'),  # a lone % is not an escape
+        ('plain', 'plain'),
+    ],
+)
+def test_urlencoded_rebuild_does_not_double_encode_chrome_params(value: str, encoded: str) -> None:
+    from partex.har_io import _entry_to_exchange
+
+    entry = _params_entry('application/x-www-form-urlencoded', [{'name': 'email', 'value': value}])
+    exchange, _ = _entry_to_exchange(entry)
+    assert exchange is not None
+    assert exchange.request.body == f'email={encoded}'
+
+
+def test_malformed_urls_are_counted_as_invalid_url_not_out_of_scope(tmp_path: Path) -> None:
+    valid = har_entry('https://app.example.test/ok')
+    bad = [har_entry('https://app.example.test/x') for _ in range(4)]
+    bad[0]['request']['url'] = 123
+    bad[1]['request']['url'] = 'notaurl'
+    bad[2]['request']['url'] = 'https://app.example.test:99999/'
+    bad[3]['request']['url'] = 'http://[::1/x'
+    data_url = har_entry('data:image/png;base64,AAAA')
+    result = import_har(write_har(tmp_path / 'urls.har', [valid, *bad, data_url]), tmp_path / 'bundle')
+    assert result.evidence_count == 1
+    assert result.dropped_reasons == {'invalid_url': 4}
+    assert result.dropped_out_of_scope == 1  # data: is well-formed, just not an HTTP origin

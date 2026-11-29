@@ -766,8 +766,6 @@ def _cmd_import_har(args: argparse.Namespace) -> int:
         if result.dropped_reasons:
             reasons = ', '.join(f'{reason} {count}' for reason, count in result.dropped_reasons.items())
             drops.append(f'{sum(result.dropped_reasons.values())} unusable ({reasons})')
-        elif result.dropped_oversize:
-            drops.append(f'{result.dropped_oversize} oversize')
         if result.duplicates:
             drops.append(f'{result.duplicates} duplicates')
         if drops:
