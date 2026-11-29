@@ -320,20 +320,19 @@ def _seed_session(
 
     Nothing real runs: the stub answers every ``partex`` subcommand (``import-har``, ``agent``,
     ``test``) with exit 0, so no model, target or network is reached — the assertions read the
-    recorded command lines.
+    recorded command lines. ``import-har`` also writes a minimal manifest, because the wrapper
+    reads the imported bundle's ``target.base_url`` when no <target-url> was given (#304).
     """
     log = tmp_path / 'partex-calls.log'
     stub = tmp_path / 'uv'
     stub.write_text(
         '#!/bin/sh\n'
         f'echo "$@" >> {log}\n'
-        'if [ "$4" = import-har ]; then\n'  # create the --out dir so the wrapper\'s [[ -d ]] check passes
-        '  prev=\n'
-        '  for a in "$@"; do\n'
-        '    [ "$prev" = --out ] && mkdir -p "$a"\n'
-        '    prev=$a\n'
-        '  done\n'
+        'if [ "$4" = import-har ]; then\n'  # $7 is --out: `uv run --quiet partex import-har <har> --out <dir>`
+        '  mkdir -p "$7"\n'
+        '  printf \'{"target": {"base_url": "http://127.0.0.1:9/"}}\' > "$7/bundle.json"\n'
         'fi\n'
+        f'if [ "$4" = agent ]; then cat "$5/engagement.json" >> {log}; fi\n'
         'exit 0\n'
     )
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
@@ -430,6 +429,51 @@ def test_bundle_is_refused_in_read_only_mode(tmp_path: Path) -> None:
     )
     assert result.returncode == 2
     assert '--read-only reviews a saved run' in result.stderr
+
+
+def test_bundle_proposes_the_target_when_none_is_given(tmp_path: Path) -> None:
+    """With -b and no <target-url>, the bundle manifest's target proposes the session target (#304).
+
+    The same pattern as -u/-N target inference: the proposal is echoed, and the authorization
+    prompt (or -a) names it before anything is sent.
+    """
+    bundle = tmp_path / 'seed-bundle'
+    bundle.mkdir()
+    (bundle / 'bundle.json').write_text(
+        '{"schema_version": 1, "target": {"name": "app", "base_url": "http://127.0.0.1:9/"}}'
+    )
+    result, log = _seed_session(tmp_path, '-b', str(bundle))
+    assert result.returncode == 0, result.stderr
+    assert 'target: http://127.0.0.1:9/ (from the bundle)' in result.stdout
+    assert ' import-har ' not in log  # a bundle directory passes through, no import
+    agent = [line for line in log.splitlines() if ' agent ' in line]
+    assert len(agent) == 1 and f'--bundle {bundle}' in agent[0]
+    assert '"base_url": "http://127.0.0.1:9/"' in log  # the engagement records the proposed target
+
+
+def test_bundle_har_without_a_target_imports_without_a_filter(tmp_path: Path) -> None:
+    """``-b <file.har>`` with no <target-url>: import-har runs without ``--target``; the manifest proposes (#304)."""
+    har = tmp_path / 'capture.har'
+    har.write_text('{}')  # never parsed here: import-har is stubbed
+    result, log = _seed_session(tmp_path, '-b', str(har))
+    assert result.returncode == 0, result.stderr
+    imports = [line for line in log.splitlines() if ' import-har ' in line]
+    assert len(imports) == 1 and '--target' not in imports[0]
+    agent = [line for line in log.splitlines() if ' agent ' in line]
+    assert len(agent) == 1
+    seed_dir = imports[0].split(' --out ', 1)[1].split(' ', 1)[0]
+    assert f'--bundle {seed_dir}' in agent[0]
+    assert '"base_url": "http://127.0.0.1:9/"' in log
+
+
+def test_bundle_without_a_target_and_without_a_manifest_target_refuses(tmp_path: Path) -> None:
+    bundle = tmp_path / 'seed-bundle'
+    bundle.mkdir()
+    (bundle / 'bundle.json').write_text('{"schema_version": 1, "target": {"name": "app"}}')
+    result, log = _seed_session(tmp_path, '-b', str(bundle))
+    assert result.returncode == 1
+    assert 'no target.base_url in' in result.stderr
+    assert ' agent ' not in log  # nothing reached a session
 
 
 def test_partex_sh_help_mentions_the_bundle_flag() -> None:

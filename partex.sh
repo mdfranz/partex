@@ -47,11 +47,12 @@
 #                            terminal (--max-requests is raised automatically when the import needs the room). Merges
 #                            with -u. <target-url> is then optional: the first imported entry is the baseline target.
 #   -b, --bundle PATH        seed the session with a captured surface (#76): a bundle directory (import-har or
-#                            export-bundle output) or a .har file, imported first to the session's temp dir and filtered
-#                            to the target origin; entries outside it are dropped (a HAR with no in-scope entries
-#                            refuses) [PARTEX_BUNDLE]. In the session the surface is read-only: the model directs probes
-#                            itself; under --no-tui the bundle's GET/HEAD/OPTIONS surface is sent automatically as
-#                            seeded probes under the session budget (--max-requests change them).
+#                            export-bundle output) or a .har file, imported first to the session's temp dir [PARTEX_BUNDLE].
+#                            With a <target-url>, a .har import filters to its origin (entries outside are dropped; a HAR
+#                            with none in scope refuses). Without one, the bundle's declared target proposes the session
+#                            target — the authorization prompt confirms it before anything is sent. In the session the
+#                            surface is read-only: the model directs probes itself; under --no-tui the bundle's
+#                            GET/HEAD/OPTIONS surface is sent automatically as seeded probes under the session budget.
 #       --logfire            also send traces to Logfire [PARTEX_LOGFIRE=1]; needs LOGFIRE_TOKEN (local log is always kept)
 #       --logfire-content    keep prompts and tool I/O out of the secret scrubber in traces [PARTEX_LOGFIRE_CONTENT=1];
 #                            raw tool results can then carry secrets, so use it on non-sensitive targets only
@@ -259,6 +260,24 @@ if [[ -z $TARGET_URL && -n $URLS_FILE ]]; then  # no <target-url>: the first URL
   [[ -n $TARGET_URL ]] || { echo "no URLs in $URLS_FILE" >&2; exit 1; }
   echo "target: $TARGET_URL (first URL in $URLS_FILE)"
 fi
+if [[ -n $BUNDLE ]]; then  # -b: seed the session with a captured surface (#76; wrapper wiring #304)
+  if [[ -f $BUNDLE && $BUNDLE == *.har ]]; then
+    # Imported into the session temp dir (cleaned with the engagement). With a <target-url>, entries outside
+    # its origin are dropped; a HAR with none in scope refuses as `har-empty`. Without one, the import's
+    # own target inference writes the manifest the proposal below reads.
+    partex import-har "$BUNDLE" --out "$eng/seed-bundle" ${TARGET_URL:+--target "$TARGET_URL"}
+    BUNDLE=$eng/seed-bundle
+    echo "seed bundle imported from HAR${TARGET_URL:+ (surface filtered to ${TARGET_URL} origin)}"
+  fi
+  [[ -d $BUNDLE ]] || { echo "-b needs a bundle directory or a .har file, not: $BUNDLE" >&2; exit 1; }
+  if [[ -z $TARGET_URL ]]; then  # the bundle proposes the target; the authorization prompt below confirms it
+    TARGET_URL=$(python3 -c 'import json, sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+print(manifest.get("target", {}).get("base_url", ""))' "$BUNDLE/bundle.json" 2>/dev/null) || TARGET_URL=
+    [[ -n $TARGET_URL ]] || { echo "no target.base_url in $BUNDLE/bundle.json — pass a <target-url>" >&2; exit 1; }
+    echo "target: $TARGET_URL (from the bundle)"
+  fi
+fi
 [[ -n $TARGET_URL ]] || { echo "usage: $0 [options] [<target-url> | -u URLS_FILE | -N NMAP_XML]  (-h for options)" >&2; exit 2; }
 if [[ -z $ATTESTATION && -z $RESUME ]]; then  # a resumed session reuses the run's recorded authorization
   [[ -t 0 ]] || { echo "pass --attestation (or set PARTEX_ATTESTATION): who authorized testing $TARGET_URL" >&2; exit 1; }
@@ -271,17 +290,6 @@ fi
 [[ $TARGET_URL =~ ^(https?)://([^/:]+)(:([0-9]+))?(/.*)?$ ]] || { echo "bad TARGET_URL: $TARGET_URL" >&2; exit 1; }
 host=${BASH_REMATCH[2]} port=${BASH_REMATCH[4]:-$([[ ${BASH_REMATCH[1]} == https ]] && echo 443 || echo 80)}
 json_str() { python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1]))' "$1"; }
-
-if [[ -n $BUNDLE ]]; then  # -b: seed the session with a captured surface (#76; wrapper wiring #304)
-  if [[ -f $BUNDLE && $BUNDLE == *.har ]]; then
-    # Imported into the session temp dir (cleaned with the engagement): entries outside the
-    # target origin are dropped; a HAR with none in scope refuses as `har-empty`.
-    partex import-har "$BUNDLE" --out "$eng/seed-bundle" --target "$TARGET_URL"
-    BUNDLE=$eng/seed-bundle
-    echo "seed bundle imported from HAR (surface filtered to $TARGET_URL's origin)"
-  fi
-  [[ -d $BUNDLE ]] || { echo "-b needs a bundle directory or a .har file, not: $BUNDLE" >&2; exit 1; }
-fi
 
 TLS_JSON=; [[ -z $INSECURE ]] || TLS_JSON='"tls": {"verify": false},'
 if [[ -n $RESUME ]]; then
