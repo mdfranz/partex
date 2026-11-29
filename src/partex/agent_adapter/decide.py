@@ -71,7 +71,7 @@ _TIME_UNIT = r'(?:second|minute|hour|day|week|month|year)s?'
 
 _DATE_PREDICATE_RE = re.compile(
     rf'(?:'
-    rf'\bexpir(?:e|ed|es|ing|ation)\b'
+    rf'\bexpir(?:e|ing|ation|y)'  # no trailing \b: also expires_at, expiry_date
     rf'|\b(?:past\s+due|overdue|still\s+valid|not\s+yet\s+valid)\b'
     rf'|\b(?:older|newer|earlier|later|younger)\s+than\b'
     rf'|\b(?:today|yesterday|tomorrow)\b'
@@ -80,8 +80,9 @@ _DATE_PREDICATE_RE = re.compile(
     rf'|\b(?:in\s+the\s+(?:past|last|next)|within\s+(?:the\s+(?:past|last|next)|(?:\d+|a|an|{_NUMBER_WORD})\s+{_TIME_UNIT}))\b'
     rf'|\b\d+\s+{_TIME_UNIT}\s+(?:ago|old|later|earlier|from\s+now|before|after)\b'
     rf'|\b(?:time|days|hours|minutes|seconds|weeks|months|years)\s+(?:since|until|before|after|remaining|left)\b'
-    rf'|\b\d{{4}}-\d{{2}}-\d{{2}}\b'
+    rf'|\b\d{{4}}-\d{{2}}-\d{{2}}(?!\d)'  # (?!\d), not \b: ISO-8601 2026-01-01T00:00:00Z
     rf'|\b\d{{1,2}}/\d{{1,2}}/\d{{2,4}}\b'
+    rf'|\b\d{{1,2}}/(?:19|20)\d{{2}}\b'
     rf'|\b(?:{_MONTH_NAMES})\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?\b'
     rf'|\b(?:{_MONTH_NAMES})\s+\d{{4}}\b'
     rf'|\b\d{{1,2}}\s+(?:{_MONTH_NAMES})\b'

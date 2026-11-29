@@ -225,6 +225,10 @@ def test_assert_positive_predicate_rejects_negations_and_empty(bad_question: str
         'Is this session still valid today?',
         'Was this token issued 2 hours ago?',
         'Was this record created on 11/28/2026?',
+        'Was the token issued at 2026-01-01T00:00:00Z?',
+        'Does the response set an expiry of 1 day?',
+        'Does this response expose expires_at in the past?',
+        'Is the cookie valid through 12/2027?',
     ],
 )
 def test_question_lint_rejects_date_and_time_predicates(bad_question: str) -> None:
