@@ -262,7 +262,7 @@ def test_resume_recursive_promotes_stored_urls_to_prefixes(tmp_path: Path) -> No
     )  # engagement.json carries the promoted urls; agent needs --urls-file for --recursive
 
 
-def test_resume_ignores_recursive_from_the_environment(tmp_path: Path) -> None:
+def test_resume_refuses_recursive_from_the_environment(tmp_path: Path) -> None:
     """Only a typed --recursive may widen a stored URL list; a leftover PARTEX_RECURSIVE must not."""
     db = _resume_db(tmp_path, scope_snapshot='{"hosts":["app.test"],"urls":["https://app.test/x"]}')
     result, recorded = _resume(tmp_path, db, '--resume', RESUME_RUN, env={'PARTEX_RECURSIVE': '1'})
