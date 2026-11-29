@@ -17,11 +17,10 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from .errors import PartexError, ScopeViolation
 from .models import Scope
-from .scope import check_url, normalize_host, parse_scoped_url
+from .scope import as_prefix, check_url, normalize_host, parse_scoped_url
 
 __all__ = ['NmapImport', 'ScanSource', 'convert_nmap', 'ensure_base_url_entry', 'parse_nmap_xml', 'urls_cover']
 
@@ -245,5 +244,4 @@ def ensure_base_url_entry(entries: Sequence[str], base_url: str) -> list[str]:
     """
     if urls_cover(entries, base_url):
         return list(entries)
-    parts = urlsplit(base_url)
-    return [f'{parts.scheme}://{parts.netloc}{parts.path.rstrip("/")}{_ENTRY_SUFFIX}', *entries]
+    return [as_prefix(base_url), *entries]

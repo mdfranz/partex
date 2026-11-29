@@ -23,7 +23,7 @@ from pydantic_ai_pax.plugins import NoSettings, Plugin  # pyright: ignore[report
 from ..engine import LiveSession
 from ..errors import PartexError
 from ..models import Scope
-from ..nmap import convert_nmap, ensure_base_url_entry
+from ..nmap import convert_nmap, ensure_base_url_entry, urls_cover
 from ..operator_export import exports_dir, write_report, write_secrets
 from ..scope import as_prefix, extend_scope, parse_urls_file
 from .approval import WriteGate, terminal_asker
@@ -40,13 +40,14 @@ USAGE = (
 
 def _read_urls_source(path: Path, *, recursive: bool) -> tuple[list[str], str]:
     try:
-        raw = path.read_bytes()
+        if path.exists() and not path.is_file():  # a FIFO would block, a device never ends
+            raise PartexError(f'URLs file {path} is not a regular file', rule_code='scope-invalid')
+        with path.open('rb') as handle:
+            raw = handle.read(MAX_URLS_FILE_BYTES + 1)
     except OSError as exc:
         raise PartexError(f'cannot read URLs file {path}: {exc}', rule_code='scope-invalid') from exc
     if len(raw) > MAX_URLS_FILE_BYTES:
-        raise PartexError(
-            f'URLs file {path} is {len(raw)} bytes, over the {MAX_URLS_FILE_BYTES} cap', rule_code='scope-invalid'
-        )
+        raise PartexError(f'URLs file {path} is over the {MAX_URLS_FILE_BYTES} byte cap', rule_code='scope-invalid')
     try:
         text = raw.decode('utf-8')
     except UnicodeDecodeError as exc:
@@ -59,8 +60,8 @@ def describe(scope: Scope) -> str:
     text = f'hosts: {", ".join(scope.hosts)}\nports: {ports}\npaths: {", ".join(scope.path_prefixes) or "/"}'
     if not scope.urls:
         return text
-    exact = sum(1 for u in scope.urls if not u.endswith('/*'))
-    hint = '; /scope recursive to allow subpaths' if exact else ''
+    promotable = any(as_prefix(u) not in scope.urls for u in scope.urls)
+    hint = '; /scope recursive to allow subpaths' if promotable else ''
     return f'{text}\nauthorized URLs: {len(scope.urls)} (/scope add <url> to add one{hint})'
 
 
@@ -95,8 +96,21 @@ class ScopeControl:
             )
         return f'{text}\n\n{USAGE}'
 
-    def stage(self, spec: str) -> str:
+    def stage(self, spec: str, *, recursive: bool = False) -> str:
         before = self.session.engagement.scope
+        if recursive:
+            if '://' not in spec:
+                return 'Refused: --recursive needs a URL (scheme://host[:port]/path)'
+            try:
+                prefix = as_prefix(spec.strip())
+            except PartexError as exc:
+                return f'Refused: {exc}'
+            if not prefix.endswith('/*'):
+                return (
+                    f'Refused: {prefix} cannot be a recursive prefix (encoding, "//", ";" or dot segments in its '
+                    'path); add it without --recursive'
+                )
+            spec = prefix
         try:
             after = extend_scope(before, spec)
         except PartexError as exc:
@@ -116,6 +130,17 @@ class ScopeControl:
         lines.append('Not in effect yet. Type /scope confirm to apply it, or /scope cancel.')
         return '\n'.join(lines)
 
+    def _batch_entries(self, imported: Sequence[str]) -> list[str]:
+        """*imported*, plus an entry for the baseline target only if neither it nor the active list covers that.
+
+        Activating a URL list narrows rule 3 for every request, so the baseline must stay reachable; adding a
+        prefix when it already is would widen scope past what the operator's source lists.
+        """
+        base_url = self.session.engagement.target.base_url
+        if urls_cover([*self.session.engagement.scope.urls, *imported], base_url):
+            return list(imported)
+        return ensure_base_url_entry(imported, base_url)
+
     async def stage_nmap(self, path_text: str) -> str:
         """``/scope nmap <scan.xml>``: stage the scan's URL entries (#215); nothing takes effect yet."""
         path = Path(path_text).expanduser()
@@ -124,8 +149,7 @@ class ScopeControl:
         except PartexError as exc:
             return f'Refused: {exc}'
         before = self.session.engagement.scope
-        # Activating a URL list narrows rule 3 for every request, so the batch keeps the baseline target reachable.
-        entries = ensure_base_url_entry(imported.entries, self.session.engagement.target.base_url)
+        entries = self._batch_entries(imported.entries)
         new_entries = [entry for entry in entries if entry not in before.urls]
         if not new_entries:
             return 'Everything the scan imports is already in the authorized URL list; nothing to add.'
@@ -149,7 +173,7 @@ class ScopeControl:
         except PartexError as exc:
             return f'Refused: {exc}'
         before = self.session.engagement.scope
-        entries = ensure_base_url_entry(parsed, self.session.engagement.target.base_url)
+        entries = self._batch_entries(parsed)
         new_entries = [entry for entry in entries if entry not in before.urls]
         if not new_entries:
             return 'Everything the URLs file lists is already in the authorized URL list; nothing to add.'
@@ -170,15 +194,25 @@ class ScopeControl:
             )
         entries = list(dict.fromkeys(as_prefix(entry) for entry in before.urls))
         new_entries = [entry for entry in entries if entry not in before.urls]
+        kept = [
+            f'  = kept exact (cannot be a prefix) {entry}'
+            for entry in before.urls
+            if not entry.endswith('/*') and as_prefix(entry) == entry
+        ]
         if not new_entries:
-            return 'Every entry in the authorized URL list is already a /* prefix; nothing to change.'
+            reason = (
+                'No exact entry can be promoted to a /* prefix'
+                if kept
+                else 'Every entry in the authorized URL list is already a /* prefix or covered by one'
+            )
+            return '\n'.join([f'{reason}; nothing to change.', *kept])
         self.pending = None
         self.pending_import = PendingImport(entries=entries, source='recursive', source_sha256=None, skipped=[])
         header = (
             f'Would promote {len(new_entries)} URL entries to recursive /* prefixes '
             '(allowing all non-excluded paths under each):'
         )
-        lines = [header, *(f'  + url {entry}' for entry in new_entries)]
+        lines = [header, *(f'  + url {entry}' for entry in new_entries), *kept]
         lines.append('Not in effect yet. Type /scope confirm to apply it, or /scope cancel.')
         return '\n'.join(lines)
 
@@ -275,7 +309,7 @@ class ScopeControl:
             case ['add', spec]:
                 return self.stage(spec)
             case ['add', ('--recursive' | '-r'), spec] | ['add', spec, ('--recursive' | '-r')]:
-                return self.stage(as_prefix(spec.strip()) if '://' in spec else spec)
+                return self.stage(spec, recursive=True)
             case ['recursive']:
                 return self.stage_recursive()
             case ['urls', path]:

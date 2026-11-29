@@ -7,10 +7,12 @@ from typing import Any
 
 import pytest
 
+from partex.agent_adapter import scope_plugin
 from partex.agent_adapter.scope_plugin import ScopeControl
 from partex.checks.js_analysis import discover_js_urls
 from partex.engine import live_session, run_test
 from partex.errors import ScopeViolation
+from partex.scope import check_url, parse_urls_file
 from partex.storage import RunStore
 
 pytest_plugins = ['plugins.target_server']
@@ -205,3 +207,101 @@ async def test_scope_urls_stages_and_confirms_with_and_without_recursive(
         assert '+ url http://10.0.0.7/v2/*' in staged_add
         await control.handle(['confirm'])
         assert 'http://10.0.0.7/v2/*' in session.engagement.scope.urls
+
+
+async def test_scope_urls_does_not_widen_an_already_listed_baseline(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    """An import only adds what the file lists while the active list already covers the baseline."""
+    base = target_server.base_url
+    directory = engagement_dir(tmp_path, target_server)
+    listed = _write(tmp_path, f'{base}\n')
+    more = tmp_path / 'more.txt'
+    more.write_text(f'{base}/other\n', encoding='utf-8')
+    async with live_session(directory, tmp_store, authorized=True, checks=(), urls_file=listed) as session:
+        control = ScopeControl(session)
+        before = list(session.engagement.scope.urls)
+        assert 'already in the authorized URL list' in await control.handle(['urls', str(listed)])
+        staged = await control.handle(['urls', str(more)])
+        assert f'{base}/*' not in staged
+        await control.handle(['confirm'])
+        assert session.engagement.scope.urls == [*before, f'{base}/other']
+        with pytest.raises(ScopeViolation):
+            check_url(session.engagement.scope, f'{base}/admin')
+
+
+@pytest.mark.parametrize('path', ['/my%20docs', '/a//b', '/app;v=1', '/a/../b'])
+async def test_scope_recursive_keeps_unpromotable_urls_reachable(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, path: str
+) -> None:
+    base = target_server.base_url
+    directory = engagement_dir(tmp_path, target_server)
+    listed = _write(tmp_path, f'{base}/base\n{base}{path}\n')
+    (tmp_path / 'engagement' / 'engagement.json').write_text(
+        (directory / 'engagement.json').read_text().replace(f'"{base}"', f'"{base}/base"')
+    )
+    async with live_session(directory, tmp_store, authorized=True, checks=(), urls_file=listed) as session:
+        control = ScopeControl(session)
+        assert f'kept exact (cannot be a prefix) {base}{path}' in await control.handle(['recursive'])
+        await control.handle(['confirm'])
+        assert session.engagement.scope.urls == [f'{base}/base/*', f'{base}{path}']
+        check_url(session.engagement.scope, f'{base}{path}')
+        assert '/scope recursive to allow' not in await control.handle([])
+        assert 'cannot be a recursive prefix' in await control.handle(['add', '--recursive', f'{base}{path}'])
+
+
+def test_recursive_urls_file_keeps_unpromotable_entries_exact() -> None:
+    parsed = parse_urls_file('http://h/a?q=1\nhttp://h/my%20docs\n', recursive=True)
+    assert parsed == ['http://h/a/*', 'http://h/my%20docs']
+
+
+async def test_scope_recursive_hint_matches_the_command_when_a_prefix_already_exists(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    base = target_server.base_url
+    directory = engagement_dir(tmp_path, target_server)
+    listed = _write(tmp_path, f'{base}\n{base}/*\n')
+    async with live_session(directory, tmp_store, authorized=True, checks=(), urls_file=listed) as session:
+        control = ScopeControl(session)
+        assert '/scope recursive to allow' not in await control.handle([])
+        assert 'covered by one; nothing to change' in await control.handle(['recursive'])
+
+
+@pytest.mark.parametrize('spec', ['http://[::1', 'ftp://h/x', '127.0.0.1:8080'])
+async def test_scope_add_recursive_refuses_bad_input(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, spec: str
+) -> None:
+    async with live_session(engagement_dir(tmp_path, target_server), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        assert (await control.handle(['add', '--recursive', spec])).startswith('Refused')
+        assert control.pending is None
+
+
+async def test_scope_urls_bounds_the_read_and_refuses_special_files(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scope_plugin, 'MAX_URLS_FILE_BYTES', 8)
+    big = _write(tmp_path, 'http://h/long-enough\n')
+    async with live_session(engagement_dir(tmp_path, target_server), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        assert 'over the 8 byte cap' in await control.handle(['urls', str(big)])
+        assert 'not a regular file' in await control.handle(['urls', str(tmp_path)])
+
+
+@pytest.mark.parametrize('command', ['recursive', 'urls'])
+async def test_report_describes_batch_scope_amendments(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, command: str
+) -> None:
+    base = target_server.base_url
+    directory = engagement_dir(tmp_path, target_server)
+    listed = _write(tmp_path, f'{base}\n')
+    more = tmp_path / 'more.txt'
+    more.write_text(f'{base}/other\n', encoding='utf-8')
+    async with live_session(directory, tmp_store, authorized=True, checks=(), urls_file=listed) as session:
+        control = ScopeControl(session)
+        await control.handle([command, str(more)] if command == 'urls' else [command])
+        await control.handle(['confirm'])
+        await control.report([str(tmp_path / 'report.md')])
+    (line,) = [ln for ln in (tmp_path / 'report.md').read_text().splitlines() if 'Scope extended' in ln]
+    expected = 'promoted to recursive' if command == 'recursive' else f'import from {more}'
+    assert expected in line and '(entries in the batch: 1)' in line

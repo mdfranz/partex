@@ -41,6 +41,16 @@ def _cell(value: object) -> str:
     return str(value).replace('|', '\\|').replace('\n', ' ')
 
 
+def _amendment(args: dict[str, Any]) -> str:
+    """One line for a ``scope_amend`` audit row: a single added spec, or a URL-list batch (count, not entries)."""
+    if args.get('action') != 'import':
+        return str(args.get('spec', '?'))
+    count = len(args.get('specs') or [])
+    if args.get('source') == 'recursive':
+        return f'authorized URL list promoted to recursive /* prefixes (entries in the batch: {count})'
+    return f'URL-list import from {_cell(args.get("source", "?"))} (entries in the batch: {count})'
+
+
 def render_markdown_report(payload: dict[str, Any], run_id: str) -> str:
     """A Markdown report from an export payload (redacted unless the caller built it otherwise)."""
     run = payload['run']
@@ -67,7 +77,7 @@ def render_markdown_report(payload: dict[str, Any], run_id: str) -> str:
         lines.append('- **TLS certificate verification was disabled for this run.**')
     for call in calls:
         if call['tool'] == 'scope_amend':
-            lines.append(f'- Scope extended by the operator: {call["args"].get("spec", "?")}')
+            lines.append(f'- Scope extended by the operator: {_amendment(call["args"])}')
 
     lines += ['', '## Findings', '']
     if not findings:
