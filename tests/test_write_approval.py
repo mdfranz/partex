@@ -27,7 +27,11 @@ from partex.agent_adapter.approval import (
     Decision,
     WriteAction,
     WriteGate,
+    approval_request,
     decision_from,
+    scrub_secrets,
+    scrub_secrets_counted,
+    terminal_asker,
 )
 from partex.agent_adapter.scope_plugin import ScopeControl, ScopePlugin, current_control
 from partex.engagement import validate_engagement
@@ -290,11 +294,130 @@ def test_session_key_is_method_scheme_host_port_and_exact_path() -> None:
 
 def test_the_operator_sees_the_action_with_credentials_scrubbed_and_the_body_cut() -> None:
     body = 'token=s3cr3t-value&' + 'x' * 400
-    action = WriteAction.build('POST', 'https://app.test/login', ['X-B', 'authorization'], body, ['s3cr3t-value'])
+    action = WriteAction.build(
+        'POST',
+        'https://app.test/login?api_key=s3cr3t-value&mode=1',
+        ['X-B', 'authorization'],
+        body,
+        ['s3cr3t-value'],
+    )
+    assert action.url == 'https://app.test/login?api_key=s3cr3t-value&mode=1'
+    assert action.url_display == 'https://app.test/login?api_key=<redacted>&mode=1'
     text = action.describe()
-    assert text.startswith('POST https://app.test/login\nheaders: authorization, X-B\nbody: token=<redacted>&')
+    assert text.startswith(
+        'POST https://app.test/login?api_key=<redacted>&mode=1\nheaders: authorization, X-B\nbody: token=<redacted>&'
+    )
     assert 's3cr3t-value' not in text and f'({len(body)} chars in all)' in text
     assert 's3cr3t' not in json.dumps(action.audit_args())
+    assert action.audit_args()['url'] == 'https://app.test/login?api_key=<redacted>&mode=1'
+    request = approval_request(action, 'call-1')
+    assert request.questions[0].question == 'Send POST https://app.test/login?api_key=<redacted>&mode=1?'
+    assert 's3cr3t-value' not in request.questions[0].question
+
+
+def test_scrub_secrets_handles_encoded_and_overlapping_secrets() -> None:
+    assert scrub_secrets('https://app.test/?k=tok%2Ben%2F1%3D2&b=tok%2ben%2f1%3d2', ['tok+en/1=2']) == (
+        'https://app.test/?k=<redacted>&b=<redacted>'
+    )
+    assert scrub_secrets('https://app.test/?q=my+secret&r=my%20secret', ['my secret']) == (
+        'https://app.test/?q=<redacted>&r=<redacted>'
+    )
+    assert scrub_secrets('https://app.test/?t=abcdef', ['abc', 'abcdef']) == 'https://app.test/?t=<redacted>'
+
+
+def test_scrub_secrets_matches_mixed_encodings() -> None:
+    """httpx keeps ``/`` raw in a query but encodes the space: no single ``quote`` form matches that (#260)."""
+    secret = 'tok en/1'
+    for written in ('tok%20en/1', 'tok+en%2f1', 'tok%20en%2F1', 'to%6b en/1'):
+        assert scrub_secrets(f'https://app.test/?k={written}&m=1', [secret]) == 'https://app.test/?k=<redacted>&m=1'
+    assert scrub_secrets_counted('a=s3c&b=s%33c', ['s3c']) == ('a=<redacted>&b=<redacted>', 2)
+    assert scrub_secrets('s3c', ['', 'x']) == 's3c'
+    assert scrub_secrets('s3c', []) == 's3c'
+
+
+def test_session_key_uses_real_url_not_scrubbed_display() -> None:
+    """Two distinct paths that scrub identically never share a session-approval key (#260)."""
+    a = WriteAction.build('POST', 'https://app.test/tokens/sec-aaa?k=sec-aaa', [], None, ['sec-aaa', 'sec-bbb'])
+    b = WriteAction.build('POST', 'https://app.test/tokens/sec-bbb?k=sec-bbb', [], None, ['sec-aaa', 'sec-bbb'])
+    assert a.url_display == b.url_display == 'https://app.test/tokens/<redacted>?k=<redacted>'
+    assert a.session_key() != b.session_key()
+    same_path = WriteAction.build('POST', 'https://app.test/tokens/sec-aaa?k=other', [], None, ['sec-aaa'])
+    assert a.session_key() == same_path.session_key()
+
+
+async def test_terminal_asker_scrubs_url_in_both_held_text_and_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Raw engagement secrets never reach the ``AskUserRequest`` question text or the ``held`` Rich ``Text`` (#260)."""
+    from pydantic_ai_pax.builtin_plugins.ask_user_menu import (  # pyright: ignore[reportMissingTypeStubs]
+        TerminalAnswerer,
+    )
+
+    seen: list[tuple[Any, Any]] = []
+
+    async def fake_ask(self: Any, request: Any, *, held: Any = None) -> AskUserResponse:
+        seen.append((request, held))
+        return AskUserResponse(answers=(AskUserAnswer(header='Approve write?', selected=(APPROVE,)),))
+
+    monkeypatch.setattr(TerminalAnswerer, '_ask', fake_ask)
+    ask = terminal_asker(_Host(True))
+    action = WriteAction.build(
+        'POST',
+        'https://app.test/api/orders?api_key=s3cr3t-url-key',
+        ['Content-Type'],
+        '{"token":"s3cr3t-url-key"}',
+        ['s3cr3t-url-key'],
+    )
+    decision = await ask(action)
+    assert decision == Decision('approve', 'operator')
+    (request, held) = seen[0]
+    question = request.questions[0].question
+    held_text = held.plain
+    assert '<redacted>' in question and 's3cr3t-url-key' not in question
+    assert '<redacted>' in held_text and 's3cr3t-url-key' not in held_text
+
+
+async def test_approved_write_scrubs_url_secret_everywhere_but_sends_real_url(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write with an engagement secret in the query string redacts it in prompts/audits/model output
+    while still sending the real URL on the wire when approved (#260)."""
+    secret = 's3cr3t-url-key'
+    monkeypatch.setenv('PARTEX_CRED_API_KEY', secret)
+    directory = tmp_path / 'engagement'
+    directory.mkdir()
+    manifest = _manifest(target_server, **WRITES)
+    manifest['credentials'] = {'api_key': 'PARTEX_CRED_API_KEY'}
+    (directory / 'engagement.json').write_text(json.dumps(manifest))
+
+    operator = FakeOperator(Decision('approve', 'operator'), Decision('deny', 'operator', 'not now'))
+    calls = [
+        ('http_request', {'method': 'POST', 'path': f'/api/orders?api_key={secret}', 'body': '{"sku": "A-1"}'}),
+        ('http_request', {'method': 'POST', 'path': f'/api/orders?api_key={secret}', 'body': '{"sku": "B-2"}'}),
+    ]
+    async with live_session(directory, tmp_store, authorized=True) as session:
+        approved_ret, denied_ret = await _drive(session, tmp_store, WriteGate(ask=operator), calls)
+        run_id = session.run_id
+
+    assert approved_ret.outcome != 'failed', approved_ret.content
+    assert denied_ret.outcome == 'failed'
+    # Wire received the real URL for the approved write.
+    assert [w['path'] for w in _writes(target_server)] == [f'/api/orders?api_key={secret}']
+    # Model-visible returns (both approved exchange and denied ToolFailed) never echo the raw secret.
+    approved_payload = json.loads(str(approved_ret.content).split('>', 1)[1].rsplit('<', 1)[0])
+    assert approved_payload['request'] == f'POST {target_server.base_url}/api/orders?api_key=<redacted>'
+    assert secret not in str(approved_ret.content) and '<redacted>' in str(approved_ret.content)
+    assert secret not in str(denied_ret.content) and '<redacted>' in str(denied_ret.content)
+    # Operator saw the scrubbed URL in describe/approval_request/audit_args while action kept real url in memory.
+    action = operator.asked[0]
+    assert action.url.endswith(f'/api/orders?api_key={secret}')
+    assert secret not in action.describe() and '<redacted>' in action.describe()
+    assert secret not in approval_request(action, 'id').questions[0].question
+    # Every persisted tool_calls row (write_approval + http_request) redacted the URL.
+    all_calls = await tmp_store.tool_calls(run_id)
+    assert all_calls
+    for row in all_calls:
+        dumped = json.dumps(row.args) + json.dumps(row.result)
+        assert secret not in dumped, f'{row.tool} leaked secret: {dumped}'
+        assert '<redacted>' in json.dumps(row.args)
 
 
 @pytest.mark.parametrize(
