@@ -14,13 +14,13 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from html.parser import HTMLParser
-from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import tree_sitter
 import tree_sitter_javascript
 
+from ..artifacts import read_verified_artifact
 from ..models import ArtifactEvidence, CoverageEntry, Evidence, FindingDraft, HttpEvidence, Scope, get_header
 from ..scope import ScopeViolation, check_url
 
@@ -423,40 +423,10 @@ def _analyze(source: bytes) -> JsAnalysisResult:
     )
 
 
-def _read_artifact(item: ArtifactEvidence) -> tuple[bytes | None, str | None]:
-    """Read a stored artifact only if it is the content-addressed file ``partex`` wrote for it.
-
-    ``file_path`` is not part of the evidence ID, so imported or edited evidence could name any local file.
-    The file must sit in an ``*.artifacts`` directory (directly, or in a ``<run_id>`` subdirectory of it),
-    be named by the declared sha256, and hash to it.
-    """
-    if item.file_path is None:
-        return None, 'artifact has no local file_path'
-    path = Path(item.file_path)
-    digest = item.artifact.sha256
-    in_artifacts = path.parent.name.endswith('.artifacts') or (
-        path.parent.parent.name.endswith('.artifacts') and path.parent.name.startswith('run_')
-    )
-    if path.name != digest or not in_artifacts:
-        return None, 'artifact file_path is not a partex artifact file'
-    try:
-        data = path.read_bytes()
-    except OSError as exc:
-        return None, f'cannot read artifact file: {exc}'
-    if hashlib.sha256(data).hexdigest() != digest:
-        return None, 'artifact file does not match its recorded sha256'
-    return data, None
-
-
-def read_artifact(item: ArtifactEvidence) -> bytes | None:
-    """The artifact's bytes under the :func:`_read_artifact` rules, or ``None``; shared so checks keep one rule."""
-    return _read_artifact(item)[0]
-
-
 def _read_js_source(item: Evidence) -> tuple[bytes | None, str, bool, str | None]:
     """Return ``(bytes_or_None, url, truncated, read_error)`` for a JS evidence item."""
     if isinstance(item, ArtifactEvidence):
-        data, error = _read_artifact(item)
+        data, error = read_verified_artifact(item)
         return data, item.artifact.url, False, error
     assert isinstance(item, HttpEvidence)
     body = item.http.response.body
