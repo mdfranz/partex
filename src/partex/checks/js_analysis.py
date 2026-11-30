@@ -26,7 +26,7 @@ from ..scope import ScopeViolation, check_url
 
 CHECK_ID = 'js-analysis'
 JS_ANALYSIS_RISK = CHECK_ID
-CHECK_VERSION = '0.3'
+CHECK_VERSION = '0.4'
 CHECK_TITLE = 'JavaScript Bundle Analysis'
 CHECK_DESCRIPTION = (
     'Analyze downloaded or captured JavaScript offline with tree-sitter for API endpoints, '
@@ -42,10 +42,17 @@ _SECRET_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 _SECRET_VALUE_RE = re.compile(
-    r'^(?:sk-[A-Za-z0-9_-]{10,}|sk_live_[A-Za-z0-9]{10,}|pk_live_[A-Za-z0-9]{10,}|'
+    r'^(?:sk-[A-Za-z0-9_-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|'
     r'ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|'
     r'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})$'
 )
+_PUBLIC_CLIENT_KEY_RE = re.compile(r'^(?:phc_[A-Za-z0-9]{20,}|pk_(?:live|test)_[A-Za-z0-9]{10,})$')
+"""Public-by-design client SDK keys (PostHog project keys, Stripe publishable keys), not secrets (#300)."""
+_PUBLIC_SENTRY_DSN_RE = re.compile(
+    r'^https?://[A-Za-z0-9]+@(?:[a-z0-9-]+\.)*sentry\.io/\d+(?:[/?#]\S*)?$',
+    re.IGNORECASE,
+)
+"""Public Sentry client DSN (no ``:secret`` in userinfo): error-telemetry destination, not a secret (#300)."""
 _PLAIN_URL_RE = re.compile(r'^(?:https?:)?//[^\s/@]+(?:[/?#]\S*)?$', re.IGNORECASE)
 """An ``http(s)://host/...`` link with no ``user:pass@`` userinfo: a destination, not a credential (#274)."""
 _PLACEHOLDERS = frozenset(
@@ -200,6 +207,16 @@ def _same_identifier(key: str, value: str) -> bool:
     return key.lower().replace('-', '_') == value.lower().replace('-', '_')
 
 
+def _is_public_client_token(value: str) -> bool:
+    """Whether *value* is a known public write-only analytics/telemetry or publishable client SDK key (#300).
+
+    Leaves tracker/SDK reporting to ``privacy-signals``; private counterparts (``phx_...``, ``sk_live_...``,
+    ``rk_live_...``, legacy ``pub:priv@`` Sentry DSNs) do not match.
+    """
+    stripped = value.strip()
+    return bool(_PUBLIC_CLIENT_KEY_RE.fullmatch(stripped) or _PUBLIC_SENTRY_DSN_RE.fullmatch(stripped))
+
+
 def _looks_like_secret(value: str, key: str | None = None) -> bool:
     """Value-shape check for a secret-named key: one token (no spaces), long enough, and not a plain word.
 
@@ -209,7 +226,11 @@ def _looks_like_secret(value: str, key: str | None = None) -> bool:
     value = value.strip()
     if not 8 <= len(value) <= 512 or any(ch.isspace() for ch in value) or value.lower() in _PLACEHOLDERS:
         return False
-    if _PLAIN_URL_RE.match(value) or (key is not None and _same_identifier(key, value)):
+    if (
+        _PLAIN_URL_RE.match(value)
+        or _is_public_client_token(value)
+        or (key is not None and _same_identifier(key, value))
+    ):
         return False
     has_digit = any(ch.isdigit() for ch in value)
     has_alpha = any(ch.isalpha() for ch in value)
@@ -226,7 +247,7 @@ def _high_entropy_token(value: str) -> bool:
         return False
     if not any(ch.isdigit() for ch in value) or not any(ch.isalpha() for ch in value):
         return False
-    if _HEX40_RE.fullmatch(value) or _HASH_PREFIX_RE.match(value):
+    if _HEX40_RE.fullmatch(value) or _HASH_PREFIX_RE.match(value) or _is_public_client_token(value):
         return False
     return _entropy(value) >= _HIGH_ENTROPY_MIN_BITS
 
@@ -493,11 +514,6 @@ def _safe_name(name: str) -> str:
     return cleaned
 
 
-def _without_query(url: str) -> str:
-    parts = urlsplit(url)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
-
-
 def _scheme_netloc(url: str) -> tuple[str, str, str]:
     """``(scheme, host[:port], path)`` lower-cased, userinfo dropped, default HTTP(S) ports elided.
 
@@ -537,6 +553,20 @@ def _script_key(url: str) -> tuple[str, str] | None:
         return None
 
 
+def _display_url(url: str) -> str:
+    """Normalized URL without userinfo, query, fragment, or default port for finding descriptions and map matching."""
+    key = _script_key(url)
+    return key[0] if key is not None else _clean_endpoint(url)
+
+
+def _resolve_map_url(base_url: str, ref: str) -> str | None:
+    """Resolve a ``sourceMappingURL`` reference against *base_url* into a normalized match key."""
+    try:
+        return _display_url(urljoin(base_url, ref))
+    except ValueError:
+        return None
+
+
 def _document_base(page_url: str, parser: _ScriptTagParser) -> str:
     """The URL relative ``src`` values resolve against: ``<base href>`` (itself relative to the page) or the page."""
     return urljoin(page_url, parser.base) if parser.base else page_url
@@ -546,6 +576,13 @@ def _listed(urls: Sequence[str]) -> str:
     """Up to :data:`MAX_LISTED` cleaned URLs, with a ``(+N more)`` tail."""
     more = f' (+{len(urls) - MAX_LISTED} more)' if len(urls) > MAX_LISTED else ''
     return ', '.join(_safe_name(url) for url in urls[:MAX_LISTED]) + more
+
+
+def _asset_label(urls: Sequence[str]) -> str:
+    """Single URL as-is, or ``Identical asset across N URLs (<listed>)`` capped at :data:`MAX_LISTED`."""
+    if len(urls) == 1:
+        return _safe_name(urls[0])
+    return f'Identical asset across {len(urls)} URLs ({_listed(urls)})'
 
 
 def _first_party_html_scripts(evidence: Sequence[Evidence]) -> dict[str, tuple[list[str], list[str]]]:
@@ -650,12 +687,41 @@ def _sourcemap_sources(record: dict[str, Any] | None) -> list[tuple[str, bytes]]
     return pairs
 
 
+@dataclass(slots=True)
+class _ParsedMapGroup:
+    info: SourcemapInfo
+    sources: list[tuple[str, bytes]]
+    evidence_ids: set[str] = field(default_factory=set[str])
+    urls: set[str] = field(default_factory=set[str])
+
+
+@dataclass(slots=True)
+class _JsCapture:
+    evidence_id: str
+    raw_url: str
+    display_url: str
+    truncated: bool
+
+
+@dataclass(slots=True)
+class _JsGroup:
+    data: bytes
+    captures: list[_JsCapture] = field(default_factory=list[_JsCapture])
+
+
+@dataclass(slots=True)
+class _UnreadableGroup:
+    read_error: str
+    evidence_ids: set[str] = field(default_factory=set[str])
+    urls: set[str] = field(default_factory=set[str])
+
+
 def _sourcemap_findings(
-    item: ArtifactEvidence, info: SourcemapInfo, sources: list[tuple[str, bytes]]
+    urls: Sequence[str], evidence_ids: list[str], info: SourcemapInfo, sources: list[tuple[str, bytes]]
 ) -> list[FindingDraft]:
     """Findings for a parsed source map: the upgraded sourcemap finding plus the existing js-analysis classes
     run over ``sourcesContent``.  Source *filenames* may appear; source bodies and secret values never do."""
-    url = item.artifact.url
+    label = _asset_label(urls)
     drafts: list[FindingDraft] = []
     listed = ', '.join(_safe_name(name) for name in info.sources[:MAX_LISTED])
     more = f' (+{len(info.sources) - MAX_LISTED} more)' if len(info.sources) > MAX_LISTED else ''
@@ -674,10 +740,10 @@ def _sourcemap_findings(
             subject='js:sourcemap-parsed',
             title='Original source recovered from exposed source map',
             description=(
-                f'{url} was downloaded and parsed as a source map: {len(info.sources)} original source(s) '
+                f'{label} was downloaded and parsed as a source map: {len(info.sources)} original source(s) '
                 f'disclosed ({disclosure}): {listed}{more}'
             ),
-            evidence_ids=[item.id],
+            evidence_ids=list(evidence_ids),
             remediation='Serve source maps only outside production, or restrict them so original source is not public.',
         )
     )
@@ -696,9 +762,9 @@ def _sourcemap_findings(
                 subject='js:endpoints',
                 title='JavaScript API endpoints discovered in a source map',
                 description=(
-                    f'{url} original sources reference {len(endpoints)} endpoint(s): {endpoint_list}{endpoint_more}.'
+                    f'{label} original sources reference {len(endpoints)} endpoint(s): {endpoint_list}{endpoint_more}.'
                 ),
-                evidence_ids=[item.id],
+                evidence_ids=list(evidence_ids),
                 remediation='Verify discovered endpoints are documented and enforce server-side authorization.',
             )
         )
@@ -717,10 +783,10 @@ def _sourcemap_findings(
                 subject=f'js:secret:{kind}',
                 title='Potential secret or credential embedded in original source',
                 description=(
-                    f'{url} original source assigns a secret-shaped value (<redacted>) to {kind!r} in '
+                    f'{label} original source assigns a secret-shaped value (<redacted>) to {kind!r} in '
                     f'{len(names)} location(s) across {len(set(names))} source(s): {shown}.'
                 ),
-                evidence_ids=[item.id],
+                evidence_ids=list(evidence_ids),
                 remediation='Remove credentials/API keys from client-side JavaScript and rotate any exposed secrets.',
             )
         )
@@ -735,8 +801,8 @@ def _sourcemap_findings(
                 severity='info',
                 subject='js:version-disclosure',
                 title='Application version or build metadata in original source',
-                description=f'{url} original sources disclose build/version metadata under: {keys}.',
-                evidence_ids=[item.id],
+                description=f'{label} original sources disclose build/version metadata under: {keys}.',
+                evidence_ids=list(evidence_ids),
                 remediation='Avoid shipping internal commit SHAs or build identifiers in public client bundles if not intended.',
             )
         )
@@ -755,10 +821,10 @@ def _sourcemap_findings(
                 subject=f'js:sink:{sink}',
                 title=f'Risky DOM/JS sink ({sink}) in original source',
                 description=(
-                    f'{url} original sources use {sink} in {len(names)} source(s): {shown} '
+                    f'{label} original sources use {sink} in {len(names)} source(s): {shown} '
                     '(low-confidence lead; verify reachability).'
                 ),
-                evidence_ids=[item.id],
+                evidence_ids=list(evidence_ids),
                 remediation='Ensure untrusted input is sanitized or avoided before reaching DOM/JS execution sinks.',
             )
         )
@@ -937,9 +1003,9 @@ class JsAnalysisCheck:
 
     def review(self, evidence: Sequence[Evidence]) -> Sequence[FindingDraft]:
         drafts: list[FindingDraft] = []
-        # Parse captured source maps first, so a bundle whose map was downloaded-and-parsed gets the upgraded
-        # ``js:sourcemap-parsed`` finding instead of the bare ``js:sourcemap`` low finding (#193).
-        parsed_maps: dict[str, tuple[ArtifactEvidence, SourcemapInfo, list[tuple[str, bytes]]]] = {}
+        # Parse captured source maps first, grouped by sha256, so re-downloads/mirrors collapse into one
+        # ``js:sourcemap-parsed`` finding set and supersede matching ``js:sourcemap`` low findings (#193, #300).
+        parsed_maps: dict[str, _ParsedMapGroup] = {}
         parsed_map_urls: set[str] = set()
         for item in evidence:
             if not _is_sourcemap_evidence(item):
@@ -948,39 +1014,82 @@ class JsAnalysisCheck:
             data, _, _, _ = _read_js_source(map_item)
             if data is None:
                 continue  # unreadable map artifact → the bundle keeps today's low finding
+            digest = map_item.artifact.sha256
+            map_url = _display_url(map_item.artifact.url)
+            if digest in parsed_maps:
+                parsed_maps[digest].evidence_ids.add(map_item.id)
+                parsed_maps[digest].urls.add(map_url)
+                parsed_map_urls.add(map_url)
+                continue
             record = _load_sourcemap(data)
             info = _parse_sourcemap(record)
             if info.error is None:
-                parsed_maps[map_item.id] = (map_item, info, _sourcemap_sources(record))
-                parsed_map_urls.add(_without_query(map_item.artifact.url))
+                parsed_maps[digest] = _ParsedMapGroup(
+                    info=info,
+                    sources=_sourcemap_sources(record),
+                    evidence_ids={map_item.id},
+                    urls={map_url},
+                )
+                parsed_map_urls.add(map_url)
 
+        js_groups: dict[str, _JsGroup] = {}
+        unreadable_groups: dict[tuple[str, str], _UnreadableGroup] = {}
         for item in evidence:
             if not _is_js_evidence(item):
                 continue
             data, url, truncated, read_error = _read_js_source(item)
+            display = _display_url(url)
             if data is None:
-                drafts.append(
-                    FindingDraft(
-                        check_id=CHECK_ID,
-                        check_version=CHECK_VERSION,
-                        severity='info',
-                        subject='js:parse-status',
-                        title='JavaScript artifact unreadable (analysis skipped)',
-                        description=f'Could not read JavaScript asset {url} ({read_error}).',
-                        evidence_ids=[item.id],
-                        remediation='Re-download the asset through download_asset so the full body is available locally.',
-                    )
-                )
+                err = read_error or 'unreadable'
+                unreadable_digest = item.artifact.sha256 if isinstance(item, ArtifactEvidence) else ''
+                ug = unreadable_groups.setdefault((unreadable_digest, err), _UnreadableGroup(read_error=err))
+                ug.evidence_ids.add(item.id)
+                ug.urls.add(display)
                 continue
+            digest = item.artifact.sha256 if isinstance(item, ArtifactEvidence) else hashlib.sha256(data).hexdigest()
+            group = js_groups.get(digest)
+            if group is None:
+                group = _JsGroup(data=data)
+                js_groups[digest] = group
+            group.captures.append(_JsCapture(item.id, url, display, truncated))
 
-            result = analyze_js_bytes(data)
+        for _, ug in sorted(unreadable_groups.items(), key=lambda entry: (min(entry[1].urls), entry[0])):
+            urls = sorted(ug.urls)
+            evidence_ids = sorted(ug.evidence_ids)
+            desc = (
+                f'Could not read JavaScript asset {_safe_name(urls[0])} ({ug.read_error}).'
+                if len(urls) == 1
+                else f'Could not read {len(urls)} identical JavaScript assets ({_listed(urls)}) ({ug.read_error}).'
+            )
+            drafts.append(
+                FindingDraft(
+                    check_id=CHECK_ID,
+                    check_version=CHECK_VERSION,
+                    severity='info',
+                    subject='js:parse-status',
+                    title='JavaScript artifact unreadable (analysis skipped)',
+                    description=desc,
+                    evidence_ids=evidence_ids,
+                    remediation='Re-download the asset through download_asset so the full body is available locally.',
+                )
+            )
 
-            if truncated or result.has_syntax_errors:
+        for _, group in sorted(
+            js_groups.items(), key=lambda entry: (min(c.display_url for c in entry[1].captures), entry[0])
+        ):
+            urls = sorted({c.display_url for c in group.captures})
+            evidence_ids = sorted({c.evidence_id for c in group.captures})
+            label = _asset_label(urls)
+            all_truncated = all(c.truncated for c in group.captures)
+            result = analyze_js_bytes(group.data)
+
+            if all_truncated or result.has_syntax_errors:
                 reasons: list[str] = []
-                if truncated:
+                if all_truncated:
                     reasons.append('captured body was truncated at the inline cap')
                 if result.has_syntax_errors:
                     reasons.append('tree-sitter reported syntax errors')
+                target = _safe_name(urls[0]) if len(urls) == 1 else f'{len(urls)} identical assets ({_listed(urls)})'
                 drafts.append(
                     FindingDraft(
                         check_id=CHECK_ID,
@@ -989,17 +1098,17 @@ class JsAnalysisCheck:
                         subject='js:parse-status',
                         title='JavaScript analysis partial (truncated or syntax errors)',
                         description=(
-                            f'Analysis of {url} is partial because {" and ".join(reasons)}. '
+                            f'Analysis of {target} is partial because {" and ".join(reasons)}. '
                             'Results below reflect only the recovered AST.'
                         ),
-                        evidence_ids=[item.id],
+                        evidence_ids=list(evidence_ids),
                         remediation='Download the full JavaScript asset with download_asset for complete analysis.',
                     )
                 )
 
             if result.endpoints:
-                listed = ', '.join(result.endpoints[:20])
-                more = f' (+{len(result.endpoints) - 20} more)' if len(result.endpoints) > 20 else ''
+                listed = ', '.join(result.endpoints[:MAX_LISTED])
+                more = f' (+{len(result.endpoints) - MAX_LISTED} more)' if len(result.endpoints) > MAX_LISTED else ''
                 drafts.append(
                     FindingDraft(
                         check_id=CHECK_ID,
@@ -1007,8 +1116,8 @@ class JsAnalysisCheck:
                         severity='info',
                         subject='js:endpoints',
                         title='JavaScript API endpoints discovered',
-                        description=f'{url} references {len(result.endpoints)} endpoint(s): {listed}{more}.',
-                        evidence_ids=[item.id],
+                        description=f'{label} references {len(result.endpoints)} endpoint(s): {listed}{more}.',
+                        evidence_ids=list(evidence_ids),
                         remediation='Verify discovered endpoints are documented and enforce server-side authorization.',
                     )
                 )
@@ -1025,10 +1134,10 @@ class JsAnalysisCheck:
                         subject=f'js:secret:{key_or_kind}',
                         title='Potential secret or credential embedded in JavaScript',
                         description=(
-                            f'{url} assigns a secret-shaped value (<redacted>) to {key_or_kind!r} '
+                            f'{label} assigns a secret-shaped value (<redacted>) to {key_or_kind!r} '
                             f'at {_lines(lines)}. Client-side bundles are public to all users.'
                         ),
-                        evidence_ids=[item.id],
+                        evidence_ids=list(evidence_ids),
                         remediation='Remove credentials/API keys from client-side JavaScript and rotate any exposed secrets.',
                     )
                 )
@@ -1042,22 +1151,30 @@ class JsAnalysisCheck:
                         severity='info',
                         subject='js:version-disclosure',
                         title='Application version or build metadata in JavaScript',
-                        description=f'{url} discloses build/version metadata: {formatted}.',
-                        evidence_ids=[item.id],
+                        description=f'{label} discloses build/version metadata: {formatted}.',
+                        evidence_ids=list(evidence_ids),
                         remediation='Avoid shipping internal commit SHAs or build identifiers in public client bundles if not intended.',
                     )
                 )
 
             if result.sourcemaps:
                 # A referenced map that is already captured and parsed is superseded by js:sourcemap-parsed.
-                unparsed = [
-                    (m, ln)
-                    for m, ln in result.sourcemaps
-                    if m.startswith('data:') or _without_query(urljoin(url, m)) not in parsed_map_urls
-                ]
-                if unparsed:
-                    external = [(m, ln) for m, ln in unparsed if not m.startswith('data:')]
-                    inline = [ln for m, ln in unparsed if m.startswith('data:')]
+                unparsed_groups: dict[tuple[tuple[str, int], ...], tuple[set[str], set[str]]] = {}
+                for capture in group.captures:
+                    unparsed = tuple(
+                        (m, ln)
+                        for m, ln in result.sourcemaps
+                        if m.startswith('data:') or _resolve_map_url(capture.raw_url, m) not in parsed_map_urls
+                    )
+                    if unparsed:
+                        sm_ids, sm_urls = unparsed_groups.setdefault(unparsed, (set(), set()))
+                        sm_ids.add(capture.evidence_id)
+                        sm_urls.add(capture.display_url)
+                for unparsed_refs, (sm_ids, sm_urls) in sorted(
+                    unparsed_groups.items(), key=lambda entry: (min(entry[1][1]), entry[0])
+                ):
+                    external = [(m, ln) for m, ln in unparsed_refs if not m.startswith('data:')]
+                    inline = [ln for m, ln in unparsed_refs if m.startswith('data:')]
                     parts: list[str] = []
                     if external:
                         maps = ', '.join(f'{m} (line {ln})' for m, ln in external)
@@ -1078,8 +1195,8 @@ class JsAnalysisCheck:
                             severity='low',
                             subject='js:sourcemap',
                             title='JavaScript sourceMappingURL exposed',
-                            description=f'{url} {" ".join(parts)}',
-                            evidence_ids=[item.id],
+                            description=f'{_asset_label(sorted(sm_urls))} {" ".join(parts)}',
+                            evidence_ids=sorted(sm_ids),
                             remediation='Restrict or omit source map references in production builds if original source should not be public.',
                         )
                     )
@@ -1096,16 +1213,23 @@ class JsAnalysisCheck:
                         subject=f'js:sink:{sink_name}',
                         title=f'Risky DOM/JS sink ({sink_name}) in JavaScript',
                         description=(
-                            f'{url} uses {sink_name} {len(lines)} time(s), at {_lines(lines)} (low-confidence lead; '
+                            f'{label} uses {sink_name} {len(lines)} time(s), at {_lines(lines)} (low-confidence lead; '
                             'verify whether attacker-controlled input can reach this sink).'
                         ),
-                        evidence_ids=[item.id],
+                        evidence_ids=list(evidence_ids),
                         remediation='Ensure untrusted input is sanitized or avoided before reaching DOM/JS execution sinks.',
                     )
                 )
 
-        for map_item, info, sources in parsed_maps.values():
-            drafts.extend(_sourcemap_findings(map_item, info, sources))
+        for _, map_group in sorted(parsed_maps.items(), key=lambda entry: (min(entry[1].urls), entry[0])):
+            drafts.extend(
+                _sourcemap_findings(
+                    sorted(map_group.urls),
+                    sorted(map_group.evidence_ids),
+                    map_group.info,
+                    map_group.sources,
+                )
+            )
 
         return drafts
 
