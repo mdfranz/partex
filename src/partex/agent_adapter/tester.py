@@ -291,7 +291,8 @@ def scope_refusal_advice(exc: ScopeViolation) -> str:
     if exc.kind == 'url-list':
         return (
             "This URL is not in the operator's authorized URL list. You cannot change scope: if the operator wants it "
-            'tested, they run /scope add <url> (end with /* for a path prefix) then /scope confirm.'
+            'tested, they run /scope add <url> (end with /* for a path prefix, or /scope recursive for the whole list) '
+            'then /scope confirm.'
         )
     if exc.kind in {'host', 'port'}:
         return (

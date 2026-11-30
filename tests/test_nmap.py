@@ -268,6 +268,24 @@ async def test_scope_nmap_keeps_the_baseline_target_reachable_when_activating_a_
         assert evidence.http.response.status_code == 200
 
 
+async def test_scope_nmap_does_not_widen_an_already_listed_baseline(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    directory = engagement_dir(tmp_path, target_server)
+    manifest = json.loads((directory / 'engagement.json').read_text(encoding='utf-8'))
+    manifest['scope']['urls'] = [target_server.base_url]
+    (directory / 'engagement.json').write_text(json.dumps(manifest), encoding='utf-8')
+    scan = scan_file(tmp_path / 'scan.xml', '10.0.0.5', 80)
+    async with live_session(directory, tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        await control.handle(['nmap', str(scan)])
+        await control.handle(['confirm'])
+        assert session.engagement.scope.urls == [target_server.base_url, 'http://10.0.0.5:80/*']
+        with pytest.raises(ScopeViolation) as refused:
+            await session.request('GET', f'{target_server.base_url}/admin')
+        assert refused.value.kind == 'url-list'
+
+
 async def test_scope_nmap_cancel_drop_and_refusals(target_server: Any, tmp_path: Path, tmp_store: RunStore) -> None:
     async with live_session(engagement_dir(tmp_path, target_server), tmp_store, authorized=True, checks=()) as session:
         control = ScopeControl(session)

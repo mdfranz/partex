@@ -64,9 +64,12 @@ or runtime.
 
 Several initial assumptions in earlier drafts have been explicitly amended as implementation progressed:
 
-1. **PyPI-locked stack instead of sibling checkouts (#13, #16):** `pydantic-*` and `pydantic-monty*`
-   resolve from PyPI via hash-pinned `uv.lock` with a 2-day `exclude-newer` cool-off, never
-   `[tool.uv.sources]` path overrides.
+1. **PyPI-locked stack instead of sibling checkouts (#13, #16, #107):** `pydantic-*`,
+   `pydantic-monty*`, and `logfire*` resolve from PyPI via hash-pinned `uv.lock`, never
+   `[tool.uv.sources]` path overrides. `[tool.uv] exclude-newer = "2 days"` enforces a 48-hour
+   cool-off on third-party PyPI releases, while `exclude-newer-package` in `pyproject.toml`
+   exempts only the named Pydantic stack (`pydantic-ai-*`, `pydantic-graph`, `pydantic-monty*`,
+   `logfire*`) so Pydantic releases can be tracked without cool-off delay.
 2. **Reviewed runtime addition for JS analysis (#69):** Relaxed the "zero new PyPI runtime deps in
    M0–M6" baseline to add `tree-sitter` + `tree-sitter-javascript` for deterministic, non-executing
    JavaScript AST analysis (`DEPS.md` §8.9).
@@ -88,12 +91,14 @@ Several initial assumptions in earlier drafts have been explicitly amended as im
 
 ### Constraints
 
-- Dependent `pydantic-*` packages (`pydantic-ai-slim`, `pydantic-ai-harness`, `pydantic-ai-pax`)
-  resolve from PyPI, pinned with hashes in `uv.lock` and installed with `uv sync --frozen`
-  (issue #13). Given the November 2026 prebuilt-image backdoor in the Artex lineage (see
-  `README.md`), the lockfile hashes and the §13.1 check are the supply-chain control, and the
-  package publishes no prebuilt artifacts; every other dependency (`httpx2`, `rich`,
-  `prompt-toolkit`, etc.) resolves from the same lockfile.
+- Dependent Pydantic stack packages (`pydantic-ai-slim`, `pydantic-graph`, `pydantic-ai-harness`,
+  `pydantic-ai-pax`, `pydantic-monty*`, `logfire*`) resolve from PyPI, pinned with hashes in
+  `uv.lock` and installed with `uv sync --frozen` (issue #13; exempt from the 2-day third-party
+  `exclude-newer` cool-off via `exclude-newer-package`, #107). Given the November 2026
+  prebuilt-image backdoor in the Artex lineage (see `README.md`), the lockfile hashes, the 2-day
+  third-party cool-off, and the §13.1 check are the supply-chain control, and the package publishes
+  no prebuilt artifacts; every other dependency (`httpx2`, `rich`, `prompt-toolkit`, etc.) resolves
+  from the same lockfile.
 - **Authorization is a hard gate, not a convention.** Every live run requires an engagement
   file containing an explicit authorization attestation, and every outbound request passes a
   scope check in the target client (§4.2). There is no code path that sends traffic without
@@ -243,26 +248,29 @@ architectural boundaries in §2 are unchanged (`agent_adapter` is still the only
   generic class syntax, and PEP 649 deferred annotations (so `from __future__ import
   annotations` is never needed). Monty's PyO3 0.30 supports 3.14. Managed with `uv`.
 - A standalone uv project with no `[tool.uv.sources]` or `[tool.uv.overrides]`: direct dependencies
-  carry minimum-version bounds (`pydantic-ai-harness[repair-tool-arguments]` for `json-repair`),
-  and `pydantic-monty` with its exact-pinned client and runtime arrives transitively through
+  carry minimum-version bounds (`logfire>=6.0`, `pydantic-ai-slim[google]`,
+  `pydantic-ai-harness[repair-tool-arguments]` for `json-repair`, `pydantic-ai-pax`), and
+  `pydantic-monty` with its exact-pinned client and runtime arrives transitively through
   `pydantic-ai-pax` as prebuilt wheels (no Rust/Maturin build). Pax requires
-  `pydantic-monty>=1.0.0,<2` even when Code Mode is disabled. Upgrading the stack is an explicit,
-  reviewed `uv.lock` change (`DEPS.md` §4.1).
+  `pydantic-monty>=1.0.0,<2` even when Code Mode is disabled. `[tool.uv] exclude-newer = "2 days"`
+  enforces a 2-day cool-off on third-party packages while `exclude-newer-package` exempts the named
+  Pydantic stack (`pydantic-ai-*`, `pydantic-graph`, `pydantic-monty*`, `logfire*`; #107). Upgrading
+  the stack is an explicit, reviewed `uv.lock` change (`DEPS.md` §4.1).
 - Other runtime dependencies: the target client uses **httpx2** (decided, `DEPS.md` §8.1: the
   HTTP library the `pydantic-ai-slim`/`pydantic-ai-harness` stack builds on throughout;
   pinned via the lockfile). The DNS-rebinding guard and correct SNI + hostname cert
   verification on a pre-resolved address are security-critical; `follow_redirects=False` and
-  a custom transport provide them without hand-rolling sockets/`ssl`. M0 runs the
-  API-equivalence gate on that custom-transport surface (§4.2); on failure the fallback is
-  `httpx` 0.28.x (present via `pydantic-ai-pax` until its own httpx2 migration). No other
-  HTTP library is introduced; anything beyond the locked set is a reviewed `uv.lock` addition. Dev dependencies: `pytest`, `anyio`, `ruff`, `pyright`,
-  `inline-snapshot`, plus `coverage`/`pytest-cov` (the 100% branch target) and the
-  `capfire` fixture for Logfire span assertions. The M0–M6 milestones add **no other PyPI
-  runtime dependency** (`DEPS.md` documents the per-module decisions: minimal OpenAPI
-  resolver as check code, stdlib-only JWT crafting, hand-rolled RFC 6265 cookie parsing);
-  the M7 browser harness adds lockfile-pinned `playwright` (fallback: `websockets` for
-  capture-only raw CDP) as the single scheduled post-M6 addition.
-- Tooling conventions mirror the checkout: ruff with single quotes and 120-column lines, pyright
+  a custom transport provide them without hand-rolling sockets/`ssl` (verified by
+  `scripts/check_httpx2_gate.py`, §4.2). No other HTTP library is introduced; anything beyond
+  the locked set is a reviewed `uv.lock` addition (`pyyaml` for skill/OpenAPI YAML, `referencing`
+  for OpenAPI `$ref` resolution #153, `tree-sitter` + `tree-sitter-javascript` for non-executing
+  JS AST analysis #69; `DEPS.md` documents why JWT crafting and RFC 6265 cookie parsing remain
+  stdlib/in-package). Dev dependencies: `pytest`, `anyio`, `ruff`, `pyright`, `inline-snapshot`,
+  plus `coverage`/`pytest-cov` (the 100% branch target); `capfire` (`logfire.testing`) and
+  `InMemorySpanExporter` come from the locked `logfire-sdk`/`opentelemetry-sdk` wheels. The M7
+  browser harness adds lockfile-pinned `playwright` (fallback: `websockets` for capture-only raw
+  CDP) as the scheduled post-M6 addition.
+- Tooling conventions: ruff with single quotes and 120-column lines, pyright
   strict, `anyio_mode = "auto"`, coverage target 100% branch with narrow pragmas on true I/O
   edges.
 
@@ -350,7 +358,11 @@ tool — is validated immediately before send:
    refused as `scope-invalid` before any socket, the listed hosts and ports are added to
    `scope.hosts`/`scope.ports`, and `target.base_url` must be listed. Exclusions still win, and unlisted
    probes (such as a check's `/robots.txt`) are refused by the scope gate rather than failing the run. `--recursive` (requires `--urls-file`; `partex.sh --recursive`) turns every entry into a `/*` prefix,
-   dropping any query or fragment, so `http://foo/` allows every path on that host and port.
+   dropping any query or fragment, so `http://foo/` allows every path on that host and port. An entry whose
+   path has percent-encoding, `//`, `;` parameters or dot segments stays exact, since its prefix would not
+   admit it. `partex.sh --resume --recursive` applies the same promotion to the resumed run's stored list and
+   prints each change; only the typed flag does this (never `PARTEX_RECURSIVE`), and it is recorded in the new
+   run's scope snapshot, not as a `scope_amend` row.
    A refusal carries its rule (`host`, `port`, `path`, `url-list`) so the model's advice to the operator fits it;
    with a list active, the operator's `/scope add <url>` (`…/*` for a prefix) adds a URL after `/scope confirm`, and a bare
    host is refused with that hint.
@@ -430,7 +442,10 @@ unless `verify --user-agent` is given. No rotation: one consistent value keeps e
 **Live scope extension (operator only).** In a live `agent` session the operator can add a host
 and port with the Pax slash command `/scope add <host[:port]|url>`, which only *stages* the
 change and shows the exact additions (ports apply to every host in scope); `/scope confirm`
-applies it, `/scope cancel` drops it. Slash commands are handled by the terminal shell and never
+applies it, `/scope cancel` drops it. `/scope add --recursive <url>` stages a `/*` prefix,
+`/scope urls <file> [--recursive]` stages a URLs file (adding a baseline entry only when neither it nor the
+active list covers `target.base_url`), and `/scope recursive` stages the promotion of the active list; each
+batch is one `scope_amend` row. Slash commands are handled by the terminal shell and never
 reach the model, and the model has no scope tool, so a chat message cannot widen scope. The scope
 only grows (`ScopedHttpClient.set_scope` rejects any removal, budget, or method-policy change and
 re-runs E3), each amendment is recorded on the run as a `scope_amend` tool call, and

@@ -790,6 +790,19 @@ async def test_staging_a_policy_or_scope_change_names_the_one_it_replaces(
         assert 'replaces the staged /method policy' in restaged
 
 
+async def test_scope_urls_staging_replaces_a_staged_method_policy_and_says_so(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        await control.handle_method(['write', '2'])
+        urls = tmp_path / 'more.txt'
+        urls.write_text(f'http://127.0.0.1:{target_app.port}/extra\n')
+        staged = await control.handle(['urls', str(urls)])
+        assert 'replaces the staged /method policy' in staged
+        assert 'Pending (not in effect)' not in await control.handle_method([])
+
+
 # ── operator-only exports: /report and /secrets (issue #88) ───────────────────
 
 _SECRET_VALUE = 'sk-live-ABCDEF0123456789'

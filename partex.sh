@@ -31,15 +31,15 @@
 #       --resume [RUN_ID]    continue testing: a new session on the earlier run's target, scope and recorded
 #                            authorization (no target URL or attestation needed), reading that run; the latest
 #                            run if RUN_ID is omitted. Keeps the run's scope amendments and TLS policy; write
-#                            methods are NOT carried over (pass -M/-w/-W again). -n, -R, -k, -a override [RUN_ID]
+#                            methods are NOT carried over (pass -M/-w/-W again). -n, -R, -k, -a, --recursive override [RUN_ID]
 #       --read-only [RUN_ID] chat on an earlier run with no traffic and no target URL [CHAT_ONLY=1, RUN_ID]
 #   -k, --insecure           accept invalid TLS certificates (self-signed, expired, mismatch) for the target
 #                            [PARTEX_INSECURE=1]; recorded on the run, never available to the model
 #   -u, --urls-file PATH     file of authorized URLs, one per line (# comments; a trailing /* allows a path prefix)
 #                            [PARTEX_URLS_FILE]. Only those URLs can be requested. <target-url> is then optional: the first
 #                            URL in the file is the baseline target; an explicit one must be listed.
-#       --recursive          with -u: treat every listed URL as a path prefix (http://foo/ allows all of foo)
-#                            [PARTEX_RECURSIVE=1]
+#       --recursive          with -u or --resume: treat every listed URL as a path prefix (http://foo/ allows all of foo)
+#                            [PARTEX_RECURSIVE=1, with -u only; a resumed run needs the flag itself]
 #   -N, --nmap-file PATH     import authorized targets from an `nmap -oX` scan file: its open HTTP(S) ports become the
 #                            authorized-URL list (one scheme://host:port/* entry each; everything else is reported and
 #                            skipped), so only scanned host:port targets can be requested [PARTEX_NMAP_FILE]. The session
@@ -96,6 +96,7 @@ URLS_FILE=${PARTEX_URLS_FILE:-}
 NMAP_FILE=${PARTEX_NMAP_FILE:-}
 BUNDLE=${PARTEX_BUNDLE:-}
 RECURSIVE=${PARTEX_RECURSIVE:+1}
+RECURSIVE_FLAG=  # --recursive typed on this command line; only that may widen a resumed run's stored URL list
 LIST=
 INSECURE=${PARTEX_INSECURE:+1}
 RESUME=${CHAT_ONLY:+1}
@@ -121,7 +122,7 @@ while [[ $# -gt 0 ]]; do
     -f|--from) RUN_ID=${2?$1 needs a value}; shift 2 ;;
     --resume) RESUME=1; shift; if [[ ${1:-} == run_* ]]; then RUN_ID=$1; shift; fi ;;
     --read-only) RESUME=1 READ_ONLY=1; shift; if [[ ${1:-} == run_* ]]; then RUN_ID=$1; shift; fi ;;
-    --recursive) RECURSIVE=1; shift ;;
+    --recursive) RECURSIVE=1 RECURSIVE_FLAG=1; shift ;;
     -u|--urls-file) URLS_FILE=${2?$1 needs a value}; shift 2 ;;
     -N|--nmap-file) NMAP_FILE=${2?$1 needs a value}; shift 2 ;;
     -b|--bundle) BUNDLE=${2?$1 needs a value}; shift 2 ;;
@@ -213,7 +214,7 @@ print(runs[-1]["id"] if runs else "")')
   fi
   [[ -z $TARGET_URL ]] || { echo "--resume continues the run's recorded target; drop $TARGET_URL (or start a new session without --resume)" >&2; exit 2; }
   [[ -z $NMAP_FILE ]] || { echo "--resume keeps the run's recorded scope; -N needs a new session and attestation" >&2; exit 2; }
-  TARGET_URL=$(python3 "$SCRIPT_DIR/scripts/resume_engagement.py" "$DB" "$RUN_ID" --target) || exit 1
+  TARGET_URL=$(uv run --quiet python "$SCRIPT_DIR/scripts/resume_engagement.py" "$DB" "$RUN_ID" --target) || exit 1
   echo "continuing $RUN_ID on $TARGET_URL (a new run; the earlier one stays unchanged)"
 fi
 
@@ -286,15 +287,17 @@ if [[ -z $ATTESTATION && -z $RESUME ]]; then  # a resumed session reuses the run
   read -r -p "Authorization (e.g. 'I own this host and authorize this test, $(date +%F)'): " ATTESTATION
   [[ -n $ATTESTATION ]] || { echo "no authorization given; nothing was sent" >&2; exit 1; }
 fi
-[[ -z $RECURSIVE || -n $URLS_FILE ]] || { echo "--recursive needs a URLs file (-u)" >&2; exit 2; }
+[[ -z $RECURSIVE || -n $URLS_FILE || -n $RESUME && -n $RECURSIVE_FLAG ]] || { echo "--recursive needs a URLs file (-u) or --resume (typed as a flag: PARTEX_RECURSIVE does not widen a resumed run)" >&2; exit 2; }
+RESUME_RECURSIVE=; [[ -z $URLS_FILE && -n $RECURSIVE_FLAG ]] && RESUME_RECURSIVE=1
+CLI_RECURSIVE=; [[ -n $URLS_FILE && -n $RECURSIVE ]] && CLI_RECURSIVE=1
 [[ $TARGET_URL =~ ^(https?)://([^/:]+)(:([0-9]+))?(/.*)?$ ]] || { echo "bad TARGET_URL: $TARGET_URL" >&2; exit 1; }
 host=${BASH_REMATCH[2]} port=${BASH_REMATCH[4]:-$([[ ${BASH_REMATCH[1]} == https ]] && echo 443 || echo 80)}
 json_str() { python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1]))' "$1"; }
 
 TLS_JSON=; [[ -z $INSECURE ]] || TLS_JSON='"tls": {"verify": false},'
 if [[ -n $RESUME ]]; then
-  python3 "$SCRIPT_DIR/scripts/resume_engagement.py" "$DB" "$RUN_ID" ${MAX_REQUESTS_SET:+--max-requests "$MAX_REQUESTS"} \
-    ${MAX_RPS_SET:+--max-rps "$MAX_RPS"} ${INSECURE:+--insecure} ${ATTESTATION:+--attestation "$ATTESTATION"} \
+  uv run --quiet python "$SCRIPT_DIR/scripts/resume_engagement.py" "$DB" "$RUN_ID" ${MAX_REQUESTS_SET:+--max-requests "$MAX_REQUESTS"} \
+    ${MAX_RPS_SET:+--max-rps "$MAX_RPS"} ${INSECURE:+--insecure} ${RESUME_RECURSIVE:+--recursive} ${ATTESTATION:+--attestation "$ATTESTATION"} \
     > "$eng/engagement.json" || exit 1
 else
 cat > "$eng/engagement.json" <<JSON
@@ -318,7 +321,7 @@ fi
 
 if [[ -n $NO_TUI ]]; then
   rc=0
-  result=$(partex test "$eng" --authorized --checks version-disclosure --db "$DB" ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${RECURSIVE:+--recursive}) || rc=$?
+  result=$(partex test "$eng" --authorized --checks version-disclosure --db "$DB" ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive}) || rc=$?
   printf '%s\n' "$result"
   run=$(grep -o 'run_[0-9a-f]\{32\}' <<<"$result" | head -1 || true)
   [[ -n $run ]] && partex show "$run" --db "$DB" --format text
@@ -332,4 +335,4 @@ if [[ -n $ROUTE || $MODEL == gateway/* || $MODEL != *:* ]] && [[ -z ${PYDANTIC_A
 fi
 echo "opening a partex agent session on $TARGET_URL (db: $DB)"
 uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" --request-limit "$REQUEST_LIMIT" ${THINKING:+--thinking "$THINKING"} ${ROUTE:+--gateway-route "$ROUTE"} \
-  ${SEARCH_MODEL:+--search-model "$SEARCH_MODEL"} ${DECISION_MODEL:+--decision-model "$DECISION_MODEL"} ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${RECURSIVE:+--recursive} ${WRITE_ARGS[@]+"${WRITE_ARGS[@]}"} ${RUN_ID:+--from "$RUN_ID"}
+  ${SEARCH_MODEL:+--search-model "$SEARCH_MODEL"} ${DECISION_MODEL:+--decision-model "$DECISION_MODEL"} ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive} ${WRITE_ARGS[@]+"${WRITE_ARGS[@]}"} ${RUN_ID:+--from "$RUN_ID"}
