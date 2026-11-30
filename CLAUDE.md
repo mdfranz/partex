@@ -1,8 +1,6 @@
 # partex — agent working agreement
 
-Minimal rules for every agent (human-run or autonomous) working in this repo. Iterate here as
-conventions settle. The spec is [PLAN.md](PLAN.md) (with [RUNTIME.md](RUNTIME.md) and
-[DEPS.md](DEPS.md)); when this file and PLAN.md disagree on design, PLAN.md wins.
+Minimal rules for every agent (human-run or autonomous) working in this repo. Iterate here as conventions settle. The spec is [PLAN.md](PLAN.md) (with [RUNTIME.md](RUNTIME.md) and [DEPS.md](DEPS.md)); when this file and PLAN.md disagree on design, PLAN.md wins.
 
 ## Picking up an issue
 
@@ -33,11 +31,14 @@ While working:
 
 - Use **uv** for everything: `uv sync`, `uv run pytest`, `uv run ruff check`,
   `uv run ruff format`, `uv run pyright`. No `pip install`, no ad-hoc venvs in the repo.
-- `pydantic-*` and `pydantic-monty*` resolve from PyPI through `uv.lock` (PLAN §3.1, issue #13);
-  never add `[tool.uv.sources]` path overrides, and bump them only as an explicit `uv.lock` change.
+- `pydantic-*`, `pydantic-monty*`, and `logfire*` resolve from PyPI through `uv.lock` (PLAN §3.1,
+  DEPS §4.1, issue #13); never add `[tool.uv.sources]` path overrides, and bump them only as an
+  explicit `uv.lock` change.
 - uv enforces a **2-day cool-off** (`[tool.uv] exclude-newer = "2 days"` in `pyproject.toml`):
-  nothing uploaded to PyPI in the last 48 hours can enter `uv.lock`. Don't remove it or set a
-  global override; an urgent fix gets a reviewed per-package `exclude-newer-package` entry.
+  nothing uploaded to PyPI in the last 48 hours can enter `uv.lock`, except the named Pydantic
+  packages in `exclude-newer-package` (`pydantic-ai-*`, `pydantic-graph`, `pydantic-monty*`,
+  `logfire*`; #107). Don't remove it or set a global override; an urgent third-party fix gets a
+  reviewed per-package `exclude-newer-package` entry.
 - Python floor is **3.14**: use modern syntax (PEP 695 `type` aliases and generics); never add
   `from __future__ import annotations`.
 - Style: ruff, single quotes, 120 columns; pyright strict.
@@ -61,3 +62,4 @@ While working:
   your clone (global signing settings stay as they are). Don't block on a signing prompt.
 - If SSH push/fetch fails, use the gh credential helper over HTTPS:
   `git -c credential.helper= -c credential.helper='!gh auth git-credential' push https://github.com/mdfranz/partex.git <branch>`
+- When creating issues do not include sensitive data including infrastructure details or other findings that could be used to infer what was being tested

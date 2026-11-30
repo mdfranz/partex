@@ -31,7 +31,7 @@ The core boundary splits the work cleanly: **a deterministic Python engine owns 
 
 ## How and why it was built
 
-`partex` grew out of studying the ARTEX security platforms ([docs/lineage/SOURCES.md](docs/lineage/SOURCES.md)) while committing to a greenfield Python implementation with zero shared code, schema, or runtime — hardened after the November 2026 ARTEX prebuilt-image backdoor via hash-pinned `uv.lock`, a 2-day PyPI cool-off (`exclude-newer = "2 days"`, exempting only named `pydantic-*` packages in [`pyproject.toml`](pyproject.toml)), [`scripts/check_greenfield.py`](scripts/check_greenfield.py), and zero prebuilt images ([DEPS.md](DEPS.md)).
+`partex` grew out of studying the ARTEX security platforms ([docs/lineage/SOURCES.md](docs/lineage/SOURCES.md)) while committing to a greenfield Python implementation with zero shared code, schema, or runtime — hardened after the November 2026 ARTEX prebuilt-image backdoor via hash-pinned `uv.lock`, a 2-day PyPI cool-off (`exclude-newer = "2 days"`, exempting only named Pydantic stack packages — `pydantic-ai-*`, `pydantic-monty*`, `logfire*` — in [`pyproject.toml`](pyproject.toml)), [`scripts/check_greenfield.py`](scripts/check_greenfield.py), and zero prebuilt images ([DEPS.md](DEPS.md)).
 
 It was designed spec-first ([PLAN.md](PLAN.md), [RUNTIME.md](RUNTIME.md)) and built through parallel multi-agent PRs ([CLAUDE.md](CLAUDE.md), [LINEAGE.md](LINEAGE.md)) with a hermetic test suite (`tests/conftest.py` blocks non-loopback sockets, real LLM calls, and external telemetry), strict Pyright across `src/`, `scripts/`, and `tests/`, and capture-time SQLite durability.
 

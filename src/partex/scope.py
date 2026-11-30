@@ -457,18 +457,26 @@ def _extend_hosts_ports(scope: Scope, spec: str) -> Scope:
     return extended
 
 
-def _as_prefix(url: str) -> str:
-    """*url* as a ``/*`` path-prefix entry: query and fragment dropped, so ``http://foo/`` becomes ``http://foo/*``."""
+def as_prefix(url: str) -> str:
+    """*url* as a ``/*`` path-prefix entry: query and fragment dropped, so ``http://foo/`` becomes ``http://foo/*``.
+
+    Returns *url* unchanged when that prefix would not admit *url* itself: a path with percent-encoding, ``//``,
+    ``;`` parameters or dot segments has readings outside the literal prefix, so promoting it would revoke access.
+    Raises :class:`ScopeViolation` for a URL :func:`parse_scoped_url` refuses.
+    """
     if url.endswith(_PREFIX_SUFFIX):
         return url
+    view = parse_scoped_url(url)
     parts = urlsplit(url)
-    return f'{parts.scheme}://{parts.netloc}{parts.path.rstrip("/")}{_PREFIX_SUFFIX}'
+    prefix = f'{parts.scheme}://{parts.netloc}{parts.path.rstrip("/")}{_PREFIX_SUFFIX}'
+    return prefix if _url_entry_matches(prefix, view) else url
 
 
 def parse_urls_file(text: str, *, recursive: bool = False) -> list[str]:
     """Parse an authorized-URLs file: one URL per line; blank lines and whole-line ``#`` comments are ignored (#121).
 
-    A trailing ``/*`` makes an entry a path prefix; with *recursive* every entry is one. Duplicates collapse, keeping first-seen order. Raises
+    A trailing ``/*`` makes an entry a path prefix; with *recursive* every entry :func:`as_prefix` can promote
+    becomes one. Duplicates collapse, keeping first-seen order. Raises
     :class:`ScopeViolation` naming the line for anything :func:`parse_scoped_url` refuses, and when the
     file lists no URL at all (an empty allowlist would silently mean "everything in scope").
     """
@@ -482,7 +490,7 @@ def parse_urls_file(text: str, *, recursive: bool = False) -> list[str]:
         except ScopeViolation as exc:
             raise ScopeViolation(f'line {number}: {exc}', rule_code='scope-invalid') from exc
         if recursive:
-            line = _as_prefix(line)
+            line = as_prefix(line)
         if line not in urls:
             urls.append(line)
     if not urls:

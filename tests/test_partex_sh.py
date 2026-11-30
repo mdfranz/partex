@@ -4,6 +4,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -193,9 +194,14 @@ def _resume(
     tmp_path: Path, db: Path, *args: str, env: dict[str, str] | None = None
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """Run ``partex.sh -d DB --resume ...`` against a stub uv; return the result and the agent call + engagement."""
-    stub = tmp_path / 'uv'  # record the agent call and the engagement it was handed
+    stub = tmp_path / 'uv'  # record the agent call and the engagement it was handed; forward python to this interpreter
     log = tmp_path / 'agent.log'
-    stub.write_text(f'#!/bin/sh\nif [ "$4" = agent ]; then echo "$@" > {log}; cat "$5/engagement.json" >> {log}; fi\n')
+    py_log = tmp_path / 'uv_python.log'
+    stub.write_text(
+        '#!/bin/sh\n'
+        f'if [ "$3" = python ]; then echo "$@" >> "{py_log}"; shift 3; exec "{sys.executable}" "$@"; fi\n'
+        f'if [ "$4" = agent ]; then echo "$@" > "{log}"; cat "$5/engagement.json" >> "{log}"; fi\n'
+    )
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
     full_env = {
         **{k: v for k, v in os.environ.items() if not k.startswith('PARTEX_')},
@@ -238,6 +244,62 @@ def test_resume_uses_the_amended_scope_and_recorded_tls_policy(tmp_path: Path) -
     assert result.returncode == 0, result.stderr
     assert '"api.app.test"' in recorded
     assert '"tls": {"verify": false, "insecure_hosts": ["app.test"]}' in recorded
+    assert 'resume_engagement.py' in (tmp_path / 'uv_python.log').read_text()
+
+
+def test_resume_recursive_promotes_stored_urls_to_prefixes(tmp_path: Path) -> None:
+    snapshot = (
+        '{"hosts":["app.test","api.app.test"],"path_prefixes":["/"],"exclusions":["/logout"],'
+        '"urls":["https://app.test","https://api.app.test/v1","https://app.test/*"],"ports":[443]}'
+    )
+    db = _resume_db(tmp_path, scope_snapshot=snapshot)
+    result, recorded = _resume(tmp_path, db, '--resume', RESUME_RUN, '--recursive')
+    assert result.returncode == 0, result.stderr
+    assert '"urls": ["https://app.test/*", "https://api.app.test/v1/*"]' in recorded
+    agent_line = recorded.splitlines()[0]
+    assert (
+        '--recursive' not in agent_line
+    )  # engagement.json carries the promoted urls; agent needs --urls-file for --recursive
+
+
+def test_resume_refuses_recursive_from_the_environment(tmp_path: Path) -> None:
+    """Only a typed --recursive may widen a stored URL list; a leftover PARTEX_RECURSIVE must not."""
+    db = _resume_db(tmp_path, scope_snapshot='{"hosts":["app.test"],"urls":["https://app.test/x"]}')
+    result, recorded = _resume(tmp_path, db, '--resume', RESUME_RUN, env={'PARTEX_RECURSIVE': '1'})
+    assert result.returncode == 2 and 'PARTEX_RECURSIVE does not widen' in result.stderr
+    assert recorded == ''
+
+
+def test_resume_recursive_lists_changes_and_keeps_unpromotable_urls_exact(tmp_path: Path) -> None:
+    db = _resume_db(
+        tmp_path,
+        scope_snapshot='{"hosts":["app.test"],"urls":["https://app.test/x","https://app.test/my%20docs"]}',
+    )
+    result, recorded = _resume(tmp_path, db, '--resume', RESUME_RUN, '--recursive')
+    assert result.returncode == 0, result.stderr
+    assert '"urls": ["https://app.test/x/*", "https://app.test/my%20docs"]' in recorded
+    assert 'https://app.test/x -> https://app.test/x/*' in result.stderr
+    assert 'kept exact (cannot be a prefix) https://app.test/my%20docs' in result.stderr
+
+
+def test_resume_recursive_refuses_run_without_urls_list(tmp_path: Path) -> None:
+    result, recorded = _resume(tmp_path, _resume_db(tmp_path), '--resume', RESUME_RUN, '--recursive')
+    assert result.returncode == 1
+    assert 'no authorized URL list to make recursive' in result.stderr
+    assert recorded == ''
+
+
+def test_recursive_without_urls_file_or_resume_exits_2(tmp_path: Path) -> None:
+    result = subprocess.run(
+        ['bash', str(SCRIPT), '-a', 'test attestation', '--recursive', 'http://127.0.0.1:9/'],
+        cwd=tmp_path,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 2
+    assert '--recursive needs a URLs file (-u) or --resume' in result.stderr
 
 
 def test_resume_without_recorded_tls_policy_verifies_certificates(tmp_path: Path) -> None:
