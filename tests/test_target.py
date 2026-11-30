@@ -18,7 +18,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.models import HttpEvidence, get_all, get_header, redact
-from partex.target import DEFAULT_SOURCE, ScopedHttpClient, TokenBucket
+from partex.target import DEFAULT_SOURCE, RequestBudget, ScopedHttpClient, TokenBucket
 from partex.telemetry import configure_telemetry, resolve_log_path
 
 pytest_plugins = ['plugins.target_server']
@@ -149,13 +149,14 @@ async def test_dot_segment_escape_refused_before_send(target_server: object) -> 
 
 
 def test_no_bypass_api() -> None:
-    """The only send paths are request/follow_redirect — no escape hatch (set_scope only ever extends, #64)."""
+    """The only send paths are request/follow_redirect — no escape hatch (set_scope only ever extends, #64;
+    set_method_policy is the one audited operator path that may amend the policy, #306)."""
     public = {
         name
         for name in dir(ScopedHttpClient)
         if not name.startswith('_') and callable(getattr(ScopedHttpClient, name, None))
     }
-    assert public == {'aclose', 'download_asset', 'follow_redirect', 'request', 'set_scope'}
+    assert public == {'aclose', 'download_asset', 'follow_redirect', 'request', 'set_scope', 'set_method_policy'}
 
 
 # ── Redirects: captured, never auto-followed, re-validated before follow ───────
@@ -238,6 +239,62 @@ async def test_max_requests_zero_is_unlimited(target_server: object) -> None:
             await client.request('GET', f'{base_url}/api/{index}')
         assert client.budget.requests_remaining is None
     assert client.requests_spent == 5
+
+
+async def test_write_budget_ceiling_changes_keep_spent_never_refunded() -> None:
+    """``set_write_ceiling`` (#306): remaining recomputes from what was reserved, so a lower ceiling
+    below ``writes_spent`` leaves 0 — never negative, never a refund of reserved slots."""
+    budget = RequestBudget(100, 64, max_write_requests=3)
+    await budget.acquire(write=True)
+    await budget.acquire(write=True)
+    assert budget.writes_spent == 2 and budget.writes_remaining == 1
+    budget.set_write_ceiling(5)
+    assert (budget.max_write_requests, budget.writes_spent, budget.writes_remaining) == (5, 2, 3)
+    budget.set_write_ceiling(1)  # below what was already sent
+    assert (budget.writes_spent, budget.writes_remaining) == (2, 0)
+    with pytest.raises(BudgetExhausted, match='max_write_requests'):
+        await budget.acquire(write=True)
+    with pytest.raises(ValueError, match='ceiling'):
+        budget.set_write_ceiling(-1)
+
+
+async def test_set_method_policy_amends_only_the_policy_and_reruns_e3(
+    target_server: object,
+) -> None:
+    """``set_method_policy`` (#306): the one path besides start-up flags that may change the policy,
+    either direction — but nothing else, and E3 re-checked. ``set_scope`` still refuses it."""
+    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    engagement = engagement_for(target_server, writes=3)
+    async with ScopedHttpClient(engagement) as client:
+        scope = engagement.scope
+        # amending the policy only: verbs and budget, both directions
+        tightened = scope.model_copy(update={'allowed_methods': ['GET', 'HEAD', 'OPTIONS'], 'max_write_requests': 0})
+        client.set_method_policy(tightened)
+        assert client.budget.max_write_requests == 0  # the ceiling moved with the policy
+        with pytest.raises(ScopeViolation):  # POST is no longer authorized: refused before any send
+            await client.request('POST', f'{base_url}/api/one')
+
+        # nothing else may ride along; E3 (GET kept, known verbs, budget/verb pairing) is re-checked
+        for bad in (
+            scope.model_copy(update={'hosts': ['other.test']}),  # not a policy field
+            scope.model_copy(
+                update={'allowed_methods': ['GET', 'HEAD', 'OPTIONS'], 'max_write_requests': 3}
+            ),  # 3>0, safe-only
+            scope.model_copy(update={'allowed_methods': ['HEAD', 'OPTIONS'], 'max_write_requests': 0}),  # GET gone
+            scope.model_copy(
+                update={'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'PUSH'], 'max_write_requests': 3}
+            ),  # unknown verb
+        ):
+            with pytest.raises(ScopeViolation):
+                client.set_method_policy(bad)
+
+        # set_scope stays extend-only: it must still refuse a policy-only change
+        with pytest.raises(ScopeViolation):
+            client.set_scope(scope.model_copy(update={'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'DELETE']}))
+
+        # a no-op policy (identical fields) is refused too — an amendment must amend
+        with pytest.raises(ScopeViolation):
+            client.set_method_policy(tightened)
 
 
 def test_token_bucket_waits_between_requests() -> None:

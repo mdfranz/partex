@@ -614,6 +614,7 @@ async def test_client_set_scope_is_extend_only(tmp_store: RunStore, tmp_path: Pa
 def test_the_model_has_no_scope_tool() -> None:
     names = set(build_tester_agent('test')._function_toolset.tools)  # pyright: ignore[reportPrivateUsage]
     assert not {name for name in names if 'scope' in name}
+    assert not {name for name in names if 'method' in name or 'policy' in name}  # /method is operator-only (#306)
 
 
 def test_tester_carries_operator_google_safety_settings() -> None:
@@ -657,6 +658,104 @@ async def test_failed_scope_persist_leaves_scope_snapshot_and_audit_unchanged(
         monkeypatch.setattr(target, '_default_resolver', lambda host: '127.0.0.1')
         assert 'extended' in await control.handle(['confirm'])
         assert (await session.request('GET', url)).http.response.status_code == 200
+
+
+# ── operator-only /method: stage/confirm/cancel the method policy (issue #306) ─
+
+
+async def test_method_staging_changes_nothing_and_confirm_amends_policy_and_audits(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        assert session.engagement.scope.allowed_methods == ['GET', 'HEAD', 'OPTIONS']
+
+        staged = await control.handle_method(['write'])
+        assert 'Not in effect yet' in staged and 'POST, PUT, PATCH' in staged
+        assert 'write budget: 10' in staged  # the 10 default when the current ceiling is 0
+        assert session.engagement.scope.allowed_methods == ['GET', 'HEAD', 'OPTIONS']  # staged, not in effect
+        assert not [c for c in await tmp_store.tool_calls(session.run_id) if c.tool == 'scope_amend']
+
+        confirmed = await control.handle_method(['confirm'])
+        assert 'amended and recorded' in confirmed
+        assert session.engagement.scope.allowed_methods == ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH']
+        assert session.engagement.scope.max_write_requests == 10
+        assert session.client.budget.max_write_requests == 10
+
+        stored = (await tmp_store.get_run(session.run_id)).scope_snapshot
+        assert stored is not None and stored.allowed_methods == ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH']
+        calls = [c for c in await tmp_store.tool_calls(session.run_id) if c.tool == 'scope_amend']
+        assert len(calls) == 1 and calls[0].args['action'] == 'method-policy'
+        assert calls[0].args['confirmed_by'] == 'test'
+        assert calls[0].result['allowed_methods_before'] == ['GET', 'HEAD', 'OPTIONS']
+        assert calls[0].result['max_write_requests_after'] == 10
+
+
+async def test_method_read_tightens_the_policy_and_the_gate_refuses_writes(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    async with live_session(
+        engagement(tmp_path, target_app, allowed_methods=['GET', 'HEAD', 'OPTIONS', 'POST'], max_write_requests=3),
+        tmp_store,
+        authorized=True,
+        checks=(),
+    ) as session:
+        control = ScopeControl(session)
+        staged = await control.handle_method(['read'])
+        assert 'methods: GET, HEAD, OPTIONS' in staged and 'Not in effect yet' in staged
+        confirmed = await control.handle_method(['confirm'])
+        assert 'amended and recorded' in confirmed
+        assert session.engagement.scope.allowed_methods == ['GET', 'HEAD', 'OPTIONS']
+        assert session.engagement.scope.max_write_requests == 0  # read drops the budget with the verbs
+        with pytest.raises(ScopeViolation):  # the send-time gate refuses a now-unauthorized write
+            await session.request('POST', f'http://127.0.0.1:{target_app.port}/')
+
+
+async def test_method_budget_ceiling_keeps_spent_and_staging_can_be_cancelled(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        assert await control.handle_method(['cancel']) == 'Nothing pending.'
+        # budget without a write verb is refused (E3 pairs a nonzero budget with a write verb)
+        assert 'Refused' in await control.handle_method(['budget', '5'])
+        assert session.engagement.scope.max_write_requests == 0
+        assert 'write budget: 2' in await control.handle_method(['write', '2'])
+        assert 'Pending (not in effect)' in await control.handle_method([])  # staged, visible, not applied
+        assert await control.handle_method(['cancel']) == 'Pending policy change dropped.'
+        assert session.engagement.scope.max_write_requests == 0  # cancelled: nothing applied
+
+        assert 'Already the active policy' in await control.handle_method(['read'])  # same policy, nothing to stage
+        assert 'Usage' in await control.handle_method(['frobnicate'])
+        assert 'number' in await control.handle_method(['budget', 'lots'])
+        assert '0..1000' in await control.handle_method(['budget', '1001'])
+        assert 'Usage' in await control.handle_method(['read', '5'])  # read takes no budget
+
+
+async def test_method_confirm_records_writes_spent_and_persist_failure_keeps_policy(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        await control.handle_method(['write', '2'])
+        await control.handle_method(['confirm'])
+        assert session.client.budget.writes_spent == 0
+        await control.handle_method(['budget', '4'])
+        assert 'amended' in await control.handle_method(['confirm'])
+        assert session.client.budget.writes_remaining == 4
+
+        async def boom(*args: object, **kwargs: object) -> None:
+            raise OSError('disk full')
+
+        monkeypatch.setattr(tmp_store, 'amend_scope', boom)
+        await control.handle_method(['budget', '6'])
+        assert 'Not applied' in await control.handle_method(['confirm'])
+        assert 'Pending (not in effect)' in await control.handle_method([])  # still staged after the failure
+        assert session.engagement.scope.max_write_requests == 4  # nothing changed: effective, stored, audit
+        assert session.client.budget.max_write_requests == 4
+        monkeypatch.undo()
+        assert 'amended' in await control.handle_method(['confirm'])  # retry applies after recovery
+        assert session.engagement.scope.max_write_requests == 6
 
 
 # ── operator-only exports: /report and /secrets (issue #88) ───────────────────
@@ -790,7 +889,7 @@ async def test_plugin_registers_the_export_commands(tmp_store: RunStore, tmp_pat
             commands = ScopePlugin.__new__(ScopePlugin).get_commands()
         finally:
             current_control.reset(token)
-    assert {command.name for command in commands} == {'scope', 'report', 'secrets'}
+    assert {command.name for command in commands} == {'scope', 'method', 'report', 'secrets'}
 
 
 # ── Monty Code Mode (#83) ─────────────────────────────────────────────────────

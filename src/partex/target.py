@@ -189,6 +189,7 @@ class RequestBudget:
         self.max_write_requests = max_write_requests
         self._remaining: int | None = max_requests or None  # None: unlimited (``max_requests == 0``)
         self._writes_remaining = max_write_requests
+        self._writes_sent = 0
         self._sent = 0
         self._lock = anyio.Lock()
         self._bucket = TokenBucket(float(max_rps))
@@ -208,6 +209,23 @@ class RequestBudget:
         """State-changing request slots not yet reserved (``max_write_requests``, #65)."""
         return self._writes_remaining
 
+    @property
+    def writes_spent(self) -> int:
+        """State-changing request slots already reserved (#306): a ceiling change never rewrites history."""
+        return self._writes_sent
+
+    def set_write_ceiling(self, ceiling: int) -> None:
+        """Set a new ``max_write_requests`` ceiling (#306); spent slots are kept, not refunded.
+
+        The remaining count is recomputed from what was already reserved, so lowering the
+        ceiling below ``writes_spent`` leaves ``writes_remaining == 0`` — never negative,
+        never a refund of slots an approved send already consumed.
+        """
+        if ceiling < 0:
+            raise ValueError('max_write_requests ceiling must be 0 or more')
+        self.max_write_requests = ceiling
+        self._writes_remaining = max(0, ceiling - self._writes_sent)
+
     def record_send(self) -> None:
         """Record one completed send (called by the client after the response lands)."""
         self._sent += 1
@@ -223,11 +241,14 @@ class RequestBudget:
                     f'max_requests budget ({self.max_requests}) exhausted; {self._sent} requests were sent'
                 )
             if write and self._writes_remaining <= 0:
-                raise BudgetExhausted(f'max_write_requests budget ({self.max_write_requests}) exhausted')
+                raise BudgetExhausted(
+                    f'max_write_requests budget ({self.max_write_requests}) exhausted; {self._writes_sent} were sent'
+                )
             if self._remaining is not None:
                 self._remaining -= 1
             if write:
                 self._writes_remaining -= 1
+                self._writes_sent += 1
         await self._bucket.acquire()
 
 
@@ -392,6 +413,32 @@ class ScopedHttpClient:
         if shrinks or validate_scope(scope):
             raise ScopeViolation('scope may only be extended with hosts or ports', rule_code='scope-invalid')
         self._engagement = self._engagement.model_copy(update={'scope': scope})
+
+    def set_method_policy(self, scope: Scope) -> None:
+        """Swap in an operator-amended **method policy** (``allowed_methods`` / ``max_write_requests``, #306).
+
+        The one live path besides start-up flags that may change the policy, in either direction:
+        unlike ``set_scope`` (extend-only), tightening is safe — the gate only refuses more. The
+        new scope must be the current one with *only* the policy fields changed (hosts, ports,
+        paths, exclusions and budgets identical) and pass the E3 checks; the write ceiling moves
+        with ``writes_spent`` kept (:meth:`RequestBudget.set_write_ceiling`). Not a send path:
+        each request is still gated, and each state-changing send still needs §4.2 approval.
+        """
+        current = self._engagement.scope
+        policy_changed = (scope.allowed_methods, scope.max_write_requests) != (
+            current.allowed_methods,
+            current.max_write_requests,
+        )
+        rest_changed = (
+            scope.model_copy(
+                update={'allowed_methods': current.allowed_methods, 'max_write_requests': current.max_write_requests}
+            )
+            != current
+        )
+        if not policy_changed or rest_changed or validate_scope(scope):
+            raise ScopeViolation('only the method policy may be amended (E3 re-checked)', rule_code='scope-invalid')
+        self._engagement = self._engagement.model_copy(update={'scope': scope})
+        self._budget.set_write_ceiling(scope.max_write_requests)
 
     async def __aenter__(self) -> Self:
         return self
