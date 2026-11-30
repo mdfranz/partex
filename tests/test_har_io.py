@@ -576,6 +576,92 @@ def test_import_reconstructs_post_data_params_and_marks_secret_body(tmp_path: Pa
     assert len(big_ev.http.request.body.encode()) == MAX_CONTENT_BYTES
 
 
+def test_import_marks_credential_bodies_in_raw_shapes(tmp_path: Path) -> None:
+    """#294: XML/SOAP, inline-GraphQL, and ``text/plain`` bodies mark ``$.http.request.body``.
+
+    The structured checks (JSON keys, multipart part names, urlencoded pairs) miss these shapes;
+    the raw-text fallback catches them, and a multipart body whose part names are benign no
+    longer short-circuits the scan, so a credential inside a part's value is still marked.
+    Over-marking stays preferred over a leaked credential (#294).
+    """
+    soap_xml = har_entry(
+        'https://app.example.test/soap',
+        method='POST',
+        request_headers=[('Content-Type', 'text/xml')],
+    )
+    soap_xml['request']['postData'] = {
+        'mimeType': 'text/xml',
+        'text': '<login><username>joe</username><password>fixture-pass-123</password></login>',
+    }
+
+    graphql_inline = har_entry(
+        'https://app.example.test/graphql',
+        method='POST',
+        request_headers=[('Content-Type', 'application/json')],
+    )
+    graphql_inline['request']['postData'] = {
+        'mimeType': 'application/json',
+        'text': '{"query": "mutation { login(user: \\"joe\\", password: \\"fixture-pass-123\\") }"}',
+    }
+
+    text_plain = har_entry(
+        'https://app.example.test/beacon',
+        method='POST',
+        request_headers=[('Content-Type', 'text/plain;charset=UTF-8')],
+    )
+    text_plain['request']['postData'] = {
+        'mimeType': 'text/plain;charset=UTF-8',
+        'text': 'username=joe\npassword=fixture-pass-123',
+    }
+
+    multipart_benign_name = har_entry(
+        'https://app.example.test/upload',
+        method='POST',
+        request_headers=[('Content-Type', 'multipart/form-data; boundary=----TestBoundary')],
+    )
+    multipart_benign_name['request']['postData'] = {
+        'mimeType': 'multipart/form-data; boundary=----TestBoundary',
+        'text': (
+            '------TestBoundary\r\n'
+            'Content-Disposition: form-data; name="payload"\r\n\r\n'
+            '<credentials><token>fixture-token-456</token></credentials>\r\n'
+            '------TestBoundary--'
+        ),
+    }
+
+    benign_note = har_entry(
+        'https://app.example.test/note',
+        method='POST',
+        request_headers=[('Content-Type', 'text/xml')],
+    )
+    benign_note['request']['postData'] = {
+        'mimeType': 'text/xml',
+        'text': '<note><to>joe</to><from>alice</from></note>',
+    }
+
+    har = write_har(
+        tmp_path / 'raw-shapes.har',
+        [soap_xml, graphql_inline, text_plain, multipart_benign_name, benign_note],
+    )
+    result = import_har(har, tmp_path / 'bundle')
+    assert result.evidence_count == 5
+
+    loaded = load_bundle(tmp_path / 'bundle')
+    by_url = {item.http.request.url: item for item in loaded.evidence if isinstance(item, HttpEvidence)}
+    for url in (
+        'https://app.example.test/soap',
+        'https://app.example.test/graphql',
+        'https://app.example.test/beacon',
+        'https://app.example.test/upload',
+    ):
+        evidence = by_url[url]
+        assert '$.http.request.body' in evidence.secret_fields, url
+        redacted = redact(evidence)
+        assert isinstance(redacted, HttpEvidence)
+        assert redacted.http.request.body == '<redacted>', url
+    assert by_url['https://app.example.test/note'].secret_fields == []
+
+
 def test_import_exporter_corpus_is_byte_comparable_and_deterministic(tmp_path: Path) -> None:
     """#239: Chrome, Firefox, and Burp fixtures produce byte-identical evidence records and deterministic bundles."""
     evidence_by_exporter: dict[str, dict[str, bytes]] = {}
@@ -726,3 +812,29 @@ def test_malformed_urls_are_counted_as_invalid_url_not_out_of_scope(tmp_path: Pa
     assert result.evidence_count == 1
     assert result.dropped_reasons == {'invalid_url': 4}
     assert result.dropped_out_of_scope == 1  # data: is well-formed, just not an HTTP origin
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'data={"password":"hunter2"}',
+        '{"variables": "{\\"password\\": \\"x\\"}"}',
+        '<password><![CDATA[s3cret]]></password>',
+        '<ns:pin>1234</ns:pin>',
+    ],
+)
+def test_raw_body_scan_catches_quoted_escaped_cdata_and_namespaced_credentials(body: str) -> None:
+    from partex.har_io import _body_has_secret
+
+    assert _body_has_secret(body) is True
+
+
+def test_raw_body_scan_is_linear_on_long_dotted_runs() -> None:
+    """A 256 KB body of ``a.a.a...`` used to take minutes (quadratic key matching, #307 review)."""
+    import time
+
+    from partex.har_io import _body_has_secret
+
+    started = time.monotonic()
+    assert _body_has_secret('a.' * 128_000) is False
+    assert time.monotonic() - started < 2

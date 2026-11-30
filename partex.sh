@@ -46,6 +46,13 @@
 #                            opens with one initial GET per listed target, each captured as evidence and shown live on a
 #                            terminal (--max-requests is raised automatically when the import needs the room). Merges
 #                            with -u. <target-url> is then optional: the first imported entry is the baseline target.
+#   -b, --bundle PATH        seed the session with a captured surface (#76): a bundle directory (import-har or
+#                            export-bundle output) or a .har file, imported first to the session's temp dir [PARTEX_BUNDLE].
+#                            With a <target-url>, a .har import filters to its origin (entries outside are dropped; a HAR
+#                            with none in scope refuses). Without one, the bundle's declared target proposes the session
+#                            target — the authorization prompt confirms it before anything is sent. In the session the
+#                            surface is read-only: the model directs probes itself; under --no-tui the bundle's
+#                            GET/HEAD/OPTIONS surface is sent automatically as seeded probes under the session budget.
 #       --logfire            also send traces to Logfire [PARTEX_LOGFIRE=1]; needs LOGFIRE_TOKEN (local log is always kept)
 #       --logfire-content    keep prompts and tool I/O out of the secret scrubber in traces [PARTEX_LOGFIRE_CONTENT=1];
 #                            raw tool results can then carry secrets, so use it on non-sensitive targets only
@@ -87,6 +94,7 @@ DB=${PARTEX_DB:-}
 ATTESTATION=${PARTEX_ATTESTATION:-}
 URLS_FILE=${PARTEX_URLS_FILE:-}
 NMAP_FILE=${PARTEX_NMAP_FILE:-}
+BUNDLE=${PARTEX_BUNDLE:-}
 RECURSIVE=${PARTEX_RECURSIVE:+1}
 RECURSIVE_FLAG=  # --recursive typed on this command line; only that may widen a resumed run's stored URL list
 LIST=
@@ -117,6 +125,7 @@ while [[ $# -gt 0 ]]; do
     --recursive) RECURSIVE=1 RECURSIVE_FLAG=1; shift ;;
     -u|--urls-file) URLS_FILE=${2?$1 needs a value}; shift 2 ;;
     -N|--nmap-file) NMAP_FILE=${2?$1 needs a value}; shift 2 ;;
+    -b|--bundle) BUNDLE=${2?$1 needs a value}; shift 2 ;;
     -k|--insecure) INSECURE=1; shift ;;
     --logfire) export PARTEX_LOGFIRE=1; shift ;;
     --logfire-content) export PARTEX_LOGFIRE_CONTENT=1; shift ;;
@@ -169,6 +178,7 @@ DB=${DB:-$state_dir/partex.db}
 case $DB in /*) ;; *) DB=$PWD/$DB ;; esac  # absolute, before the cd below (BSD realpath has no -m)
 case $URLS_FILE in ''|/*) ;; *) URLS_FILE=$PWD/$URLS_FILE ;; esac  # likewise
 case $NMAP_FILE in ''|/*) ;; *) NMAP_FILE=$PWD/$NMAP_FILE ;; esac  # and likewise
+case $BUNDLE in ''|/*) ;; *) BUNDLE=$PWD/$BUNDLE ;; esac  # and likewise
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)  # absolute, resolved before the cd (works from any directory)
 cd "$SCRIPT_DIR"
 partex() { uv run --quiet partex "$@"; }
@@ -199,6 +209,7 @@ print(runs[-1]["id"] if runs else "")')
     echo "resuming $RUN_ID (pick another with --resume RUN_ID)"
   fi
   if [[ -n $READ_ONLY ]]; then
+    [[ -z $BUNDLE ]] || { echo "--read-only reviews a saved run; drop -b/--bundle (nothing is sent)" >&2; exit 2; }
     exec uv run --quiet partex chat "$RUN_ID" --db "$DB" --model "$MODEL" ${ROUTE:+--gateway-route "$ROUTE"}
   fi
   [[ -z $TARGET_URL ]] || { echo "--resume continues the run's recorded target; drop $TARGET_URL (or start a new session without --resume)" >&2; exit 2; }
@@ -250,6 +261,24 @@ if [[ -z $TARGET_URL && -n $URLS_FILE ]]; then  # no <target-url>: the first URL
   [[ -n $TARGET_URL ]] || { echo "no URLs in $URLS_FILE" >&2; exit 1; }
   echo "target: $TARGET_URL (first URL in $URLS_FILE)"
 fi
+if [[ -n $BUNDLE ]]; then  # -b: seed the session with a captured surface (#76; wrapper wiring #304)
+  if [[ -f $BUNDLE && $BUNDLE == *.[hH][aA][rR] ]]; then  # any case: app.HAR (bash 3.2 has no ${,,})
+    # Imported into the session temp dir (cleaned with the engagement). With a <target-url>, entries outside
+    # its origin are dropped; a HAR with none in scope refuses as `har-empty`. Without one, the import's
+    # own target inference writes the manifest the proposal below reads.
+    partex import-har "$BUNDLE" --out "$eng/seed-bundle" ${TARGET_URL:+--target "$TARGET_URL"}
+    BUNDLE=$eng/seed-bundle
+    echo "seed bundle imported from HAR${TARGET_URL:+ (surface filtered to ${TARGET_URL} origin)}"
+  fi
+  [[ -d $BUNDLE ]] || { echo "-b needs a bundle directory or a HAR file named *.har, not: $BUNDLE" >&2; exit 1; }
+  if [[ -z $TARGET_URL ]]; then  # the bundle proposes the target; the authorization prompt below confirms it
+    TARGET_URL=$(python3 -c 'import json, sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+print(manifest.get("target", {}).get("base_url", ""))' "$BUNDLE/bundle.json" 2>/dev/null) || TARGET_URL=
+    [[ -n $TARGET_URL ]] || { echo "no target.base_url in $BUNDLE/bundle.json — pass a <target-url>" >&2; exit 1; }
+    echo "target: $TARGET_URL (from the bundle)"
+  fi
+fi
 [[ -n $TARGET_URL ]] || { echo "usage: $0 [options] [<target-url> | -u URLS_FILE | -N NMAP_XML]  (-h for options)" >&2; exit 2; }
 if [[ -z $ATTESTATION && -z $RESUME ]]; then  # a resumed session reuses the run's recorded authorization
   [[ -t 0 ]] || { echo "pass --attestation (or set PARTEX_ATTESTATION): who authorized testing $TARGET_URL" >&2; exit 1; }
@@ -292,7 +321,7 @@ fi
 
 if [[ -n $NO_TUI ]]; then
   rc=0
-  result=$(partex test "$eng" --authorized --checks version-disclosure --db "$DB" ${URLS_FILE:+--urls-file "$URLS_FILE"} ${CLI_RECURSIVE:+--recursive}) || rc=$?
+  result=$(partex test "$eng" --authorized --checks version-disclosure --db "$DB" ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive}) || rc=$?
   printf '%s\n' "$result"
   run=$(grep -o 'run_[0-9a-f]\{32\}' <<<"$result" | head -1 || true)
   [[ -n $run ]] && partex show "$run" --db "$DB" --format text
@@ -306,4 +335,4 @@ if [[ -n $ROUTE || $MODEL == gateway/* || $MODEL != *:* ]] && [[ -z ${PYDANTIC_A
 fi
 echo "opening a partex agent session on $TARGET_URL (db: $DB)"
 uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" --request-limit "$REQUEST_LIMIT" ${THINKING:+--thinking "$THINKING"} ${ROUTE:+--gateway-route "$ROUTE"} \
-  ${SEARCH_MODEL:+--search-model "$SEARCH_MODEL"} ${DECISION_MODEL:+--decision-model "$DECISION_MODEL"} ${URLS_FILE:+--urls-file "$URLS_FILE"} ${CLI_RECURSIVE:+--recursive} ${WRITE_ARGS[@]+"${WRITE_ARGS[@]}"} ${RUN_ID:+--from "$RUN_ID"}
+  ${SEARCH_MODEL:+--search-model "$SEARCH_MODEL"} ${DECISION_MODEL:+--decision-model "$DECISION_MODEL"} ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive} ${WRITE_ARGS[@]+"${WRITE_ARGS[@]}"} ${RUN_ID:+--from "$RUN_ID"}

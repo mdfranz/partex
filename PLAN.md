@@ -453,6 +453,21 @@ re-runs E3), each amendment is recorded on the run as a `scope_amend` tool call,
 the session uses a private settings store so the operator's saved and drop-in Pax plugins stay
 out (#64).
 
+**Live method policy amendment (operator only, #306).** The same plugin registers `/method read` /
+`/method write [N]` / `/method delete [N]` / `/method budget N`, with the same stage →
+`/method confirm` → `/method cancel` state machine and the same persist-before-effect ordering:
+`LiveSession.amend_method_policy` re-runs E3, records a `scope_amend` audit row (`action:
+method-policy`) with the before/after verbs and budget, and updates `runs.scope_snapshot` before
+the policy takes effect (`ScopedHttpClient.set_method_policy` — the one path besides the start-up
+`--allow-method`/`--max-writes` flags that may change `allowed_methods`/`max_write_requests`;
+`set_scope` itself stays extend-only). Unlike hosts, the policy may **tighten**: dropping write
+verbs just refuses more at the send-time gate, and `read` zeroes the write budget with the verbs
+(E3 pairs a nonzero budget with a listed write verb). `write`/`delete` with no `N` take the current
+ceiling, or the 10 default when it is 0. Spent write slots are kept, never refunded
+(`writes_remaining = max(0, ceiling - writes_spent)`). The model has no policy tool; each
+state-changing request still passes the per-action approval gate below, which re-checks
+`allowed_methods` before prompting — an amendment can never unlock what approval skips.
+
 **State-changing actions (operator approval, #119).** Safe HTTP methods (`GET`, `HEAD`, `OPTIONS`),
 listen-only websocket capture (#116), and read-only gRPC `ServerReflection` discovery (`grpc_list`,
 #117 — its HTTP/2 `POST` framing neither requires `POST` in `allowed_methods` nor consumes
