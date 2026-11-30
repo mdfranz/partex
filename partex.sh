@@ -261,7 +261,7 @@ if [[ -z $TARGET_URL && -n $URLS_FILE ]]; then  # no <target-url>: the first URL
   echo "target: $TARGET_URL (first URL in $URLS_FILE)"
 fi
 if [[ -n $BUNDLE ]]; then  # -b: seed the session with a captured surface (#76; wrapper wiring #304)
-  if [[ -f $BUNDLE && $BUNDLE == *.har ]]; then
+  if [[ -f $BUNDLE && $BUNDLE == *.[hH][aA][rR] ]]; then  # any case: app.HAR (bash 3.2 has no ${,,})
     # Imported into the session temp dir (cleaned with the engagement). With a <target-url>, entries outside
     # its origin are dropped; a HAR with none in scope refuses as `har-empty`. Without one, the import's
     # own target inference writes the manifest the proposal below reads.
@@ -269,7 +269,7 @@ if [[ -n $BUNDLE ]]; then  # -b: seed the session with a captured surface (#76; 
     BUNDLE=$eng/seed-bundle
     echo "seed bundle imported from HAR${TARGET_URL:+ (surface filtered to ${TARGET_URL} origin)}"
   fi
-  [[ -d $BUNDLE ]] || { echo "-b needs a bundle directory or a .har file, not: $BUNDLE" >&2; exit 1; }
+  [[ -d $BUNDLE ]] || { echo "-b needs a bundle directory or a HAR file named *.har, not: $BUNDLE" >&2; exit 1; }
   if [[ -z $TARGET_URL ]]; then  # the bundle proposes the target; the authorization prompt below confirms it
     TARGET_URL=$(python3 -c 'import json, sys
 manifest = json.load(open(sys.argv[1], encoding="utf-8"))

@@ -62,7 +62,14 @@ from .probes import SeedPlan, plan_seed_probes
 from .roles import RoleHandle, role_handles
 from .scope import apply_urls, check_url, entry_url, extend_scope, parse_urls_file, validate_scope
 from .storage import RunState, RunStore, run_artifact_dir
-from .target import DEFAULT_MAX_ASSET_BYTES, RequestBudget, ScopedHttpClient, preview_request_headers, tls_unverified
+from .target import (
+    DEFAULT_MAX_ASSET_BYTES,
+    RequestBudget,
+    ScopedHttpClient,
+    check_method_policy,
+    preview_request_headers,
+    tls_unverified,
+)
 from .telemetry import bind_run_id
 
 ENTRY_POINT_GROUP = 'partex.checks'
@@ -1259,6 +1266,7 @@ class LiveSession:
         """
         before = self.engagement.scope
         after = scope
+        check_method_policy(before, after)  # refuse before anything is persisted (#307 review)
         try:
             await self._store.amend_scope(
                 self.run_id,

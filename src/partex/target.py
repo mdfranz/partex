@@ -324,6 +324,26 @@ def default_user_agent() -> str:
     return f'partex/{importlib.metadata.version("partex")}'
 
 
+def check_method_policy(current: Scope, scope: Scope) -> None:
+    """Raise ``ScopeViolation`` unless *scope* is *current* with only a changed, E3-valid method policy (#306).
+
+    Shared by :meth:`ScopedHttpClient.set_method_policy` and the engine, which checks *before* it persists the
+    amendment so a refused policy never reaches the stored snapshot or the audit trail (#307 review).
+    """
+    policy_changed = (scope.allowed_methods, scope.max_write_requests) != (
+        current.allowed_methods,
+        current.max_write_requests,
+    )
+    rest_changed = (
+        scope.model_copy(
+            update={'allowed_methods': current.allowed_methods, 'max_write_requests': current.max_write_requests}
+        )
+        != current
+    )
+    if not policy_changed or rest_changed or validate_scope(scope):
+        raise ScopeViolation('only the method policy may be amended (E3 re-checked)', rule_code='scope-invalid')
+
+
 class ScopedHttpClient:
     """The engagement-scoped HTTP client — the single send-time scope gate.
 
@@ -436,19 +456,7 @@ class ScopedHttpClient:
         with ``writes_spent`` kept (:meth:`RequestBudget.set_write_ceiling`). Not a send path:
         each request is still gated, and each state-changing send still needs §4.2 approval.
         """
-        current = self._engagement.scope
-        policy_changed = (scope.allowed_methods, scope.max_write_requests) != (
-            current.allowed_methods,
-            current.max_write_requests,
-        )
-        rest_changed = (
-            scope.model_copy(
-                update={'allowed_methods': current.allowed_methods, 'max_write_requests': current.max_write_requests}
-            )
-            != current
-        )
-        if not policy_changed or rest_changed or validate_scope(scope):
-            raise ScopeViolation('only the method policy may be amended (E3 re-checked)', rule_code='scope-invalid')
+        check_method_policy(self._engagement.scope, scope)
         self._engagement = self._engagement.model_copy(update={'scope': scope})
         self._budget.set_write_ceiling(scope.max_write_requests)
 

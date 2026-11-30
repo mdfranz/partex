@@ -758,6 +758,38 @@ async def test_method_confirm_records_writes_spent_and_persist_failure_keeps_pol
         assert session.engagement.scope.max_write_requests == 6
 
 
+async def test_refused_method_policy_is_not_persisted_and_is_dropped(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A policy the client refuses never reaches the store or audit trail, and is not left pending (#307 review)."""
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        await control.handle_method(['write', '2'])
+
+        def refuse(current: object, scope: object) -> None:
+            raise ScopeViolation('only the method policy may be amended (E3 re-checked)', rule_code='scope-invalid')
+
+        monkeypatch.setattr(engine, 'check_method_policy', refuse)
+        assert 'Refused' in await control.handle_method(['confirm'])
+        assert session.engagement.scope.allowed_methods == ['GET', 'HEAD', 'OPTIONS']
+        stored = (await tmp_store.get_run(session.run_id)).scope_snapshot
+        assert stored is None or stored.allowed_methods == ['GET', 'HEAD', 'OPTIONS']
+        assert not [c for c in await tmp_store.tool_calls(session.run_id) if c.tool == 'scope_amend']
+        assert 'Pending (not in effect)' not in await control.handle_method([])
+
+
+async def test_staging_a_policy_or_scope_change_names_the_one_it_replaces(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        await control.handle(['add', f'localhost:{target_app.port}'])
+        staged = await control.handle_method(['write', '2'])
+        assert f'replaces /scope add localhost:{target_app.port}' in staged
+        restaged = await control.handle(['add', f'localhost:{target_app.port}'])
+        assert 'replaces the staged /method policy' in restaged
+
+
 # ── operator-only exports: /report and /secrets (issue #88) ───────────────────
 
 _SECRET_VALUE = 'sk-live-ABCDEF0123456789'

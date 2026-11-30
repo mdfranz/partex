@@ -106,6 +106,17 @@ class ScopeControl:
             )
         return text + '\n\nUsage: /scope [add <host[:port]|url> | nmap <scan.xml> | confirm | cancel]'
 
+    def _dropped_note(self, *, scope: bool, policy: bool) -> list[str]:
+        """Lines naming the staged changes that staging a new one discards (only one change is staged at a time)."""
+        dropped: list[str] = []
+        if scope and self.pending is not None:
+            dropped.append(f'/scope add {self.pending}')
+        if scope and self.pending_import is not None:
+            dropped.append(f'/scope nmap {self.pending_import.source}')
+        if policy and self.pending_policy is not None:
+            dropped.append('the staged /method policy')
+        return [f'Note: this replaces {item}, which was staged but not applied.' for item in dropped]
+
     def stage(self, spec: str) -> str:
         before = self.session.engagement.scope
         try:
@@ -118,10 +129,11 @@ class ScopeControl:
         if not added_hosts and not added_ports and not added_urls:
             self.pending = None
             return 'Already in scope; nothing to add.'
+        dropped = self._dropped_note(scope=self.pending != spec, policy=True)
         self.pending_import = None
         self.pending_policy = None
         self.pending = spec
-        lines = ['Would add to the engagement scope (ports apply to every host in scope):']
+        lines = [*dropped, 'Would add to the engagement scope (ports apply to every host in scope):']
         lines += [f'  + host {host}{self._tls_note(host)}' for host in added_hosts]
         lines += [f'  + port {port}' for port in added_ports]
         lines += [f'  + url {url}' for url in added_urls]
@@ -141,13 +153,15 @@ class ScopeControl:
         new_entries = [entry for entry in entries if entry not in before.urls]
         if not new_entries:
             return 'Everything the scan imports is already in the authorized URL list; nothing to add.'
+        dropped = self._dropped_note(scope=True, policy=True)
         self.pending = None
         self.pending_policy = None
         self.pending_import = PendingImport(
             entries=entries, source=str(path), source_sha256=imported.sources[0].sha256, skipped=imported.skipped
         )
         lines = [
-            f'Would import {len(new_entries)} URL entries from {path} (only these host:port targets can be requested):'
+            *dropped,
+            f'Would import {len(new_entries)} URL entries from {path} (only these host:port targets can be requested):',
         ]
         lines += [f'  + url {entry}' for entry in new_entries]
         lines += [f'  skipped: {note}' for note in imported.skipped]
@@ -260,11 +274,13 @@ class ScopeControl:
         if after == before:
             self.pending_policy = None
             return 'Already the active policy; nothing to change.'
+        dropped = self._dropped_note(scope=True, policy=False)
         self.pending = None
         self.pending_import = None
         self.pending_policy = after
         label = f'/method {mode}' if mode is not None else '/method budget'
         lines = [
+            *dropped,
             f'{label} would set the session method policy to:',
             f'  methods: {", ".join(after.allowed_methods)}',
             f'  write budget: {after.max_write_requests} ({self.session.client.budget.writes_spent} already sent)',
@@ -286,6 +302,7 @@ class ScopeControl:
         except PartexError as exc:
             if exc.rule_code == 'scope-persist':  # nothing changed; keep it staged so /method confirm can retry
                 return f'Not applied: {exc}\nThe policy change is still staged; /method confirm to retry or /method cancel.'
+            self.pending_policy = None  # a refused policy would be refused again; drop it like /scope confirm does
             return f'Refused: {exc}'
         self.pending_policy = None
         removed = [verb for verb in before.allowed_methods if verb not in after.allowed_methods]

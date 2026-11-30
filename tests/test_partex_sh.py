@@ -371,6 +371,14 @@ def test_bundle_imports_a_har_and_hands_the_seed_bundle_to_the_session(tmp_path:
     assert 'seed bundle imported from HAR' in result.stdout
 
 
+def test_bundle_recognises_an_uppercase_har_suffix(tmp_path: Path) -> None:
+    har = tmp_path / 'capture.HAR'
+    har.write_text('{}')
+    result, log = _seed_session(tmp_path, '-b', str(har), 'http://127.0.0.1:9/')
+    assert result.returncode == 0, result.stderr
+    assert f'import-har {har} --out ' in log
+
+
 def test_bundle_passes_a_bundle_directory_through_without_importing(tmp_path: Path) -> None:
     bundle = tmp_path / 'seed-bundle'
     bundle.mkdir()
@@ -403,7 +411,7 @@ def test_bundle_must_be_a_bundle_directory_or_a_har_file(tmp_path: Path) -> None
     missing = tmp_path / 'missing.har'
     result, log = _seed_session(tmp_path, '-b', str(missing), 'http://127.0.0.1:9/')
     assert result.returncode == 1
-    assert 'needs a bundle directory or a .har file' in result.stderr
+    assert 'needs a bundle directory or a HAR file' in result.stderr
     assert ' agent ' not in log  # nothing reached a session
 
 

@@ -61,9 +61,13 @@ _MULTIPART_NAME_RE = re.compile(r'Content-Disposition:\s*form-data;[^\r\n]*?\bna
 # arguments, JSON fragments inside strings) and ``<key>value</key>`` XML/SOAP elements. Keys are
 # boundary-anchored so identifiers inside longer words (``authorize``, ``hunter2``) do not fire;
 # values must be non-empty, so a bare ``password=`` is not a credential.
+# Linear-time by construction (#307 review): a key may only start where the previous character cannot extend
+# it (so a long `a.a.a...` run is tried once, not at every word boundary), and keys/attributes are bounded.
+# The key may be followed by a closing (optionally escaped) quote, so `"password":"x"` and `\\"password\\": \\"x\\"`
+# match; an element value may be wrapped in CDATA.
 _RAW_CREDENTIAL_PAIR_RE = re.compile(
-    r'\b(?P<pair_key>[A-Za-z_][\w.\-]*)\s*[=:]\s*(?P<pair_val>["\']?[^"\'\s<>]+)'
-    r'|<\s*(?P<tag_key>[A-Za-z_][\w.\-:]*)[^>]*>\s*(?P<tag_val>[^<]+?)\s*</\s*[A-Za-z_]',
+    r'(?<![\w.\-])(?P<pair_key>[A-Za-z_][\w.\-]{0,63})\\?["\']?\s*[=:]\s*\\?["\']?(?P<pair_val>[^"\'\s<>\\]+)'
+    r'|<\s*(?P<tag_key>[A-Za-z_][\w.\-:]{0,63})[^<>]{0,256}>\s*(?:<!\[CDATA\[)?\s*(?P<tag_val>[^<\]\s][^<\]]*)',
     re.IGNORECASE,
 )
 _BINARY_MIME_PREFIXES = ('image/', 'audio/', 'video/')
@@ -377,6 +381,7 @@ def _raw_text_has_secret(body: str) -> bool:
     for match in _RAW_CREDENTIAL_PAIR_RE.finditer(body):
         key = match.group('pair_key') or match.group('tag_key')
         value = match.group('pair_val') if match.group('pair_key') else match.group('tag_val')
+        key = key.rsplit(':', 1)[-1] if key else key  # an XML namespace prefix (`ns:pin`) is not part of the name
         if key and _CREDENTIAL_BODY_KEY_RE.search(key) and value and value.strip():
             return True
     return False

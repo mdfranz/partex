@@ -812,3 +812,29 @@ def test_malformed_urls_are_counted_as_invalid_url_not_out_of_scope(tmp_path: Pa
     assert result.evidence_count == 1
     assert result.dropped_reasons == {'invalid_url': 4}
     assert result.dropped_out_of_scope == 1  # data: is well-formed, just not an HTTP origin
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'data={"password":"hunter2"}',
+        '{"variables": "{\\"password\\": \\"x\\"}"}',
+        '<password><![CDATA[s3cret]]></password>',
+        '<ns:pin>1234</ns:pin>',
+    ],
+)
+def test_raw_body_scan_catches_quoted_escaped_cdata_and_namespaced_credentials(body: str) -> None:
+    from partex.har_io import _body_has_secret
+
+    assert _body_has_secret(body) is True
+
+
+def test_raw_body_scan_is_linear_on_long_dotted_runs() -> None:
+    """A 256 KB body of ``a.a.a...`` used to take minutes (quadratic key matching, #307 review)."""
+    import time
+
+    from partex.har_io import _body_has_secret
+
+    started = time.monotonic()
+    assert _body_has_secret('a.' * 128_000) is False
+    assert time.monotonic() - started < 2
