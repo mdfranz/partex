@@ -6,6 +6,12 @@ Operators can run interactive AI investigation sessions for live testing or read
 
 Target lists can be imported from a list of authorized URLs or an external Nmap XML scan, or managed mid-session via operator-only slash commands. Every captured artifact, finding, verification trace, and token usage record is persisted in an auditable local SQLite engagement database with automatic secret redaction, provider-agnostic model routing with an optional isolated search model, and local JSONL or opt-in remote tracing using Pydantic Logfire.
 
+| 1. Session launch & initial briefing | 2. Privacy check & `js-analysis` skill loading |
+| :---: | :---: |
+| ![Session launch and Pax TUI briefing](img/01-pax-tui-briefing.png) | ![Privacy check summary and js-analysis skill loading](img/02-privacy-and-js-analysis.png) |
+| **3. Sandboxed Python sink triage (Monty)** | **4. Extracted API map & read-only probe proposal** |
+| ![Sandboxed Monty run_code JS sink triage](img/03-monty-js-sink-triage.png) | ![Extracted API endpoint map and probe proposal](img/04-api-map-and-probe-proposal.png) |
+
 ## Why `partex` exists
 
 Authorized security requires **multi-provider support** and a **strong open harness built on trusted components**: operators can run open-weights models for cybersecurity use cases without arbitrary provider blocking or vendor lock-in, while relying on deterministic, code-enforced blocking—scope gates, rate budgets, interactive write approvals, and sandboxed execution—rather than model-side guardrails.
