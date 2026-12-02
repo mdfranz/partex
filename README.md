@@ -42,7 +42,7 @@ Offline review and baseline active/verification runs work completely model-free;
 
 ## How and why it was built
 
-`partex` grew out of studying the ARTEX security platforms while committing to a greenfield Python implementation with zero shared code, schema, or runtime. Following the November 2026 ARTEX prebuilt-image backdoor, the project was hardened from the ground up with hash-pinned PyPI dependencies, a 2-day release cool-off on third-party packages, automated greenfield provenance checks, and zero prebuilt container images.
+`partex` grew out of studying the ARTEX security platforms while committing to a greenfield Python implementation with zero shared code, schema, or runtime. Dependencies are hash-pinned in `uv.lock` with a 2-day PyPI cool-off on third-party packages, automated provenance checks, and no prebuilt container images.
 
 It was designed spec-first around three core principles—capture-time evidence durability, inert data-only skill playbooks, and code-enforced scope boundaries—and built through parallel multi-agent pull requests with strict static typing and a hermetic test suite that blocks non-loopback network traffic, live model calls, and external telemetry. Over successive iterations, it evolved from an offline passive review pipeline into a full authorized probing, replayable verification, and interactive agent workbench (see [PLAN.md](PLAN.md) and [LINEAGE.md](LINEAGE.md)).
 

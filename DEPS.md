@@ -20,27 +20,28 @@
 
 Direct and transitive packages provided by the locked Pydantic AI / Pax / Monty / Logfire stack (`pyproject.toml` + `uv.lock`):
 
-| Library | Floor | Via | Used by partex for |
-|---|---|---|---|
-| `httpx` | 0.28.1 | `pydantic-ai-pax` (direct, transitional until its own httpx2 migration) | Retained by Pax only; M0 API gate passed for `httpx2` (§3.9, §8.1) |
-| `httpx2` | 2.7 | `pydantic-ai-slim`, `pydantic-ai-harness` (direct) | `target.py` scoped client — **decided §8.1**, M0 API gate §3.9 |
-| `anyio` | 4.7.0 | `pydantic-ai-slim` (direct, pinned for cancellation delivery) | Worker task groups, `CapacityLimiter`, `fail_after`, `to_thread` (`PLAN.md` §7.1) |
-| `pydantic` | 2.12 | `pydantic-ai-slim` | All data contracts (`PLAN.md` §5) |
-| `pyyaml` | 6.0 | `pydantic-ai-pax` (declared direct in `pyproject.toml`) | `SKILL.md` frontmatter lint (D6) and `format: openapi` `ConfigExcerpt`s, which may be YAML |
-| `referencing` | 0.37.0 | `mcp` (via `pydantic-ai-slim`, declared direct in #153) | JSON Schema / OpenAPI `$ref`, `$id`, `$anchor`, and `$dynamicRef` resolution in `openapi_resolver.py` |
-| `rich` | 14 | `pydantic-ai-pax` (direct) | CLI summary output |
-| `prompt-toolkit` | 3.0.52 | `pydantic-ai-pax` (direct) | `chat` TUI (via Pax) |
-| `logfire` (`logfire-sdk`, `logfire-api`, `logfire-cli`) | >=6.0 | Declared direct + `pydantic-ai-pax` (`logfire[httpx]`) | Default local JSONL span log + opt-in `--logfire` remote observability (`PLAN.md` §11.1) |
-| `pydantic-monty` family | >=1.0.0,<2 | `pydantic-ai-pax`, `pydantic-ai-harness[code-mode]` | Monty `CodeMode` sandbox; required by Pax even when Code Mode is off (`RUNTIME.md`) |
-| `opentelemetry-api` / `opentelemetry-sdk` | 1.28.0 | `pydantic-ai-slim`, `logfire-sdk` | Tracing surface + local `JsonlSpanExporter` (`telemetry.py`) |
+| Library | Provided via | What it does & why partex uses it |
+|---|---|---|
+| `httpx` | `pydantic-ai-pax` (transitional until its own `httpx2` migration) | Retained by Pax only; `target.py` uses `httpx2` so outbound engine traffic shares the stack's primary HTTP client |
+| `httpx2` | `pydantic-ai-slim`, `pydantic-ai-harness` | Powers `target.py`'s `ScopedHttpClient` with custom transport hooks for DNS pinning, original `Host`/SNI cert verification, and unfollowed redirects (§3.9, §8.1) |
+| `anyio` | `pydantic-ai-slim` | Structured async concurrency: worker task groups, `CapacityLimiter`, `fail_after` timeouts, `to_thread` offloading, and reliable cancellation delivery (`PLAN.md` §7.1) |
+| `pydantic` | `pydantic-ai-slim` | Strict schema validation and typed data contracts for evidence, engagements, scope rules, and findings (`PLAN.md` §5) |
+| `pyyaml` | `pydantic-ai-pax` (declared direct in `pyproject.toml`) | Parses `SKILL.md` frontmatter (D6) and YAML-formatted OpenAPI `ConfigExcerpt`s |
+| `referencing` | `mcp` via `pydantic-ai-slim` (declared direct in #153) | JSON Schema / OpenAPI `$ref`, `$id`, `$anchor`, and `$dynamicRef` resolution in `openapi_resolver.py` without opening network sockets |
+| `rich` | `pydantic-ai-pax` | Terminal formatting and CLI summary output |
+| `prompt-toolkit` | `pydantic-ai-pax` | Interactive terminal input and pickers inside the Pax `chat` TUI |
+| `logfire` (`logfire-sdk`, `logfire-api`, `logfire-cli`) | Declared direct + `pydantic-ai-pax` | Default local JSONL trace logs with secret scrubbing plus opt-in remote span export (`PLAN.md` §11.1) |
+| `pydantic-monty` family | `pydantic-ai-pax`, `pydantic-ai-harness[code-mode]` | Sandboxed Python interpreter for `CodeMode` (`run_code`), isolated from host filesystem, env, and network (`RUNTIME.md`) |
+| `opentelemetry-api` / `opentelemetry-sdk` | `pydantic-ai-slim`, `logfire-sdk` | Underlying span API and local `JsonlSpanExporter` (`telemetry.py`) |
 
-**Headline claim (initial baseline, amended by §8.9):** the original v1 milestones (M0–M6)
+**Headline claim (initial baseline, amended by §8.9–§8.10):** the original v1 milestones (M0–M6)
 targeted zero new direct PyPI dependencies beyond the locked agent stack (`httpx2`, `anyio`,
-`pydantic`, `pyyaml`, `rich`, `logfire`, `pydantic-monty`), with `pyyaml` and `logfire`
-explicitly declared in `pyproject.toml` since `partex` imports them directly. The one
-reviewed M0–M6 addition is `tree-sitter` + `tree-sitter-javascript` for deterministic,
-non-executing JS AST analysis (§8.9, #69). The post-M6 browser harness (§7) remains the
-scheduled addition for `playwright` (or `websockets`).
+`pydantic`, `pyyaml`, `referencing`, `rich`, `logfire`, `pydantic-monty`), with `pyyaml`,
+`referencing`, `logfire`, `pydantic-ai-slim[google]`, and `pydantic-ai-harness[repair-tool-arguments]`
+declared in `pyproject.toml`. Reviewed M0–M6 additions are `tree-sitter` + `tree-sitter-javascript`
+for deterministic, non-executing JS AST analysis (§8.9, #69) and the `google` extra on
+`pydantic-ai-slim` for native Gemini/Vertex web search (§8.10, #111). The post-M6 browser
+harness (§7) remains the scheduled addition for `playwright` (or `websockets`).
 
 ## 3. Runtime decisions per engine module
 
@@ -51,7 +52,7 @@ captured paths against path templates, check `properties`/`additionalProperties`
 `revision` onto findings and coverage rows (`skills/api-inventory`, D1).
 
 **Decision (amended #153): in-package OpenAPI subset resolver backed by `referencing` for `$ref`
-resolution.** `referencing` (0.37.0) is already present in `uv.lock` through `mcp`, so declaring it
+resolution.** `referencing` is already present in `uv.lock` through `mcp`, so declaring it
 directly adds zero new packages while replacing hand-rolled JSON Pointer / `$ref` resolution with
 full JSON Schema 2020-12 / OAS 3.1 referencing (`$id`, `$anchor`, `$dynamicRef`), memoized schema
 resolution, and a bounded resolution budget. The `Registry` is built with **no retriever**, so
@@ -97,7 +98,7 @@ No library; the policy baselines live in
 
 ### 3.5 URL canonicalization — `scope.py` (M3)
 
-**Decision: stdlib `urllib.parse` + `yarl` (already via httpx)**, hardened by the planned
+**Decision: stdlib `urllib.parse`**, hardened by the planned
 hostile-URL fixture suite (`PLAN.md` §13.4, §16 risk "URL parsing edge").
 
 Rationale and contingency: parser differentials between RFC 3986 semantics (Python) and
@@ -131,19 +132,19 @@ No ORM, no migration library; `PRAGMA user_version` per `PLAN.md` §7.
 
 ### 3.9 `target.py` pins `httpx2` (decided §8.1; M0 API gate)
 
-`pydantic-ai-slim` and `pydantic-ai-harness` depend on **`httpx2>=2.7`** and import it
-throughout, while `pydantic-ai-pax` pins **`httpx>=0.28.1`** only transitionally (its
+`pydantic-ai-slim` and `pydantic-ai-harness` depend on **`httpx2`** and import it
+throughout, while `pydantic-ai-pax` pins **`httpx`** only transitionally (its
 pyproject comments the pin as "until its own `httpx2` migration"). `target.py` therefore
 pins **`httpx2`** — one HTTP API surface to audit, on the line the stack itself maintains.
 The M0 gate stands: verify by inspection that the custom-transport API covers §4.2 (pinned
 resolver connect-to-IP with original `Host`/SNI/hostname cert verification,
-`follow_redirects=False`); on failure, fall back to `httpx` 0.28.x. The greenfield
+`follow_redirects=False`); on failure, fall back to `httpx`. The greenfield
 dependency check (§13.1) asserts which library `partex` actually imports and that both
 resolve from the lockfile without conflict.
 
 **M0 gate result (recorded 2026-11-18, issue #1): passed — `target.py` pins `httpx2`; the
-`httpx` 0.28.x fallback is not needed.** `scripts/check_httpx2_gate.py` proves httpx2
-2.16.2's custom-transport surface covers §4.2 rules 2 and 4, against a loopback-only TLS
+`httpx` fallback is not needed.** `scripts/check_httpx2_gate.py` proves `httpx2`'s
+custom-transport surface covers §4.2 rules 2 and 4, against a loopback-only TLS
 server whose hostname does not exist in DNS: a `httpcore2.AsyncConnectionPool` with a
 custom `network_backend` connects only to the pinned resolved address, while the request
 URL keeps the original `Host` header and SNI, and certificate verification succeeds against
@@ -164,12 +165,13 @@ while `exclude-newer-package` in `pyproject.toml` (#107) exempts only the named 
 `pydantic-monty-client`, `pydantic-monty-runtime`, `logfire`, `logfire-sdk`, `logfire-api`,
 `logfire-cli`) so Pydantic releases can be tracked immediately without widening to a global override.
 All third-party deps resolve from the pinned lockfile. Apart from the reviewed `tree-sitter`
-addition (§8.9, #69), `playwright`/`websockets` arrive with the scheduled harness milestone
-(§7), while `ada-url`, PyJWT, and `openapi-core` stay behind their §3 triggers.
+addition (§8.9, #69) and `pydantic-ai-slim[google]` extra (§8.10, #111), `playwright`/`websockets`
+arrive with the scheduled harness milestone (§7), while `ada-url`, PyJWT, and `openapi-core` stay
+behind their §3 triggers.
 
-### 4.1 Locked stack versions
+### 4.1 Updating the locked stack
 
-`uv.lock` is the single source of truth for the audited versions (issue #13). CI runs
+`uv.lock` is the single source of truth for exact versions and hashes (issue #13). CI runs
 `uv lock --check` and `uv sync --frozen`, and `scripts/check_greenfield.py` fails the build if
 any locked requirement is unpinned, unhashed, or from a path/VCS/URL source, or if an `artex`
 or `strix` distribution appears. Bumping the Pydantic stack is an explicit, reviewed `uv.lock`
@@ -191,10 +193,6 @@ uv lock \
   --upgrade-package logfire-cli
 uv sync --frozen
 ```
-
-Current locked stack (`uv.lock`): `pydantic-ai-slim` 2.76.0, `pydantic-ai-harness` 0.76.0,
-`pydantic-ai-pax` 0.76.0 (formerly `pydantic-clai2`), `pydantic-monty` (metapackage, client, runtime) 1.7.0,
-`logfire` / `logfire-sdk` / `logfire-api` 6.0.1 (`logfire-cli` 0.1.21), `httpx2` 2.16.2.
 
 ## 5. Capture and probe surfaces: three required paths
 
@@ -303,8 +301,7 @@ trio).
 
 ## 8. Decisions (resolved from review)
 
-All eight review questions are resolved. Rationale is kept here so the §-numbered sections
-above stay terse.
+All eight initial review questions are resolved, along with subsequent dependency decisions (#9–#10). Rationale is kept here so the §-numbered sections above stay terse.
 
 1. **§3.9 (httpx vs httpx2) — decided**: `target.py` pins **`httpx2`**. The whole agent
    stack already builds on it (`pydantic-ai-slim` imports `httpx2` throughout;
@@ -360,14 +357,13 @@ above stay terse.
    new evidence kind (a harness-captured DOM snapshot) plus a passive check over it —
    revisited through the D-series amendment process (`docs/skills/PLAN.md` §5) with a
    concrete skill in hand, not before.
-9. **JS AST parsing (`#69`) — decided**: add `tree-sitter` (`>=0.26`) and `tree-sitter-javascript`
-   (`>=0.25`) as locked PyPI runtime dependencies (prebuilt wheels, no `[tool.uv.sources]`
+9. **JS AST parsing (`#69`) — decided**: add `tree-sitter` and `tree-sitter-javascript`
+   as locked PyPI runtime dependencies (prebuilt wheels, no `[tool.uv.sources]`
    override, 2-day cool-off respected). Chosen over `esprima`/`pyjsparser` (unmaintained) and
    `js2py`/`quickjs` (execute target JS, violating the non-execution boundary). Tree-sitter parses
    minified and truncated bundles deterministically with error tolerance.
 10. **Google Gemini / Vertex AI native web search (`#111`) — decided**: add the `google` extra on
-    `pydantic-ai-slim[google]` (`google-genai 2.34.0`, `google-auth 2.62.2`, plus transitive
-    `distro 1.9.0`, `pyasn1 0.6.5`, `pyasn1-modules 0.4.2`, `tenacity 9.1.4`) via `uv.lock`
-    (2-day cool-off respected, no `[tool.uv.sources]` override). Enables `--search-model google:`
+    `pydantic-ai-slim[google]` (bringing in `google-genai` and `google-auth`, locked in `uv.lock`
+    with the 2-day cool-off respected and no `[tool.uv.sources]` override). Enables `--search-model google:`
     (API key) and `--search-model google-cloud:` (ADC) using provider-native server-side search
     only (`WebSearch(local=None)`), keeping partex's `target.py`-only socket boundary intact.
