@@ -60,12 +60,12 @@ flowchart LR
 
 The [Pydantic](https://github.com/pydantic/pydantic) ecosystem provides the typed contracts, agent runtime, sandboxed code execution, terminal shell, and trace observability that enforce these boundaries:
 
-- **Pax (`pydantic-ai-pax`):** Gives operators a fast, terminal-native interface where sensitive controls—scope, targets, secrets, and reporting—remain strictly out of the model's reach.
-- **Pydantic AI Harness (`pydantic-ai-harness`):** Prevents runaway probing loops and enforces human-in-the-loop approval for state-changing actions, independent of whichever model is running.
-- **Pydantic AI (`pydantic-ai-slim`):** Keeps investigation provider-agnostic and prompt-injection-resilient, quarantining untrusted target responses and isolating external web search so the model cannot bypass engagement boundaries.
-- **Monty (`pydantic-monty`):** Lets the AI write and run Python to correlate large captures and artifacts without risking host compromise, credential exposure, or unintended network egress.
-- **Logfire (`logfire`):** Delivers trace observability and auditability across agent reasoning and outbound probes while ensuring engagement credentials never leak into telemetry.
-- **Pydantic (`pydantic`):** Ensures every evidence record, scope rule, and finding is a strict, auditable contract—so malformed target output or schema drift can never silently corrupt the engagement record.
+- **Pax ([`pydantic-ai-pax`](https://pypi.org/project/pydantic-ai-pax/)):** Gives operators a fast, terminal-native interface where sensitive controls—scope, targets, secrets, and reporting—remain strictly out of the model's reach.
+- **Pydantic AI Harness ([`pydantic-ai-harness`](https://pypi.org/project/pydantic-ai-harness/)):** Prevents runaway probing loops and enforces human-in-the-loop approval for state-changing actions, independent of whichever model is running.
+- **Pydantic AI ([`pydantic-ai-slim`](https://pypi.org/project/pydantic-ai-slim/)):** Keeps investigation provider-agnostic and prompt-injection-resilient, quarantining untrusted target responses and isolating external web search so the model cannot bypass engagement boundaries.
+- **Monty ([`pydantic-monty`](https://pypi.org/project/pydantic-monty/)):** Lets the AI write and run Python to correlate large captures and artifacts without risking host compromise, credential exposure, or unintended network egress.
+- **Logfire ([`logfire`](https://pypi.org/project/logfire/)):** Delivers trace observability and auditability across agent reasoning and outbound probes while ensuring engagement credentials never leak into telemetry.
+- **Pydantic ([`pydantic`](https://pypi.org/project/pydantic/)):** Ensures every evidence record, scope rule, and finding is a strict, auditable contract—so malformed target output or schema drift can never silently corrupt the engagement record.
 
 ## Multi-model control: analyst vs. search models
 
