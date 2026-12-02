@@ -595,12 +595,20 @@ def test_artifact_must_be_the_content_addressed_file(tmp_path: Path) -> None:
     forged = good.model_copy(update={'file_path': str(secret_file)})
     drafts = list(js_analysis_check.review([forged]))
     assert [d.subject for d in drafts] == ['js:parse-status'] and 'unreadable' in drafts[0].title
+    assert 'artifact file_path is not a partex artifact file' in drafts[0].description
 
     tampered_dir = tmp_path / 'other.db.artifacts'
     tampered_dir.mkdir()
     (tampered_dir / good.artifact.sha256).write_text("fetch('/api/v1/tampered');")  # right name, wrong content
     tampered = good.model_copy(update={'file_path': str(tampered_dir / good.artifact.sha256)})
-    assert [d.subject for d in js_analysis_check.review([tampered])] == ['js:parse-status']
+    drafts = list(js_analysis_check.review([tampered]))
+    assert [d.subject for d in drafts] == ['js:parse-status']
+    assert 'artifact file does not match its recorded sha256' in drafts[0].description
+
+    missing = good.model_copy(update={'file_path': str(tampered_dir / 'run_missing' / good.artifact.sha256)})
+    drafts = list(js_analysis_check.review([missing]))
+    assert [d.subject for d in drafts] == ['js:parse-status']
+    assert 'cannot read artifact file:' in drafts[0].description
 
 
 def test_ui_strings_and_loose_version_matches_are_not_findings(tmp_path: Path) -> None:
