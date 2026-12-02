@@ -62,7 +62,14 @@ from .probes import SeedPlan, plan_seed_probes
 from .roles import RoleHandle, role_handles
 from .scope import apply_urls, as_prefix, check_url, entry_url, extend_scope, parse_urls_file, validate_scope
 from .storage import RunState, RunStore, run_artifact_dir
-from .target import DEFAULT_MAX_ASSET_BYTES, RequestBudget, ScopedHttpClient, preview_request_headers, tls_unverified
+from .target import (
+    DEFAULT_MAX_ASSET_BYTES,
+    RequestBudget,
+    ScopedHttpClient,
+    check_method_policy,
+    preview_request_headers,
+    tls_unverified,
+)
 from .telemetry import bind_run_id
 
 ENTRY_POINT_GROUP = 'partex.checks'
@@ -1249,6 +1256,49 @@ class LiveSession:
                 f'could not record the scope change, so the scope is unchanged: {exc}', rule_code='scope-persist'
             ) from exc
         self.client.set_scope(after)
+        self.engagement = self.engagement.model_copy(update={'scope': after})
+        return before, after
+
+    async def amend_method_policy(self, scope: Scope, *, confirmed_by: str) -> tuple[Scope, Scope]:
+        """Apply an operator-confirmed **method policy** amendment; returns ``(before, after)`` (#306).
+
+        The one live path besides start-up flags that may change ``allowed_methods`` /
+        ``max_write_requests`` — in either direction (tightening is safe: the gate only refuses
+        more). Only an operator-confirmed call may reach this (``/method confirm``; never a model
+        tool). The new scope must differ from the current one *only* in the policy fields and pass
+        the E3 checks (:meth:`ScopedHttpClient.set_method_policy` re-validates). The amendment is
+        audited as a ``scope_amend`` tool call and the run's scope snapshot is updated — **persisted
+        together before the policy takes effect** (the same ordering guarantee as
+        :meth:`extend_scope`): if the write fails, the effective scope, the stored snapshot and the
+        audit trail all still show the previous policy. Spent write slots are kept, never refunded
+        (``writes_remaining = max(0, ceiling - writes_spent)``).
+        """
+        before = self.engagement.scope
+        after = scope
+        check_method_policy(before, after)  # refuse before anything is persisted (#307 review)
+        try:
+            await self._store.amend_scope(
+                self.run_id,
+                after,
+                args={
+                    'action': 'method-policy',
+                    'allowed_methods': list(after.allowed_methods),
+                    'max_write_requests': after.max_write_requests,
+                    'confirmed_by': confirmed_by,
+                },
+                result={
+                    'allowed_methods_before': list(before.allowed_methods),
+                    'allowed_methods_after': list(after.allowed_methods),
+                    'max_write_requests_before': before.max_write_requests,
+                    'max_write_requests_after': after.max_write_requests,
+                    'writes_spent': self.client.budget.writes_spent,
+                },
+            )
+        except Exception as exc:
+            raise PartexError(
+                f'could not record the scope change, so the scope is unchanged: {exc}', rule_code='scope-persist'
+            ) from exc
+        self.client.set_method_policy(after)
         self.engagement = self.engagement.model_copy(update={'scope': after})
         return before, after
 

@@ -24,8 +24,9 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
 
+from ..artifacts import read_verified_artifact
 from ..models import ArtifactEvidence, Evidence, FindingDraft, HttpEvidence, Severity, get_header
-from .js_analysis import iter_js_sources, read_artifact
+from .js_analysis import iter_js_sources
 
 CHECK_ID = 'privacy-signals'
 CHECK_VERSION = '1.1'
@@ -315,7 +316,7 @@ def _sources(evidence: Sequence[Evidence]) -> Iterator[_Source]:
         if isinstance(item, ArtifactEvidence):
             if not _is_scannable_artifact(item):
                 continue
-            data = read_artifact(item)
+            data, _ = read_verified_artifact(item)
             if data:
                 seen.add(item.id)
                 yield _Source(item.id, item.artifact.url, data.decode('utf-8', 'replace')[:MAX_SCAN_CHARS])

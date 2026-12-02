@@ -370,3 +370,191 @@ def test_partex_sh_help_mentions_decision_model() -> None:
     assert proc.returncode == 0
     assert '-D, --decision-model' in proc.stdout
     assert 'PARTEX_DECISION_MODEL' in proc.stdout
+
+
+# ── -b/--bundle: seed a session with a captured surface (issue #304) ──────────
+
+
+def _seed_session(
+    tmp_path: Path, *args: str, env: dict[str, str] | None = None
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    """Run ``partex.sh`` against a stub ``uv`` that records every ``partex`` call; import-har's out dir is created.
+
+    Nothing real runs: the stub answers every ``partex`` subcommand (``import-har``, ``agent``,
+    ``test``) with exit 0, so no model, target or network is reached — the assertions read the
+    recorded command lines. ``import-har`` also writes a minimal manifest, because the wrapper
+    reads the imported bundle's ``target.base_url`` when no <target-url> was given (#304).
+    """
+    log = tmp_path / 'partex-calls.log'
+    stub = tmp_path / 'uv'
+    stub.write_text(
+        '#!/bin/sh\n'
+        f'echo "$@" >> {log}\n'
+        'if [ "$4" = import-har ]; then\n'  # $7 is --out: `uv run --quiet partex import-har <har> --out <dir>`
+        '  mkdir -p "$7"\n'
+        '  printf \'{"target": {"base_url": "http://127.0.0.1:9/"}}\' > "$7/bundle.json"\n'
+        'fi\n'
+        f'if [ "$4" = agent ]; then cat "$5/engagement.json" >> {log}; fi\n'
+        'exit 0\n'
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    full_env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith('PARTEX_')},
+        'PATH': f'{tmp_path}{os.pathsep}{os.environ["PATH"]}',
+        'PYDANTIC_AI_GATEWAY_API_KEY': 'k',
+        **(env or {}),
+    }
+    result = subprocess.run(
+        ['bash', str(SCRIPT), '-a', 'test attestation', '-d', str(tmp_path / 't.db'), *args],
+        env=full_env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return result, log.read_text() if log.exists() else ''
+
+
+def test_bundle_imports_a_har_and_hands_the_seed_bundle_to_the_session(tmp_path: Path) -> None:
+    """``-b <file.har>`` imports into the session temp dir (origin-filtered) and passes ``--bundle`` on (#304)."""
+    har = tmp_path / 'capture.har'
+    har.write_text('{}')  # never parsed here: import-har is stubbed
+    result, log = _seed_session(tmp_path, '-b', str(har), 'http://127.0.0.1:9/')
+    assert result.returncode == 0, result.stderr
+    imports = [line for line in log.splitlines() if ' import-har ' in line]
+    assert len(imports) == 1
+    assert f'import-har {har} --out ' in imports[0]
+    assert '--target http://127.0.0.1:9' in imports[0]
+    seed_dir = imports[0].split(' --out ', 1)[1].split(' ', 1)[0]
+    assert seed_dir.endswith('/seed-bundle')
+    agent = [line for line in log.splitlines() if ' agent ' in line]
+    assert len(agent) == 1
+    assert f'--bundle {seed_dir}' in agent[0]
+    assert 'seed bundle imported from HAR' in result.stdout
+
+
+def test_bundle_recognises_an_uppercase_har_suffix(tmp_path: Path) -> None:
+    har = tmp_path / 'capture.HAR'
+    har.write_text('{}')
+    result, log = _seed_session(tmp_path, '-b', str(har), 'http://127.0.0.1:9/')
+    assert result.returncode == 0, result.stderr
+    assert f'import-har {har} --out ' in log
+
+
+def test_bundle_passes_a_bundle_directory_through_without_importing(tmp_path: Path) -> None:
+    bundle = tmp_path / 'seed-bundle'
+    bundle.mkdir()
+    result, log = _seed_session(tmp_path, '-b', str(bundle), 'http://127.0.0.1:9/')
+    assert result.returncode == 0, result.stderr
+    assert ' import-har ' not in log
+    agent = [line for line in log.splitlines() if ' agent ' in line]
+    assert len(agent) == 1 and f'--bundle {bundle}' in agent[0]
+
+
+def test_bundle_env_var_behaves_like_the_flag(tmp_path: Path) -> None:
+    bundle = tmp_path / 'seed-bundle'
+    bundle.mkdir()
+    result, log = _seed_session(tmp_path, 'http://127.0.0.1:9/', env={'PARTEX_BUNDLE': str(bundle)})
+    assert result.returncode == 0, result.stderr
+    agent = [line for line in log.splitlines() if ' agent ' in line]
+    assert len(agent) == 1 and f'--bundle {bundle}' in agent[0]
+
+
+def test_bundle_reaches_the_headless_test_line_under_no_tui(tmp_path: Path) -> None:
+    bundle = tmp_path / 'seed-bundle'
+    bundle.mkdir()
+    result, log = _seed_session(tmp_path, '-b', str(bundle), '--no-tui', 'http://127.0.0.1:9/', env={'NO_TUI': '1'})
+    assert result.returncode == 0, result.stderr
+    tests = [line for line in log.splitlines() if ' test ' in line]
+    assert len(tests) == 1 and f'--bundle {bundle}' in tests[0]
+
+
+def test_bundle_must_be_a_bundle_directory_or_a_har_file(tmp_path: Path) -> None:
+    missing = tmp_path / 'missing.har'
+    result, log = _seed_session(tmp_path, '-b', str(missing), 'http://127.0.0.1:9/')
+    assert result.returncode == 1
+    assert 'needs a bundle directory or a HAR file' in result.stderr
+    assert ' agent ' not in log  # nothing reached a session
+
+
+def test_bundle_is_refused_in_read_only_mode(tmp_path: Path) -> None:
+    bundle = tmp_path / 'seed-bundle'
+    bundle.mkdir()
+    result = subprocess.run(
+        [
+            'bash',
+            str(SCRIPT),
+            '-d',
+            str(tmp_path / 't.db'),
+            '--read-only',
+            'run_' + 'd' * 32,
+            '-b',
+            str(bundle),
+        ],
+        cwd=tmp_path,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 2
+    assert '--read-only reviews a saved run' in result.stderr
+
+
+def test_bundle_proposes_the_target_when_none_is_given(tmp_path: Path) -> None:
+    """With -b and no <target-url>, the bundle manifest's target proposes the session target (#304).
+
+    The same pattern as -u/-N target inference: the proposal is echoed, and the authorization
+    prompt (or -a) names it before anything is sent.
+    """
+    bundle = tmp_path / 'seed-bundle'
+    bundle.mkdir()
+    (bundle / 'bundle.json').write_text(
+        '{"schema_version": 1, "target": {"name": "app", "base_url": "http://127.0.0.1:9/"}}'
+    )
+    result, log = _seed_session(tmp_path, '-b', str(bundle))
+    assert result.returncode == 0, result.stderr
+    assert 'target: http://127.0.0.1:9/ (from the bundle)' in result.stdout
+    assert ' import-har ' not in log  # a bundle directory passes through, no import
+    agent = [line for line in log.splitlines() if ' agent ' in line]
+    assert len(agent) == 1 and f'--bundle {bundle}' in agent[0]
+    assert '"base_url": "http://127.0.0.1:9/"' in log  # the engagement records the proposed target
+
+
+def test_bundle_har_without_a_target_imports_without_a_filter(tmp_path: Path) -> None:
+    """``-b <file.har>`` with no <target-url>: import-har runs without ``--target``; the manifest proposes (#304)."""
+    har = tmp_path / 'capture.har'
+    har.write_text('{}')  # never parsed here: import-har is stubbed
+    result, log = _seed_session(tmp_path, '-b', str(har))
+    assert result.returncode == 0, result.stderr
+    imports = [line for line in log.splitlines() if ' import-har ' in line]
+    assert len(imports) == 1 and '--target' not in imports[0]
+    agent = [line for line in log.splitlines() if ' agent ' in line]
+    assert len(agent) == 1
+    seed_dir = imports[0].split(' --out ', 1)[1].split(' ', 1)[0]
+    assert f'--bundle {seed_dir}' in agent[0]
+    assert '"base_url": "http://127.0.0.1:9/"' in log
+
+
+def test_bundle_without_a_target_and_without_a_manifest_target_refuses(tmp_path: Path) -> None:
+    bundle = tmp_path / 'seed-bundle'
+    bundle.mkdir()
+    (bundle / 'bundle.json').write_text('{"schema_version": 1, "target": {"name": "app"}}')
+    result, log = _seed_session(tmp_path, '-b', str(bundle))
+    assert result.returncode == 1
+    assert 'no target.base_url in' in result.stderr
+    assert ' agent ' not in log  # nothing reached a session
+
+
+def test_partex_sh_help_mentions_the_bundle_flag() -> None:
+    proc = subprocess.run(
+        ['bash', str(SCRIPT), '--help'],
+        cwd=REPO,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0
+    assert '-b, --bundle PATH' in proc.stdout
+    assert 'PARTEX_BUNDLE' in proc.stdout

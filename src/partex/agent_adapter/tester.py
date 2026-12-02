@@ -248,7 +248,8 @@ async def _approve_write(
         await _audit(ctx, 'http_request', args, {'refused': 'method-not-authorized'})
         raise ToolFailed(
             f'the engagement does not authorize {verb} (allowed_methods: {", ".join(scope.allowed_methods)}); '
-            'nothing was sent. Operator approval cannot unlock it: only the engagement file can.'
+            'nothing was sent. Per-request approval cannot unlock it; only the operator can change the method policy '
+            '(the /method command or the engagement file), and the model has no tool for that.'
         )
     try:
         check_url(scope, url)
