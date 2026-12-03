@@ -21,13 +21,24 @@ from partex.checks.api_inventory import (
     CHECK_ID,
     ApiContractConformanceCheck,
     api_contract_conformance_check,
+    build_operation_inventory,
     collapse_path_ids,
 )
 from partex.engine import live_session, run_review, run_test
 from partex.export import export_run_json
 from partex.har_io import export_bundle
 from partex.ids import evidence_id, sha256_hex
-from partex.models import ConfigEvidence, ConfigExcerpt, HttpEvidence, HttpExchange, HttpRequest, HttpResponse
+from partex.models import (
+    ArtifactAsset,
+    ArtifactEvidence,
+    ConfigEvidence,
+    ConfigExcerpt,
+    HttpEvidence,
+    HttpExchange,
+    HttpRequest,
+    HttpResponse,
+)
+from partex.openapi_resolver import derive_openapi_config_evidence
 from partex.registry import build_registry
 from partex.storage import RunStore
 
@@ -805,3 +816,421 @@ async def test_run_test_registers_live_openapi_and_roundtrips_through_export_bun
         ('GET /api/users/{id}', 'reported'),
         ('POST /api/items', 'needs_follow_up'),
     }
+
+
+# ── Per-host contract scoping & non-API edge guardrails (issue #298) ─────────
+
+
+def _host_http(
+    method: str,
+    url: str,
+    status: int = 200,
+    body: str | None = '{"ok":true}',
+    *,
+    ct: str = 'application/json',
+) -> HttpEvidence:
+    host_header = urlsplit(url).netloc or 'api.example.test'
+    headers: list[tuple[str, str]] = [('Content-Type', ct)] if ct else []
+    ev = HttpEvidence(
+        id='placeholder',
+        source='test',
+        http=HttpExchange(
+            request=HttpRequest(method=method, url=url, headers=[('Host', host_header)]),
+            response=HttpResponse(status_code=status, headers=headers, body=body),
+        ),
+    )
+    return ev.model_copy(update={'id': evidence_id(ev)})
+
+
+def test_live_derived_and_artifact_contracts_never_flag_other_hosts() -> None:
+    """A contract captured on host-a never flags traffic on host-b or host-c as shadow operations."""
+    docs_spec = """\
+openapi: 3.1.0
+info:
+  title: Docs Search API
+  version: 1.1.0
+paths:
+  /api/search:
+    get:
+      responses:
+        "200":
+          description: ok
+"""
+    spec_fetch = _host_http('GET', 'https://docs.example.test/openapi.json', body=docs_spec)
+    derived_cfg = derive_openapi_config_evidence(
+        docs_spec, origin_id=spec_fetch.id, url='https://docs.example.test/openapi.json'
+    )
+    assert derived_cfg is not None
+
+    evidence = [
+        spec_fetch,
+        derived_cfg,
+        _host_http('GET', 'https://docs.example.test/api/search', body='{"hits":[]}'),
+        # Unrelated API and edge hosts in the same multi-host run:
+        _host_http('GET', 'https://api.example.test/api/v2/orders/99', body='{"id":99}'),
+        _host_http('POST', 'https://api.example.test/graphql', body='{"data":{}}'),
+        _host_http('GET', 'https://admin.example.test/internal/metrics', body='{"up":1}'),
+    ]
+
+    assert check.review(evidence) == []
+    analysis = build_operation_inventory(evidence)
+    assert analysis.shadows == ()
+    assert {g.key for g in analysis.observed_without_contract} == {
+        'GET /api/v2/orders/{id}',
+        'POST /graphql',
+        'GET /internal/metrics',
+    }
+    cov = {c.surface: c.outcome for c in check.coverage(evidence)}
+    assert cov == {'GET /api/search': 'no_issue_found'}
+
+    # ArtifactEvidence provenance (download_asset) also binds to its origin host.
+    raw_bytes = docs_spec.encode('utf-8')
+    art_ev = ArtifactEvidence(
+        id='placeholder',
+        source='live',
+        artifact=ArtifactAsset(
+            url='https://docs.example.test/specs/openapi.yaml',
+            status_code=200,
+            headers=[('Content-Type', 'application/yaml')],
+            sha256=sha256_hex(raw_bytes),
+            size_bytes=len(raw_bytes),
+        ),
+    )
+    art_ev = art_ev.model_copy(update={'id': evidence_id(art_ev)})
+    art_cfg = derive_openapi_config_evidence(docs_spec, origin_id=art_ev.id, url=art_ev.artifact.url)
+    assert art_cfg is not None
+    assert check.review([art_ev, art_cfg, _host_http('GET', 'https://host-b.example.test/api/v1/users/1')]) == []
+
+
+def test_explicit_servers_host_binding_and_offline_relative_servers_compatibility() -> None:
+    """Explicit hostnames in servers bind to those hosts; relative offline servers stay bundle-wide."""
+    scoped_spec = """\
+openapi: 3.1.0
+info: {title: Users Service, version: "1.0"}
+servers:
+  - url: https://{env}.example.test/v1
+    variables:
+      env:
+        default: users
+  - url: https://{unexpanded}.example.test/v1
+  - url: https://bad.example.test:{port}/v1
+paths:
+  /accounts/{id}:
+    get:
+      responses:
+        "200":
+          description: account
+"""
+    cfg_scoped = _openapi(scoped_spec, revision='u-1')
+    users_ok = _host_http('GET', 'https://users.example.test/v1/accounts/7')
+    users_shadow = _host_http('GET', 'https://users.example.test/v1/undocumented')
+    billing_req = _host_http('GET', 'https://billing.example.test/v1/invoices/12')
+
+    drafts = check.review([cfg_scoped, users_ok, users_shadow, billing_req])
+    assert [d.subject for d in drafts] == ['op:GET /v1/undocumented']
+    assert drafts[0].evidence_ids == [users_shadow.id]
+
+    # Offline bundle ConfigEvidence with no origin URL and relative servers `/v1` stays bundle-wide.
+    relative_spec = """\
+openapi: 3.1.0
+info: {title: Offline Bundle API, version: "2.0"}
+servers:
+  - url: /v1
+paths:
+  /items/{id}:
+    get:
+      responses:
+        "200":
+          description: item
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  id: {type: integer}
+"""
+    cfg_rel = ConfigEvidence(
+        id='placeholder',
+        source='bundle:evidence/0001.json',
+        config=ConfigExcerpt(path='openapi.yaml', format='openapi', content=relative_spec, revision='rel-2'),
+    )
+    cfg_rel = cfg_rel.model_copy(update={'id': evidence_id(cfg_rel)})
+    rel_leak = _host_http('GET', 'https://any-target.example.test/v1/items/5', body='{"id":5,"api_secret":"dontleak"}')
+    rel_shadow = _host_http('POST', 'https://any-target.example.test/v1/hidden', body='{}')
+
+    rel_drafts = {d.subject: d for d in check.review([cfg_rel, rel_leak, rel_shadow])}
+    assert set(rel_drafts) == {'op:GET /v1/items/{id}', 'op:POST /v1/hidden'}
+    assert rel_drafts['op:GET /v1/items/{id}'].severity == 'high'
+    assert 'dontleak' not in rel_drafts['op:GET /v1/items/{id}'].description
+
+
+async def test_multiple_host_scoped_contracts_emit_distinct_findings_and_coverage(
+    tmp_path: Path,
+    tmp_store: RunStore,
+) -> None:
+    """Two host-scoped contracts on overlapping path templates reconcile independently without overwriting."""
+    spec_a = json.dumps(
+        {
+            'openapi': '3.1.0',
+            'info': {'title': 'Service A', 'version': '1.0.0'},
+            'servers': [{'url': 'https://svc-a.example.test'}],
+            'paths': {
+                '/health': {
+                    'get': {
+                        'responses': {
+                            '200': {
+                                'description': 'ok',
+                                'content': {
+                                    'application/json': {
+                                        'schema': {
+                                            'type': 'object',
+                                            'additionalProperties': False,
+                                            'properties': {'ok': {'type': 'boolean'}},
+                                        }
+                                    }
+                                },
+                            }
+                        }
+                    }
+                },
+                '/v1/jobs': {'post': {'responses': {'201': {'description': 'created'}}}},
+            },
+        }
+    )
+    # Note: spec_b mentions svc-a in a stale secondary server entry, while svc-a has its own captured spec;
+    # direct capture provenance keeps svc-a and svc-b cleanly separated.
+    spec_b = json.dumps(
+        {
+            'openapi': '3.1.0',
+            'info': {'title': 'Service B', 'version': '4.5.0'},
+            'servers': [{'url': 'https://svc-b.example.test'}, {'url': 'https://svc-a.example.test'}],
+            'paths': {
+                '/health': {
+                    'get': {
+                        'responses': {
+                            '200': {
+                                'description': 'status',
+                                'content': {
+                                    'application/json': {
+                                        'schema': {
+                                            'type': 'object',
+                                            'additionalProperties': False,
+                                            'properties': {'status': {'type': 'string'}},
+                                        }
+                                    }
+                                },
+                            }
+                        }
+                    }
+                },
+                '/v4/orders/{id}': {'get': {'responses': {'200': {'description': 'order'}}}},
+            },
+        }
+    )
+
+    fetch_a = _host_http('GET', 'https://svc-a.example.test/openapi.json', body=spec_a)
+    fetch_b = _host_http('GET', 'https://svc-b.example.test/openapi.json', body=spec_b)
+    cfg_a = derive_openapi_config_evidence(spec_a, origin_id=fetch_a.id, url=fetch_a.http.request.url)
+    cfg_b = derive_openapi_config_evidence(spec_b, origin_id=fetch_b.id, url=fetch_b.http.request.url)
+    assert cfg_a is not None and cfg_b is not None
+
+    items = [
+        fetch_a,
+        cfg_a,
+        fetch_b,
+        cfg_b,
+        # svc-a: /health conforms, /v2/debug is a shadow route on svc-a (v2 vs declared v1)
+        _host_http('GET', 'https://svc-a.example.test/health', body='{"ok":true}'),
+        _host_http('GET', 'https://svc-a.example.test/v2/debug', body='{"debug":true}'),
+        # svc-b: /health leaks password_hash + extra field, DELETE /v4/orders/9 is undeclared method,
+        # and GET /v2/debug also exists on svc-b (must NOT collide with svc-a's GET /v2/debug!)
+        _host_http(
+            'GET',
+            'https://svc-b.example.test/health',
+            body='{"status":"up","password_hash":"$2b$12$neveremit"}',
+        ),
+        _host_http('DELETE', 'https://svc-b.example.test/v4/orders/9', body='{"deleted":true}'),
+        _host_http('GET', 'https://svc-b.example.test/v2/debug', body='{"b":true}'),
+        # svc-c: unrelated third host with no contract — must produce zero findings
+        _host_http('GET', 'https://svc-c.example.test/api/v1/anything', body='{"x":1}'),
+    ]
+
+    bundle_dir = tmp_path / 'multi-host-bundle'
+    (bundle_dir / 'evidence').mkdir(parents=True)
+    ev_files: list[str] = []
+    for idx, ev in enumerate(items, start=1):
+        rel = f'evidence/{idx:04d}.json'
+        payload = ev.model_dump(mode='json', exclude={'id', 'source'})
+        (bundle_dir / rel).write_text(json.dumps(payload), encoding='utf-8')
+        ev_files.append(rel)
+    (bundle_dir / 'bundle.json').write_text(
+        json.dumps(
+            {
+                'schema_version': 1,
+                'target': {'name': 'multi', 'base_url': 'https://svc-a.example.test'},
+                'evidence_files': ev_files,
+            }
+        ),
+        encoding='utf-8',
+    )
+
+    res = await run_review(bundle_dir, tmp_store, [CHECK_ID])
+    assert res.state == 'checks_complete'
+    by_subject = {f.subject: f for f in res.findings}
+    assert set(by_subject) == {
+        'op:svc-a.example.test:GET /v2/debug',
+        'op:svc-b.example.test:GET /health',
+        'op:svc-b.example.test:DELETE /v4/orders/{id}',
+        'op:svc-b.example.test:GET /v2/debug',
+    }
+    assert len({f.id for f in res.findings}) == 4
+
+    # Each finding cites its own host and contract revision, never cross-contaminating.
+    assert 'svc-a.example.test' in by_subject['op:svc-a.example.test:GET /v2/debug'].description
+    assert '1.0.0' in by_subject['op:svc-a.example.test:GET /v2/debug'].description
+    assert 'specifies v1' in by_subject['op:svc-a.example.test:GET /v2/debug'].description
+
+    assert by_subject['op:svc-b.example.test:GET /health'].severity == 'high'
+    assert 'svc-b.example.test' in by_subject['op:svc-b.example.test:GET /health'].description
+    assert '4.5.0' in by_subject['op:svc-b.example.test:GET /health'].description
+    assert '$2b$12$neveremit' not in by_subject['op:svc-b.example.test:GET /health'].description
+
+    assert '4.5.0' in by_subject['op:svc-b.example.test:GET /v2/debug'].description
+    assert 'specifies v4' in by_subject['op:svc-b.example.test:GET /v2/debug'].description
+
+    # Stored SQLite coverage rows keep both services' `GET /health` and `GET /v2/debug` distinct.
+    stored_cov = {c.surface: c for c in await tmp_store.coverage(res.run_id)}
+    assert {k: v.outcome for k, v in stored_cov.items()} == {
+        'svc-a.example.test: GET /health': 'no_issue_found',
+        'svc-a.example.test: POST /v1/jobs': 'needs_follow_up',
+        'svc-a.example.test: GET /v2/debug': 'reported',
+        'svc-b.example.test: GET /health': 'reported',
+        'svc-b.example.test: GET /v4/orders/{id}': 'needs_follow_up',
+        'svc-b.example.test: DELETE /v4/orders/{id}': 'reported',
+        'svc-b.example.test: GET /v2/debug': 'reported',
+    }
+
+
+def test_same_host_split_contracts_pool_without_cross_flagging() -> None:
+    """Two OpenAPI specs served on the same host (/v1/openapi.json and /v2/openapi.json) pool cleanly."""
+    v1_spec = 'openapi: 3.1.0\ninfo: {title: v1, version: "1.0"}\npaths:\n  /v1/users:\n    get:\n      responses:\n        "200": {description: ok}\n'
+    v2_spec = 'openapi: 3.1.0\ninfo: {title: v2, version: "2.0"}\npaths:\n  /v2/orders:\n    get:\n      responses:\n        "200": {description: ok}\n'
+    f1 = _host_http('GET', 'https://api.example.test/v1/openapi.json', body=v1_spec)
+    f2 = _host_http('GET', 'https://api.example.test/v2/openapi.json', body=v2_spec)
+    c1 = derive_openapi_config_evidence(v1_spec, origin_id=f1.id, url=f1.http.request.url)
+    c2 = derive_openapi_config_evidence(v2_spec, origin_id=f2.id, url=f2.http.request.url)
+    assert c1 is not None and c2 is not None
+
+    r1 = _host_http('GET', 'https://api.example.test/v1/users')
+    r2 = _host_http('GET', 'https://api.example.test/v2/orders')
+    assert check.review([f1, c1, f2, c2, r1, r2]) == []
+    cov = {c.surface: c.outcome for c in check.coverage([f1, c1, f2, c2, r1, r2])}
+    assert cov == {'GET /v1/users': 'no_issue_found', 'GET /v2/orders': 'no_issue_found'}
+
+
+def test_non_api_edge_responses_on_root_and_non_api_paths_are_ignored() -> None:
+    """Non-HTML 3xx, 401/403, 5xx, and root/.well-known 204 outside API prefixes do not flag as shadow ops."""
+    spec = """\
+openapi: 3.1.0
+info: {title: Edge Guardrail Test, version: "1.0"}
+servers:
+  - url: https://api.example.test/v2
+paths:
+  /users/{id}:
+    get:
+      responses:
+        "200":
+          description: ok
+"""
+    contract = _openapi(spec, revision='1.0')
+    edge_noise = [
+        _host_http('GET', 'https://api.example.test/', status=301, body='', ct=''),
+        _host_http('GET', 'https://api.example.test/', status=302, body='Found', ct='text/plain'),
+        _host_http('HEAD', 'https://api.example.test/', status=307, body='', ct=''),
+        _host_http('GET', 'https://api.example.test/', status=401, body='{"error":"iap"}', ct='application/json'),
+        _host_http('GET', 'https://api.example.test/', status=403, body='Forbidden', ct='text/plain'),
+        _host_http('GET', 'https://api.example.test/', status=503, body='Service Unavailable', ct='text/plain'),
+        _host_http('GET', 'https://api.example.test/', status=204, body=None, ct=''),
+        _host_http(
+            'GET', 'https://api.example.test/.well-known/security.txt', status=403, body='denied', ct='text/plain'
+        ),
+        _host_http('GET', 'https://api.example.test/.well-known/openid-configuration', status=204, body=None, ct=''),
+        _host_http('GET', 'https://api.example.test/login', status=302, body='', ct=''),
+        _host_http('GET', 'https://api.example.test/sso', status=502, body='Bad Gateway', ct='text/plain'),
+    ]
+    assert check.review([contract, *edge_noise]) == []
+
+    # True shadow API endpoints (under declared server prefix `/v2`, `/api/*`, or 200 JSON route) ARE flagged.
+    api_401_shadow = _host_http('GET', 'https://api.example.test/v2/admin/audit', status=401, body='{"err":"unauth"}')
+    api_prefix_shadow = _host_http('GET', 'https://api.example.test/api/legacy', status=403, body='{"err":"denied"}')
+    root_json_shadow = _host_http('GET', 'https://api.example.test/internal-debug', status=200, body='{"leak":1}')
+    drafts = {
+        d.subject for d in check.review([contract, *edge_noise, api_401_shadow, api_prefix_shadow, root_json_shadow])
+    }
+    assert drafts == {'op:GET /v2/admin/audit', 'op:GET /api/legacy', 'op:GET /internal-debug'}
+
+
+async def test_live_multi_origin_session_binds_spec_to_its_origin_only(
+    tmp_path: Path,
+    tmp_store: RunStore,
+) -> None:
+    """In a multi-origin live session, capturing /openapi.json on srv_a never flags srv_b probes."""
+    srv_a = _OpenApiFixtureServer()
+    srv_b = _OpenApiFixtureServer()
+    t_a = threading.Thread(target=srv_a.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+    t_b = threading.Thread(target=srv_b.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+    t_a.start()
+    t_b.start()
+    try:
+        eng_dir = tmp_path / 'multi_eng'
+        eng_dir.mkdir()
+        (eng_dir / 'engagement.json').write_text(
+            json.dumps(
+                {
+                    'schema_version': 1,
+                    'target': {'name': 'multi-live', 'base_url': srv_a.base_url},
+                    'scope': {
+                        'hosts': ['127.0.0.1'],
+                        'path_prefixes': ['/'],
+                        'exclusions': [],
+                        'ports': [srv_a.port, srv_b.port],
+                        'max_rps': 64,
+                        'max_requests': 30,
+                    },
+                    'authorization': {'attestation': 'loopback multi-port test', 'operator': 'pytest'},
+                    'suggested_checks': [CHECK_ID],
+                }
+            ),
+            encoding='utf-8',
+        )
+
+        async with live_session(eng_dir, tmp_store, authorized=True) as session:
+            await session.request('GET', f'{srv_a.base_url}/openapi.json')
+            await session.request('GET', f'{srv_a.base_url}/api/users/me')
+            # Hit undeclared /api/internal/debug and /api/ping on srv_b (which never served /openapi.json).
+            await session.request('GET', f'{srv_b.base_url}/')
+            await session.request('GET', f'{srv_b.base_url}/api/internal/debug')
+            await session.request('GET', f'{srv_b.base_url}/api/ping')
+
+            assert await session.run_check(CHECK_ID) == []
+            cov = {c.surface: c.outcome for c in await tmp_store.coverage(session.run_id)}
+            assert cov == {
+                'GET /api/users/me': 'no_issue_found',
+                'GET /api/users/{id}': 'needs_follow_up',
+                'POST /api/items': 'needs_follow_up',
+            }
+            run_id = session.run_id
+
+        exported = tmp_path / 'multi-exported'
+        await export_bundle(tmp_store, run_id, exported)
+        replay = await run_review(exported, tmp_store, [CHECK_ID])
+        assert replay.state == 'checks_complete'
+        assert replay.findings == ()
+    finally:
+        srv_a.shutdown()
+        srv_a.server_close()
+        srv_b.shutdown()
+        srv_b.server_close()
+        t_a.join(timeout=5)
+        t_b.join(timeout=5)

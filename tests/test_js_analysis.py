@@ -15,6 +15,7 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls
 
 from partex.agent_adapter import TesterDeps, build_tester_agent
 from partex.checks.js_analysis import (
+    MAX_LISTED,
     JsAnalysisCheck,
     analyze_js_bytes,
     discover_js_urls,
@@ -982,3 +983,186 @@ def test_inline_data_map_is_described_as_inline_and_the_uri_is_not_echoed(tmp_pa
     assert 'inline (data:) source map' in finding.description
     assert 'not fetched or parsed' not in finding.description  # that wording is for external maps
     assert blob[:200] not in finding.description
+
+
+# ── deduplication and public client SDK key exemptions (#300) ─────────────────
+
+
+def _stored_artifact_with_headers(
+    tmp_path: Path,
+    data: bytes,
+    url: str,
+    headers: list[tuple[str, str]],
+) -> ArtifactEvidence:
+    base = _stored_artifact(tmp_path, data, url=url)
+    updated_asset = base.artifact.model_copy(update={'headers': headers})
+    updated = base.model_copy(update={'artifact': updated_asset})
+    return updated.model_copy(update={'id': evidence_id(updated)})
+
+
+def test_redownloaded_js_with_different_date_headers_deduplicates_findings(tmp_path: Path) -> None:
+    """Two captures of the same URL/sha256 with changing Date headers emit one finding per subject (#300)."""
+    data = FIXTURE_JS.read_bytes()
+    url = 'https://app.example.test/static/sample.js'
+    ev1 = _stored_artifact_with_headers(
+        tmp_path,
+        data,
+        url,
+        [('Content-Type', 'application/javascript'), ('Date', 'Mon, 01 Jan 2026 00:00:00 GMT')],
+    )
+    ev2 = _stored_artifact_with_headers(
+        tmp_path,
+        data,
+        url,
+        [('Content-Type', 'application/javascript'), ('Date', 'Tue, 02 Jan 2026 00:00:00 GMT')],
+    )
+    assert ev1.id != ev2.id
+
+    drafts = list(js_analysis_check.review([ev1, ev2]))
+    subjects = [d.subject for d in drafts]
+    assert sorted(subjects) == [
+        'js:endpoints',
+        'js:secret:apiKey',
+        'js:secret:token-literal',
+        'js:sink:innerHTML',
+        'js:sourcemap',
+        'js:version-disclosure',
+    ]
+    expected_ids = sorted([ev1.id, ev2.id])
+    for draft in drafts:
+        assert draft.evidence_ids == expected_ids
+        assert url in draft.description
+        assert 'Identical asset across' not in draft.description
+
+    assert [d.model_dump() for d in js_analysis_check.review([ev2, ev1])] == [d.model_dump() for d in drafts]
+
+    (cov,) = js_analysis_check.coverage([ev1, ev2])
+    assert cov.outcome == 'reported'
+    assert f'{len(drafts)} finding(s) reported' in cov.reason
+
+
+def test_identical_sha256_bundles_across_origins_aggregate_and_cap_url_list(tmp_path: Path) -> None:
+    """Identical sha256 bundles served across multiple origins aggregate cleanly and cap at MAX_LISTED (#300)."""
+    data = b"fetch('/api/v1/orders');\nel.innerHTML = body;\n"
+    ev_a = _stored_artifact(tmp_path, data, url='https://a.example.test/static/shared.js')
+    ev_b = _stored_artifact(tmp_path, data, url='https://b.example.test/static/shared.js')
+
+    drafts = list(js_analysis_check.review([ev_b, ev_a]))
+    assert [d.subject for d in drafts] == ['js:endpoints', 'js:sink:innerHTML']
+    expected_ids = sorted([ev_a.id, ev_b.id])
+    for draft in drafts:
+        assert draft.evidence_ids == expected_ids
+        assert 'Identical asset across 2 URLs' in draft.description
+        assert 'https://a.example.test/static/shared.js' in draft.description
+        assert 'https://b.example.test/static/shared.js' in draft.description
+    assert [d.model_dump() for d in js_analysis_check.review([ev_a, ev_b])] == [d.model_dump() for d in drafts]
+
+    cov = js_analysis_check.coverage([ev_a, ev_b])
+    assert [(c.surface, c.outcome) for c in cov] == [
+        ('https://a.example.test', 'reported'),
+        ('https://b.example.test', 'reported'),
+    ]
+
+    many = [
+        _stored_artifact(tmp_path, data, url=f'https://cdn{i:02d}.example.test/shared.js')
+        for i in range(MAX_LISTED + 2)
+    ]
+    many_drafts = list(js_analysis_check.review(many))
+    assert len(many_drafts) == 2
+    for draft in many_drafts:
+        assert draft.evidence_ids == sorted(item.id for item in many)
+        assert f'Identical asset across {MAX_LISTED + 2} URLs' in draft.description
+        assert '(+2 more)' in draft.description
+        assert 'cdn00.example.test' in draft.description
+        assert f'cdn{MAX_LISTED:02d}.example.test' not in draft.description
+
+
+def test_identical_sourcemaps_deduplicate_and_only_matching_origin_is_superseded(tmp_path: Path) -> None:
+    """Identical .map captures collapse into one finding set; per-origin map resolution keeps uncaptured ones (#300)."""
+    map_data = MAP_FIXTURE.read_bytes()
+    digest = hashlib.sha256(map_data).hexdigest()
+    directory = tmp_path / 'run.db.artifacts'
+    directory.mkdir(exist_ok=True)
+    (directory / digest).write_bytes(map_data)
+
+    def make_map(url: str, date: str) -> ArtifactEvidence:
+        ev = ArtifactEvidence(
+            id='',
+            source='capture:test',
+            artifact=ArtifactAsset(
+                url=url,
+                status_code=200,
+                headers=[('Content-Type', 'application/json'), ('Date', date)],
+                content_type='application/json',
+                sha256=digest,
+                size_bytes=len(map_data),
+            ),
+            file_path=str(directory / digest),
+        )
+        return ev.model_copy(update={'id': evidence_id(ev)})
+
+    m1 = make_map('https://a.example.test/static/app.js.map', 'Mon, 01 Jan 2026 00:00:00 GMT')
+    m2 = make_map('https://a.example.test/static/app.js.map', 'Tue, 02 Jan 2026 00:00:00 GMT')
+    map_only = list(js_analysis_check.review([m1, m2]))
+    parsed = [d for d in map_only if d.subject == 'js:sourcemap-parsed']
+    assert len(parsed) == 1
+    assert parsed[0].evidence_ids == sorted([m1.id, m2.id])
+
+    bundle_js = SOURCEMAP_APP.read_bytes()
+    b_a = _stored_artifact(tmp_path, bundle_js, url='https://a.example.test/static/sourcemap-app.js')
+    b_b = _stored_artifact(tmp_path, bundle_js, url='https://b.example.test/static/sourcemap-app.js')
+    mixed = list(js_analysis_check.review([b_a, b_b, m1]))
+    bare_maps = [d for d in mixed if d.subject == 'js:sourcemap']
+    assert len(bare_maps) == 1
+    assert bare_maps[0].evidence_ids == [b_b.id]
+    assert 'https://b.example.test/static/sourcemap-app.js' in bare_maps[0].description
+    assert 'https://a.example.test/static/sourcemap-app.js' not in bare_maps[0].description
+
+
+def test_public_client_sdk_keys_do_not_emit_secret_findings(tmp_path: Path) -> None:
+    """PostHog project keys, Stripe publishable keys, and public Sentry DSNs are exempt from js:secret:* (#300)."""
+    ph_key = 'phc_' + 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7d'
+    pk_live = 'pk_live_' + '51AbCdEfGhIjKlMnOpQrStUvWxYz012345'
+    pk_test = 'pk_test_' + '51AbCdEfGhIjKlMnOpQrStUvWxYz012345'
+    sentry_dsn = 'https://a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4@o12345.ingest.us.sentry.io/67890'
+    js = (
+        f'const cfg = {{\n'
+        f'  posthogApiKey: "{ph_key}",\n'
+        f'  stripePublishableKey: "{pk_live}",\n'
+        f'  stripeApiKey: "{pk_test}",\n'
+        f'  apiKey: "{pk_live}",\n'
+        f'  sentryDsn: "{sentry_dsn}",\n'
+        f'  sentryApiKey: "{sentry_dsn}",\n'
+        f'}};\n'
+        f'posthog.init("{ph_key}");\n'
+        f'Stripe("{pk_live}");\n'
+    ).encode()
+    result = analyze_js_bytes(js)
+    assert result.secrets == ()
+    assert result.secret_values == ()
+    drafts = list(js_analysis_check.review([_stored_artifact(tmp_path, js)]))
+    assert not any(d.subject.startswith('js:secret:') for d in drafts)
+
+
+def test_private_keys_and_genuine_secrets_still_emit_medium_findings(tmp_path: Path) -> None:
+    """Stripe secret/restricted keys, GitHub/AWS tokens, JWTs, phx_*, legacy Sentry DSNs, and apiKey still flag (#300)."""
+    jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
+    secrets_payload = [
+        ('stripeLive', 'sk_' + 'live_51AbCdEfGhIjKlMnOpQrStUvWxYz012345', 'js:secret:token-literal'),
+        ('stripeTest', 'sk_' + 'test_51AbCdEfGhIjKlMnOpQrStUvWxYz012345', 'js:secret:token-literal'),
+        ('stripeRestricted', 'rk_' + 'live_51AbCdEfGhIjKlMnOpQrStUvWxYz012345', 'js:secret:token-literal'),
+        ('ghToken', 'ghp_' + 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789', 'js:secret:token-literal'),
+        ('awsKey', 'AKIA' + 'IOSFODNN7EXAMPLE', 'js:secret:token-literal'),
+        ('jwtToken', jwt, 'js:secret:token-literal'),
+        ('posthogApiKey', 'phx_' + 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7d', 'js:secret:posthogApiKey'),
+        ('sentryApiKey', 'https://pub12345:priv67890secret@o12345.ingest.sentry.io/67890', 'js:secret:sentryApiKey'),
+        ('apiKey', 'k9Xq2LmZp7Vb4NtR8wYh3JcD', 'js:secret:apiKey'),
+    ]
+    for var_name, val, expected_subject in secrets_payload:
+        js = f'const cfg = {{ {var_name}: "{val}" }};\n'.encode()
+        drafts = list(js_analysis_check.review([_stored_artifact(tmp_path, js)]))
+        matching = [d for d in drafts if d.subject == expected_subject]
+        assert len(matching) == 1, f'expected {expected_subject} for {var_name}, got {[d.subject for d in drafts]}'
+        assert matching[0].severity == 'medium'
+        for draft in drafts:
+            assert val not in draft.title + draft.description + draft.remediation
