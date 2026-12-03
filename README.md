@@ -1,10 +1,20 @@
 # partex
 
-**`partex` is a local, terminal-native, evidence-first web and API security testing workbench in Python 3.14, built on the Pydantic AI stack with Pax TUI as the primary operator interface.**
+Partex is a local, terminal-native, evidence-first web and API security testing workbench in Python 3.14, built on the Pydantic AI stack with Pax TUI as the primary operator interface.
 
-Review captured traffic offline with deterministic checks, probe authorized targets through a code-enforced scope gate, replay verification recipes, and run interactive AI investigation sessions backed by an auditable SQLite engagement record.
+Operators can run interactive AI investigation sessions for live testing or read-only review backed by sandboxed Python analysis via Pydantic Monty and deferred Markdown skill playbooks; review captured traffic, HAR exports, and OpenAPI specifications offline with deterministic, model-free checks; probe authorized targets through code-enforced scope gates, rate budgets, and interactive write approvals; and replay verification recipes to confirm findings with captured request/response evidence.
 
-## Positioning & why `partex` exists
+Target lists can be imported from a list of authorized URLs or an external Nmap XML scan, or managed mid-session via operator-only slash commands. Every captured artifact, finding, verification trace, and token usage record is persisted in an auditable local SQLite engagement database with automatic secret redaction, provider-agnostic model routing with an optional isolated search model, and local JSONL or opt-in remote tracing using Pydantic Logfire.
+
+| 1. Session launch & initial briefing | 2. Privacy check & `js-analysis` skill loading |
+| :---: | :---: |
+| ![Session launch and Pax TUI briefing](img/01-pax-tui-briefing.png) | ![Privacy check summary and js-analysis skill loading](img/02-privacy-and-js-analysis.png) |
+| **3. Sandboxed Python sink triage (Monty)** | **4. Extracted API map & read-only probe proposal** |
+| ![Sandboxed Monty run_code JS sink triage](img/03-monty-js-sink-triage.png) | ![Extracted API endpoint map and probe proposal](img/04-api-map-and-probe-proposal.png) |
+
+## Why `partex` exists
+
+Authorized security requires **multi-provider support** and a **strong open harness built on trusted components**: operators can run open-weights models for cybersecurity use cases without arbitrary provider blocking or vendor lock-in, while relying on deterministic, code-enforced blocking—scope gates, rate budgets, interactive write approvals, and sandboxed execution—rather than model-side guardrails.
 
 Web and API security testing usually splits into two extremes:
 
@@ -13,27 +23,28 @@ Web and API security testing usually splits into two extremes:
 
 `partex` takes a deliberate middle path, built for two audiences:
 
+- **AI engineers** studying a real-world reference architecture for pairing an LLM with hard security boundaries, sandboxed Code Mode, untrusted-data framing, and deterministic persistence.
 - **Security engineers & operators** who want a controllable, reproducible, single-machine CLI/TUI workbench where every finding links to captured evidence and every outbound request passes a code-level scope gate.
-- **AI & Pydantic engineers** studying a real-world reference architecture for pairing an LLM with hard security boundaries, sandboxed Code Mode, untrusted-data framing, and deterministic persistence.
 
-The core boundary splits the work cleanly: **a deterministic Python engine owns authorization, network sockets, scope, secret redaction, SQLite durability, checks, and verification**, while **the AI agent owns interactive investigation, synthesis, and sandboxed evidence correlation**. Offline review and baseline active/verification runs work completely model-free; interactive sessions layer over the exact same store. Because `partex` is multi-model and provider-agnostic, you can pair direct frontier providers, open-weights models through OpenRouter or Pydantic AI Gateway, and an independently configured, isolated search model without vendor lock-in.
+The core boundary splits the work cleanly: **a deterministic Python engine owns authorization, network sockets, scope, secret redaction, SQLite durability, checks, and verification**, while **the AI agent owns interactive investigation, synthesis, and sandboxed evidence correlation**. 
+
+Offline review and baseline active/verification runs work completely model-free; interactive sessions layer over the exact same store. Because `partex` is multi-model and provider-agnostic, you can pair direct frontier providers, open-weights models directly or through Pydantic AI Gateway and OpenRouter, and an independently configured, isolated search model without vendor lock-in. Decision-model support under active development.
 
 ## What `partex` deliberately avoids
 
 | Deliberate non-goal | What `partex` does instead |
 | --- | --- |
-
+| **Not completely autonomous** | Operator-in-the-loop by design: live runs require written engagement authorization (`--authorized`), strict scope/RPS/request budgets, operator confirmation via operator-only slash commands out of model reach (`/scope add`, `/scope nmap`), and interactive terminal approval for every state-changing request (`POST`/`PUT`/`PATCH`/`DELETE`, denied automatically when headless). The model can never mutate findings or scope directly. |
 | **No GUI or web UI** | Terminal-first CLI and Pax TUI (`partex chat`, `partex agent`, `./partex.sh`), scriptable and headless-capable for CI. |
 | **No multi-user server or hosted daemon** | Built for one operator on one machine with a local SQLite (WAL) database (`partex.db`). No Postgres, message broker, or container cluster required. |
 | **No MITM proxy** | Captures traffic only through `partex`'s own `ScopedHttpClient`, operator-exported HAR files (`partex import-har`), and the planned M7 Playwright/CDP capture harness (`browser.py`) — never by intercepting external tools or browser traffic. |
-| **Not completely autonomous** | Operator-in-the-loop by design: live runs require written engagement authorization (`--authorized`), strict scope/RPS/request budgets, operator confirmation via operator-only slash commands out of model reach (`/scope add`, `/scope nmap`), and interactive terminal approval for every state-changing request (`POST`/`PUT`/`PATCH`/`DELETE`, denied automatically when headless). The model can never mutate findings or scope directly. |
 | **No executable skills** | Markdown playbooks under [`skills/`](skills/) are inert data loaded on demand via `load_capability` — never imported or executed. Executable checks load solely from installed Python distributions via `partex.checks` entry points. |
 
 ## How and why it was built
 
-`partex` grew out of studying the ARTEX security platforms ([docs/lineage/SOURCES.md](docs/lineage/SOURCES.md)) while committing to a greenfield Python implementation with zero shared code, schema, or runtime — hardened after the November 2026 ARTEX prebuilt-image backdoor via hash-pinned `uv.lock`, a 2-day PyPI cool-off (`exclude-newer = "2 days"`, exempting only named Pydantic stack packages — `pydantic-ai-*`, `pydantic-monty*`, `logfire*` — in [`pyproject.toml`](pyproject.toml)), [`scripts/check_greenfield.py`](scripts/check_greenfield.py), and zero prebuilt images ([DEPS.md](DEPS.md)).
+`partex` grew out of studying the ARTEX security platforms while committing to a greenfield Python implementation with zero shared code, schema, or runtime. Dependencies are hash-pinned in `uv.lock` with a 2-day PyPI cool-off on third-party packages, automated provenance checks, and no prebuilt container images.
 
-It was designed spec-first ([PLAN.md](PLAN.md), [RUNTIME.md](RUNTIME.md)) and built through parallel multi-agent PRs ([CLAUDE.md](CLAUDE.md), [LINEAGE.md](LINEAGE.md)) with a hermetic test suite (`tests/conftest.py` blocks non-loopback sockets, real LLM calls, and external telemetry), strict Pyright across `src/`, `scripts/`, and `tests/`, and capture-time SQLite durability.
+It was designed spec-first around three core principles—capture-time evidence durability, inert data-only skill playbooks, and code-enforced scope boundaries—and built through parallel multi-agent pull requests with strict static typing and a hermetic test suite that blocks non-loopback network traffic, live model calls, and external telemetry. Over successive iterations, it evolved from an offline passive review pipeline into a full authorized probing, replayable verification, and interactive agent workbench (see [PLAN.md](PLAN.md) and [LINEAGE.md](LINEAGE.md)).
 
 ## Architecture & Pydantic stack
 
@@ -49,22 +60,22 @@ flowchart LR
 
 The [Pydantic](https://github.com/pydantic/pydantic) ecosystem provides the typed contracts, agent runtime, sandboxed code execution, terminal shell, and trace observability that enforce these boundaries:
 
-- **Pydantic (`pydantic`):** Evidence records (`http`, `config`, `artifact`), engagements, scope rules, and findings are `BaseModel`s with `extra='forbid'`. Discriminated unions and `TypeAdapter` round-trip records through bundle import, SQLite storage, and canonical JSON export; engagement validation errors map directly onto E-rule failure codes.
-- **Pydantic AI (`pydantic-ai-slim`):** `Agent` and `RunContext` drive both the read-only reviewer (`partex chat`) and live tester (`partex agent`). `Capability` defers skill playbooks until `load_capability` is called; `pydantic_ai.framing.wrap` and `register_tag` quarantine target-controlled tool output as untrusted data; `WebSearch(local=None)` isolates optional provider-native web search in a separate zero-tool agent; and a `WrapperModel` (`UsageRecordingModel`) records per-request token spend in `llm_usage`.
-- **Pydantic AI Harness (`pydantic-ai-harness`):** Supplies `CodeMode` (connecting Monty to the agent), `DetectLoops` (nudging repetitive tester loops instead of burning request budget), and the `ask_user` request/response contracts powering interactive write approvals.
-- **Pax (`pydantic-ai-pax`):** `chat()` runs the interactive terminal loop. Operator-only Pax `Plugin`s provide `/scope`, `/targets`, `/report`, and `/secrets` outside model reach (`partex chat` loads only the read-only `/targets` plugin), `TerminalAnswerer` renders inline write-approval pickers, and terminal history stays separated in `partex.db.clai2/`.
-- **Monty (`pydantic-monty`):** Runs model-generated Python inside `run_code` (`eager=True`, `max_tool_calls=50`, 10-second timeout, 256 MiB memory cap) with a per-run read-only `/artifacts` `MountDir` and `os_access=None` — no host filesystem, environment, clock, network, or shell. `partex sandboxes` reports the installed Monty runtime alongside host sandboxes.
-- **Logfire (`logfire`):** Local JSONL trace logs are written by default with tool-content secret scrubbing; `--logfire` opts into remote span export, and `target.py` emits manual metadata-only request spans (global `logfire.instrument_httpx()` is forbidden so engagement credentials never leak).
+- **Pax ([`pydantic-ai-pax`](https://pypi.org/project/pydantic-ai-pax/)):** Gives operators a fast, terminal-native interface where sensitive controls—scope, targets, secrets, and reporting—remain strictly out of the model's reach.
+- **Pydantic AI Harness ([`pydantic-ai-harness`](https://pypi.org/project/pydantic-ai-harness/)):** Prevents runaway probing loops and enforces human-in-the-loop approval for state-changing actions, independent of whichever model is running.
+- **Pydantic AI ([`pydantic-ai-slim`](https://pypi.org/project/pydantic-ai-slim/)):** Keeps investigation provider-agnostic and prompt-injection-resilient, quarantining untrusted target responses and isolating external web search so the model cannot bypass engagement boundaries.
+- **Monty ([`pydantic-monty`](https://pypi.org/project/pydantic-monty/)):** Lets the AI write and run Python to correlate large captures and artifacts without risking host compromise, credential exposure, or unintended network egress.
+- **Logfire ([`logfire`](https://pypi.org/project/logfire/)):** Delivers trace observability and auditability across agent reasoning and outbound probes while ensuring engagement credentials never leak into telemetry.
+- **Pydantic ([`pydantic`](https://pypi.org/project/pydantic/)):** Ensures every evidence record, scope rule, and finding is a strict, auditable contract—so malformed target output or schema drift can never silently corrupt the engagement record.
 
 ## Multi-model control: analyst vs. search models
 
-`partex` separates model configuration into two independent roles ([`src/partex/models_config.py`](src/partex/models_config.py), [`src/partex/agent_adapter/search.py`](src/partex/agent_adapter/search.py)):
+`partex` separates model configuration into two independent roles:
 
-- **Provider-agnostic analyst & reviewer (`--model` / `-m`):** Accepts any Pydantic AI `provider:model` string (`anthropic:`, `openai:`, `google:`, `google-cloud:`, `openrouter:`, and more) as well as Pydantic AI Gateway routes (`gateway/...`, or a bare model name paired with `--gateway-route` / `-r`, such as `zai-org/GLM-5.3` over `doubleword`). Because `partex.db` is the durable engagement record rather than a vendor-hosted thread, you can **switch models across phases of the same assessment** — run deterministic checks with `partex review` or `partex test`, probe live with a fast or open-weights model in `partex agent` (`./partex.sh --resume` continues live testing from a saved run's scope and authorization), and re-examine any saved run read-only with a heavier reasoning model (`./partex.sh --read-only` / `partex chat`).
-- **Why `partex` decouples `--model` from `--search-model` (`-S`):**
-  - *Pair any analyst with native web search (or turn search off):* Open-weights and Gateway-routed models often lack native server-side web search. Decoupling lets them delegate public reference lookups to a dedicated native-search provider — or omit `-S` to disable external research egress entirely.
-  - *Independent cost, latency, and filter tuning:* Tune analyst reasoning effort (`--thinking` / `-T`), turn caps (`--request-limit` / `-L`), and Gemini content filters (`PARTEX_GOOGLE_SAFETY_SETTINGS`, defaulting configurable filters `off` for security evidence while keeping non-configurable CSAM/PII filters on) independently from search, with spend recorded per run in `llm_usage`.
-  - *Hard egress and privilege isolation:* `web_search` runs in a separate one-shot `Agent` with `WebSearch(local=None)`, **zero** host tools/DB/target-client/filesystem access, and no Gateway routing; outbound queries pass `validate_search_query` and results return framed as untrusted data into `web_research`. See [USAGE.md](USAGE.md) and [RUNTIME.md](RUNTIME.md) for the enforced limits and provider settings.
+- **Provider-agnostic analyst & reviewer:** Supports direct frontier providers, open-weights models, OpenRouter, and Pydantic AI Gateway routes. Because the local SQLite database is the durable engagement record rather than a vendor-hosted thread, you can **switch models across phases of the same assessment**—run deterministic checks model-free, probe live with a fast or open-weights model, and re-examine any saved run read-only with a heavier reasoning model.
+- **Why `partex` decouples the analyst model from the search model:**
+  - *Pair any analyst with native web search (or disable it completely):* Open-weights and Gateway-routed models often lack native server-side web search. Decoupling lets them delegate public reference lookups to a dedicated native-search provider—or omit search entirely to eliminate external research egress.
+  - *Independent cost, latency, and filter tuning:* Reasoning effort, turn budgets, and provider safety-filter settings for security evidence can be tuned for the analyst independently from search, with token spend tracked per run.
+  - *Hard egress and privilege isolation:* Web search runs in a separate zero-tool context with no access to engagement data, target clients, or the filesystem; outbound queries are validated to prevent secret or target leakage, and results return framed as untrusted data. See [USAGE.md](USAGE.md) and [RUNTIME.md](RUNTIME.md) for enforced limits and provider settings.
 
 | Role | Flag | Supported providers | Capabilities & access | Granular controls |
 | --- | --- | --- | --- | --- |
@@ -75,7 +86,12 @@ See **[USAGE.md](USAGE.md)** for interactive AI sessions (`partex.sh`, OpenRoute
 
 ## Skills and checks
 
-Skills are Markdown playbooks in [`skills/`](skills/) surfaced on demand via `load_capability`; executable checks live in [`src/partex/checks/`](src/partex/checks/) and register via `partex.checks` entry points (`uv run partex checks`).
+`partex` intentionally separates **testing methodology** from **executable analysis**:
+
+- **Checks** are deterministic Python analyzers that inspect captured evidence (passive) or send scoped probes (active) to produce reproducible, evidence-linked findings—with no model in the loop.
+- **Skills** are inert Markdown playbooks that give the AI agent structured testing methodology, false-positive guardrails, and verification criteria. They are loaded only on demand to keep context lean and are never imported or executed as code.
+
+This split lets baseline coverage run completely deterministically and model-free, while enabling the agent to investigate complex workflows, interpret results, and cover playbook-only domains (such as GraphQL or regression drift) against the same evidence store. See [`skills/`](skills/) for the playbooks and [`src/partex/checks/`](src/partex/checks/) for the registered checks.
 
 | Skill | Mode | Check | What it covers | Playbook and references |
 | --- | --- | --- | --- | --- |
