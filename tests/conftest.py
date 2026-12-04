@@ -51,7 +51,7 @@ def _is_loopback_address(sock: socket.socket, address: Any) -> bool:
     if not isinstance(address, tuple) or not address:
         return False
 
-    host: object = address[0]  # pyright: ignore[reportUnknownVariableType]
+    host: object = address[0]
     if not isinstance(host, str):
         return False
 
@@ -107,7 +107,7 @@ def block_non_loopback_network() -> Generator[None]:
 @pytest.fixture(scope='session', autouse=True)
 def block_real_models() -> Generator[None]:
     """Fail any model execution other than `TestModel` / `FunctionModel`."""
-    real_pick_raw_model = Agent._pick_raw_model  # pyright: ignore[reportPrivateUsage]
+    real_pick_raw_model = Agent._pick_raw_model
 
     def guarded_pick_raw_model(self: Any, model: Any) -> Any:
         selected = real_pick_raw_model(self, model)

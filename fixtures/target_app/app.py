@@ -20,6 +20,7 @@ for operator use; tests call :func:`make_server` for an ephemeral port.
 import http.server
 import json
 import threading
+from typing import cast
 from urllib.parse import urlparse
 
 STACK_TRACE_BODY = (
@@ -45,7 +46,7 @@ class _FixtureApp(http.server.BaseHTTPRequestHandler):
         return super().version_string()
 
     def do_GET(self) -> None:
-        server: _FixtureAppServer = self.server
+        server = cast(_FixtureAppServer, self.server)
         server.requests.append({'method': self.command, 'path': self.path})
         path = urlparse(self.path).path
         if path == '/':
@@ -109,7 +110,7 @@ class _FixtureApp(http.server.BaseHTTPRequestHandler):
                 return
         self._send_json(404, {'error': 'not found'})
 
-    def _send_json(self, code: int, payload: dict[str, str]) -> None:
+    def _send_json(self, code: int, payload: dict[str, str | int]) -> None:
         self._send(code, 'application/json', json.dumps(payload))
 
     def _send(self, code: int, content_type: str, body: str) -> None:
@@ -127,8 +128,8 @@ class _FixtureApp(http.server.BaseHTTPRequestHandler):
 class _FixtureAppServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, *args: object) -> None:
-        super().__init__(*args)  # pyright: ignore[reportUnknownMemberType, reportArgumentType]
+    def __init__(self, server_address: tuple[str, int], handler: type[http.server.BaseHTTPRequestHandler]) -> None:
+        super().__init__(server_address, handler)
         self.requests: list[dict[str, str]] = []
         # Toggled by verification tests (#22) to simulate the target being
         # fixed between the finding and the replay (PLAN §13.4: the hardened
@@ -144,7 +145,7 @@ class _FixtureAppServer(http.server.ThreadingHTTPServer):
 
     @property
     def port(self) -> int:
-        return int(self.server_address[1])  # pyright: ignore[reportUnknownArgumentType]
+        return int(self.server_address[1])
 
 
 def make_server(host: str = '127.0.0.1', port: int = 0) -> _FixtureAppServer:

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from plugins.target_app import FixtureApp
 
 from partex import cli, engine
 from partex.bundle import MANIFEST_NAME, MAX_CONTENT_BYTES, load_bundle
@@ -250,7 +251,9 @@ def test_import_body_and_cap_handling(tmp_path: Path) -> None:
     assert by_url['https://app.example.test/bin'].http.response.body is None
     assert by_url['https://app.example.test/bin'].http.response.body_note == 'refused'
     assert by_url['https://app.example.test/big'].http.response.body_note == 'truncated'
-    assert len(by_url['https://app.example.test/big'].http.response.body.encode()) == 256 * 1024  # pyright: ignore[reportOptionalMemberAccess]
+    big_body = by_url['https://app.example.test/big'].http.response.body
+    assert big_body is not None
+    assert len(big_body.encode()) == 256 * 1024
 
 
 def test_import_marks_credential_headers_secret(tmp_path: Path) -> None:
@@ -384,10 +387,12 @@ async def test_export_errors(tmp_store: RunStore, tmp_path: Path) -> None:
 # ── live round-trip: test → export-bundle → review ────────────────────────────
 
 
-async def test_live_run_exports_to_a_reviewable_bundle(target_app: object, tmp_store: RunStore, tmp_path: Path) -> None:
+async def test_live_run_exports_to_a_reviewable_bundle(
+    target_app: FixtureApp, tmp_store: RunStore, tmp_path: Path
+) -> None:
     """Live test on the fixture app → export-bundle → passive review over the captures."""
-    base_url = target_app.base_url  # pyright: ignore[reportAttributeAccessIssue]
-    port = target_app.port  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_app.base_url
+    port = target_app.port
     engagement = tmp_path / 'engagement'
     engagement.mkdir()
     (engagement / 'engagement.json').write_text(

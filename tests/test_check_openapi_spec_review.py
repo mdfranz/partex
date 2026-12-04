@@ -1,6 +1,7 @@
 """Tests for the openapi-spec-review passive check (issue #156)."""
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from partex.agent_adapter.skills import skill_text
@@ -35,7 +36,7 @@ def _http_ev(
     *,
     body: str,
     status: int = 200,
-    req_headers: list[tuple[str, str]] = (),  # type: ignore[assignment]
+    req_headers: Sequence[tuple[str, str]] = (),
 ) -> HttpEvidence:
     ev = HttpEvidence(
         id='placeholder',

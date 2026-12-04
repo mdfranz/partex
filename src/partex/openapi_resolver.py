@@ -390,7 +390,7 @@ class _ResolutionState:
 def _build_resolver(doc: Mapping[str, Any]) -> Resolver[Any]:
     """Build a ``referencing`` resolver over *doc* with no external retriever (zero network)."""
     root_resource: Resource[Any] = Resource(contents=doc, specification=_OPENAPI_SPEC)
-    empty: Registry[Any] = Registry()  # pyright: ignore[reportUnknownVariableType]
+    empty: Registry[Any] = Registry()
     registry = empty.with_resource(_ROOT_URI, root_resource)
     try:
         registry = registry.crawl()

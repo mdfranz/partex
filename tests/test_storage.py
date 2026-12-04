@@ -2,8 +2,10 @@
 
 import sqlite3
 import stat
+from collections.abc import Awaitable, Callable
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import anyio
 import pytest
@@ -26,7 +28,7 @@ from partex.models import (
     Verification,
     get_header,
 )
-from partex.storage import SCHEMA_VERSION, RunReader, RunStore, StoreError
+from partex.storage import SCHEMA_VERSION, RunReader, RunState, RunStore, StoreError
 
 # ── builders ──────────────────────────────────────────────────────────────────
 
@@ -88,14 +90,14 @@ def _verification(finding: Finding, verdict: str, *requests: Evidence) -> Verifi
 
 
 async def _run(store: RunStore, **overrides: object) -> str:
-    kwargs: dict[str, object] = {
+    kwargs: dict[str, Any] = {
         'input_kind': 'bundle',
         'input_ref': 'fixtures/bundles/valid',
         'input_sha256': 'a' * 64,
         'engine_version': '0.1.0',
         'selected_checks': ['header-security'],
     } | overrides
-    return await store.create_run(**kwargs)  # pyright: ignore[reportArgumentType]
+    return await store.create_run(**kwargs)
 
 
 def _execute(path: Path, sql: str) -> None:
@@ -129,7 +131,7 @@ async def test_open_creates_versioned_wal_database(tmp_store: RunStore, tmp_stor
 
 
 async def test_connection_pragmas(tmp_store: RunStore):
-    pragmas = await tmp_store._db.run(  # pyright: ignore[reportPrivateUsage]
+    pragmas = await tmp_store._db.run(
         lambda c: [c.execute(f'PRAGMA {p}').fetchone()[0] for p in ('foreign_keys', 'synchronous', 'busy_timeout')]
     )
     assert pragmas == [1, 1, 5000]  # synchronous=NORMAL is 1
@@ -156,12 +158,14 @@ async def test_reopen_keeps_data(tmp_store_path: Path):
 
 @pytest.mark.parametrize('opener', [RunStore.open, RunReader.open])
 @pytest.mark.parametrize('bad_version', [1, 2, 3, 4, 99])
-async def test_unknown_or_older_schema_version_refused(tmp_store_path: Path, opener: object, bad_version: int):
+async def test_unknown_or_older_schema_version_refused(
+    tmp_store_path: Path, opener: Callable[[Path], Awaitable[object]], bad_version: int
+):
     async with await RunStore.open(tmp_store_path):
         pass
     _execute(tmp_store_path, f'PRAGMA user_version = {bad_version}')
     with pytest.raises(StoreError) as exc:
-        await opener(tmp_store_path)  # pyright: ignore[reportUnknownVariableType, reportCallIssue]
+        await opener(tmp_store_path)
     assert exc.value.rule_code == 'store-version'
     assert 'clean-state.sh' in str(exc.value)
     assert 'export-bundle' in str(exc.value)
@@ -188,7 +192,7 @@ async def test_reader_is_read_only(tmp_store: RunStore, tmp_store_path: Path):
     await _run(tmp_store)
     async with await RunReader.open(tmp_store_path) as reader:
         with pytest.raises(sqlite3.OperationalError, match='readonly'):
-            await reader._db.run(lambda c: c.execute("UPDATE runs SET state = 'complete'"))  # pyright: ignore[reportPrivateUsage]
+            await reader._db.run(lambda c: c.execute("UPDATE runs SET state = 'complete'"))
     assert not any(hasattr(RunReader, name) for name in ('create_run', 'commit_passive', 'add_evidence', 'set_state'))
 
 
@@ -215,7 +219,7 @@ async def test_second_writer_lock_timeout_is_a_clear_error(tmp_store_path: Path)
 
 async def test_other_sqlite_errors_propagate(tmp_store: RunStore):
     with pytest.raises(sqlite3.OperationalError, match='syntax'):
-        await tmp_store._db.run(lambda c: c.execute('SELEC 1'))  # pyright: ignore[reportPrivateUsage]
+        await tmp_store._db.run(lambda c: c.execute('SELEC 1'))
 
 
 async def test_concurrent_calls_serialize_on_one_connection(tmp_store: RunStore):
@@ -226,7 +230,7 @@ async def test_concurrent_calls_serialize_on_one_connection(tmp_store: RunStore)
             tg.start_soon(tmp_store.add_evidence, run_id, item)
     stored = await tmp_store.evidence(run_id)
     assert sorted(e.id for e in stored) == sorted(e.id for e in items)
-    seqs = await tmp_store._db.run(  # pyright: ignore[reportPrivateUsage]
+    seqs = await tmp_store._db.run(
         lambda c: [s for (s,) in c.execute('SELECT seq FROM evidence WHERE run_id = ? ORDER BY seq', (run_id,))]
     )
     assert seqs == list(range(20))
@@ -293,17 +297,17 @@ async def test_create_and_list_runs(tmp_store: RunStore):
         (['created'], False),
     ],
 )
-async def test_state_transitions_are_monotonic(tmp_store: RunStore, path: list[str], allowed: bool):
+async def test_state_transitions_are_monotonic(tmp_store: RunStore, path: list[RunState], allowed: bool):
     run_id = await _run(tmp_store)
     *setup, last = path
     for state in setup:
-        await tmp_store.set_state(run_id, state)  # pyright: ignore[reportArgumentType]
+        await tmp_store.set_state(run_id, state)
     if allowed:
-        await tmp_store.set_state(run_id, last)  # pyright: ignore[reportArgumentType]
+        await tmp_store.set_state(run_id, last)
         assert (await tmp_store.get_run(run_id)).state == last
     else:
         with pytest.raises(StoreError) as exc:
-            await tmp_store.set_state(run_id, last)  # pyright: ignore[reportArgumentType]
+            await tmp_store.set_state(run_id, last)
         assert exc.value.rule_code == 'run-state'
 
 
@@ -343,9 +347,9 @@ async def test_requests_spent(tmp_store: RunStore):
         lambda s: s.upsert_coverage('run_nope', []),
     ],
 )
-async def test_unknown_run_id(tmp_store: RunStore, call: object):
+async def test_unknown_run_id(tmp_store: RunStore, call: Callable[[RunStore], Awaitable[object]]):
     with pytest.raises(StoreError) as exc:
-        await call(tmp_store)  # pyright: ignore[reportCallIssue, reportUnknownVariableType]
+        await call(tmp_store)
     assert exc.value.rule_code == 'run-not-found'
 
 
@@ -364,7 +368,7 @@ async def test_commit_passive_is_atomic_and_ordered(tmp_store: RunStore):
     run = await tmp_store.get_run(run_id)
     assert (run.state, run.findings_count) == ('checks_complete', 2)
     assert run.ended_at is not None
-    stored_keys = await tmp_store._db.run(  # pyright: ignore[reportPrivateUsage]
+    stored_keys = await tmp_store._db.run(
         lambda c: [
             k for (k,) in c.execute('SELECT finding_key FROM findings WHERE run_id = ? ORDER BY rowid', (run_id,))
         ]
@@ -451,7 +455,7 @@ async def test_duplicate_finding_is_a_store_integrity_error(tmp_store: RunStore)
 
 
 def test_a_failed_rollback_does_not_hide_the_original_error():
-    from partex.storage import _transaction  # pyright: ignore[reportPrivateUsage]
+    from partex.storage import _transaction
 
     class _Conn:
         def __init__(self) -> None:
@@ -467,7 +471,7 @@ def test_a_failed_rollback_does_not_hide_the_original_error():
 
     conn = _Conn()
     with pytest.raises(ValueError, match='the real problem') as exc:
-        _transaction(conn, fail)  # pyright: ignore[reportArgumentType]
+        _transaction(conn, fail)  # ty: ignore[invalid-argument-type]  # duck-typed connection double
     assert conn.statements == ['BEGIN IMMEDIATE', 'ROLLBACK']
     assert any('ROLLBACK also failed' in note for note in exc.value.__notes__)
 
@@ -567,7 +571,7 @@ async def test_record_engagement_is_idempotent(tmp_store: RunStore):
     first = await tmp_store.record_engagement(engagement)
     assert first == await tmp_store.record_engagement(engagement)
     assert first.startswith('eng_')
-    rows = await tmp_store._db.run(lambda c: c.execute('SELECT id, operator FROM engagements').fetchall())  # pyright: ignore[reportPrivateUsage]
+    rows = await tmp_store._db.run(lambda c: c.execute('SELECT id, operator FROM engagements').fetchall())
     assert rows == [(first, 'op')]
 
 
@@ -646,7 +650,9 @@ async def test_coverage_upsert(tmp_store: RunStore):
         ("UPDATE runs SET selected_checks = '[1]'", lambda s, r: s.list_runs()),
     ],
 )
-async def test_schema_drift_is_a_load_error(tmp_store: RunStore, tmp_store_path: Path, sql: str, read: object):
+async def test_schema_drift_is_a_load_error(
+    tmp_store: RunStore, tmp_store_path: Path, sql: str, read: Callable[[RunReader, str], Awaitable[object]]
+):
     run_id = await _run(tmp_store, scope_snapshot=Scope(hosts=['h'], ports=[]))
     item = _http()
     await tmp_store.commit_passive(run_id, [item], [_finding(item)])
@@ -654,7 +660,7 @@ async def test_schema_drift_is_a_load_error(tmp_store: RunStore, tmp_store_path:
 
     async with await RunReader.open(tmp_store_path) as reader:
         with pytest.raises(StoreError) as exc:
-            await read(reader, run_id)  # pyright: ignore[reportCallIssue, reportUnknownVariableType]
+            await read(reader, run_id)
     assert exc.value.rule_code == 'store-load'
 
 
@@ -699,8 +705,8 @@ async def test_amend_scope_writes_snapshot_and_audit_together_or_not_at_all(tmp_
 # ── web_research (#113) and the additive v2 -> v3 migration ────────────────────
 
 
-def _research_kwargs(**overrides: object) -> dict[str, object]:
-    kwargs: dict[str, object] = {
+def _research_kwargs(**overrides: object) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
         'query': 'nginx 1.24.0 cve',
         'provider': 'google-cloud',
         'model': 'google-cloud:gemini-test',
@@ -716,7 +722,7 @@ def _research_kwargs(**overrides: object) -> dict[str, object]:
 
 async def test_web_research_round_trip_and_linked_audit_row(tmp_store: RunStore):
     run_id = await _run(tmp_store)
-    research_id = await tmp_store.add_web_research(run_id, **_research_kwargs())  # pyright: ignore[reportArgumentType]
+    research_id = await tmp_store.add_web_research(run_id, **_research_kwargs())
     assert research_id.startswith('wr_')
 
     (entry,) = await tmp_store.web_research(run_id)
@@ -739,6 +745,6 @@ async def test_web_research_round_trip_and_linked_audit_row(tmp_store: RunStore)
 
 async def test_web_research_ids_never_resolve_across_runs(tmp_store: RunStore):
     first, second = await _run(tmp_store), await _run(tmp_store)
-    research_id = await tmp_store.add_web_research(first, **_research_kwargs())  # pyright: ignore[reportArgumentType]
+    research_id = await tmp_store.add_web_research(first, **_research_kwargs())
     assert await tmp_store.get_web_research(second, research_id) is None
     assert await tmp_store.web_research(second) == []

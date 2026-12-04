@@ -240,7 +240,7 @@ class DecisionResult:
 
 def _choice_annotation(options: Mapping[str, str]) -> Any:
     """Build ``Annotated[Literal['a'], Field(...)] | ...`` so pydantic-ai emits a ``ChoiceQuestion``."""
-    variants = [Annotated[Literal[label], Field(description=desc)] for label, desc in options.items()]
+    variants = [Annotated[Literal[label], Field(description=desc)] for label, desc in options.items()]  # ty: ignore[invalid-type-form]
     annotation: Any = variants[0]
     for variant in variants[1:]:
         annotation = annotation | variant

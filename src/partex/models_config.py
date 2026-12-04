@@ -168,7 +168,7 @@ def resolve_model(model: str, *, gateway_route: str | None = None) -> Model | st
 
     from pydantic_ai.exceptions import UserError
     from pydantic_ai.models.openai import OpenAIChatModel
-    from pydantic_ai.providers.gateway import gateway_provider  # pyright: ignore[reportUnknownVariableType]
+    from pydantic_ai.providers.gateway import gateway_provider
 
     normalize_gateway_base_url(route)
     try:
@@ -179,9 +179,9 @@ def resolve_model(model: str, *, gateway_route: str | None = None) -> Model | st
 
 
 def _default_adc_loader() -> tuple[Any, str | None]:
-    import google.auth  # pyright: ignore[reportMissingTypeStubs]
+    import google.auth
 
-    return google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    return google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
 
 
 def resolve_search_model(
@@ -265,7 +265,7 @@ def resolve_search_model(
             f'GOOGLE_CLOUD_PROJECT is required for --search-model {normalized!r} '
             '(uses Google Application Default Credentials, no API key)'
         )
-    from google.auth.exceptions import GoogleAuthError  # pyright: ignore[reportMissingTypeStubs]
+    from google.auth.exceptions import GoogleAuthError
 
     location = (environ.get('GOOGLE_CLOUD_LOCATION') or '').strip() or DEFAULT_GOOGLE_CLOUD_LOCATION
     loader = _default_adc_loader if adc_loader is None else adc_loader

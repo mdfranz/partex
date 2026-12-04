@@ -347,7 +347,7 @@ def test_session_key_uses_real_url_not_scrubbed_display() -> None:
 
 async def test_terminal_asker_scrubs_url_in_both_held_text_and_question(monkeypatch: pytest.MonkeyPatch) -> None:
     """Raw engagement secrets never reach the ``AskUserRequest`` question text or the ``held`` Rich ``Text`` (#260)."""
-    from pydantic_ai_pax.builtin_plugins.ask_user_menu import (  # pyright: ignore[reportMissingTypeStubs]
+    from pydantic_ai_pax.builtin_plugins.ask_user_menu import (
         TerminalAnswerer,
     )
 
@@ -445,7 +445,7 @@ def test_only_an_explicit_approve_option_approves(response: AskUserResponse, exp
 
 def test_terminal_asker_matches_the_pinned_pax_answerer_api() -> None:
     """``terminal_asker`` subclasses ``TerminalAnswerer`` and calls its private ``_ask``; check both still exist."""
-    from pydantic_ai_pax.builtin_plugins.ask_user_menu import (  # pyright: ignore[reportMissingTypeStubs]
+    from pydantic_ai_pax.builtin_plugins.ask_user_menu import (
         TerminalAnswerer,
     )
 
@@ -477,7 +477,7 @@ async def test_the_plugin_binds_the_picker_only_with_a_terminal(
     async with live_session(_engagement_dir(tmp_path, target_server), tmp_store, authorized=True) as session:
         token = current_control.set(ScopeControl(session, write_gate=gate))
         try:
-            ScopePlugin(_Host(terminal), None).get_capabilities()  # pyright: ignore[reportArgumentType]
+            ScopePlugin(_Host(terminal), None).get_capabilities()  # ty: ignore[invalid-argument-type]
         finally:
             current_control.reset(token)
     assert (gate.ask is not None) is terminal

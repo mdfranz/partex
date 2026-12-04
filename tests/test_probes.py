@@ -200,8 +200,8 @@ def test_candidates_never_carry_captured_credentials(tmp_path: Path) -> None:
 
 async def test_exported_run_seeds_a_second_engagement(target_app: Any, tmp_store: RunStore, tmp_path: Path) -> None:
     """Live test → export-bundle (#28) → seed a new engagement → reach the discovered routes."""
-    base_url = target_app.base_url  # pyright: ignore[reportUnknownMemberType]
-    port = target_app.port  # pyright: ignore[reportUnknownMemberType]
+    base_url = target_app.base_url
+    port = target_app.port
     first = await engine.run_test(
         engagement_dir(tmp_path / 'one', base_url, port),
         tmp_store,
@@ -238,8 +238,8 @@ async def test_exported_run_seeds_a_second_engagement(target_app: Any, tmp_store
 async def test_seeding_ends_cleanly_when_the_budget_runs_out(
     target_app: Any, tmp_store: RunStore, tmp_path: Path
 ) -> None:
-    base_url = target_app.base_url  # pyright: ignore[reportUnknownMemberType]
-    port = target_app.port  # pyright: ignore[reportUnknownMemberType]
+    base_url = target_app.base_url
+    port = target_app.port
     seed_bundle = write_bundle(
         tmp_path / 'bundle',
         [make_exchange(f'{base_url}/path{i}') for i in range(5)],
@@ -259,8 +259,8 @@ async def test_seeding_ends_cleanly_when_the_budget_runs_out(
 
 async def test_passive_checks_review_seeded_evidence(target_app: Any, tmp_store: RunStore, tmp_path: Path) -> None:
     """#51 made live runs passive-reviewed: seeded exchanges must reach the passive checks."""
-    base_url = target_app.base_url  # pyright: ignore[reportUnknownMemberType]
-    port = target_app.port  # pyright: ignore[reportUnknownMemberType]
+    base_url = target_app.base_url
+    port = target_app.port
     seed_bundle = write_bundle(
         tmp_path / 'bundle',
         [make_exchange(f'{base_url}/'), make_exchange(f'{base_url}/robots.txt')],
@@ -276,7 +276,7 @@ async def test_passive_checks_review_seeded_evidence(target_app: Any, tmp_store:
     assert result.seeded_count == 2
     xcto = [f for f in result.findings if f.title == 'Missing X-Content-Type-Options header']
     assert xcto, 'the fixture app sends no X-Content-Type-Options; the seeded paths must be flagged'
-    evidence = {item.id for item in await tmp_store.evidence(result.run_id)}  # pyright: ignore[reportUnknownMemberType]
+    evidence = {item.id for item in await tmp_store.evidence(result.run_id)}
     assert set(xcto[0].evidence_ids) <= evidence
 
 
@@ -284,8 +284,8 @@ async def test_seeded_requests_never_carry_captured_secrets(
     target_app: Any, tmp_store: RunStore, tmp_path: Path
 ) -> None:
     """The acceptance pin: a bundle full of credentials seeds a run that transmits none of them."""
-    base_url = target_app.base_url  # pyright: ignore[reportUnknownMemberType]
-    port = target_app.port  # pyright: ignore[reportUnknownMemberType]
+    base_url = target_app.base_url
+    port = target_app.port
     exchanges = [
         make_exchange(
             f'{base_url}/',
@@ -311,8 +311,8 @@ async def test_seeded_requests_never_carry_captured_secrets(
 
 
 async def test_a_bad_seed_bundle_fails_the_run_as_invalid(target_app: Any, tmp_store: RunStore, tmp_path: Path) -> None:
-    base_url = target_app.base_url  # pyright: ignore[reportUnknownMemberType]
-    port = target_app.port  # pyright: ignore[reportUnknownMemberType]
+    base_url = target_app.base_url
+    port = target_app.port
     broken = tmp_path / 'broken-bundle'
     broken.mkdir()
     (broken / MANIFEST_NAME).write_text('not json')
@@ -337,8 +337,8 @@ async def test_agent_bundle_exposes_the_surface_read_only(
     """The session gets the plan as context + an audit row; nothing is sent automatically."""
     import partex.agent_adapter
 
-    base_url = target_app.base_url  # pyright: ignore[reportUnknownMemberType]
-    port = target_app.port  # pyright: ignore[reportUnknownMemberType]
+    base_url = target_app.base_url
+    port = target_app.port
     # A path the active check never probes, so any request to it could only come from auto-seeding.
     seeded_path = f'{base_url}/seeded-by-nobody'
     seed_bundle = write_bundle(tmp_path / 'bundle', [make_exchange(seeded_path)])

@@ -85,7 +85,7 @@ def build_reviewer_agent(
     )
 
     @agent.instructions
-    async def run_context(ctx: RunContext[ReviewDeps]) -> str:  # pyright: ignore[reportUnusedFunction]
+    async def run_context(ctx: RunContext[ReviewDeps]) -> str:
         run = await ctx.deps.reader.get_run(ctx.deps.run_id)
         return (
             f'Run under review: {run.id} ({run.state}); input {run.input_kind}; '

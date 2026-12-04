@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from pydantic_ai import Agent
-from test_js_analysis import _scripted, _tool_returns  # pyright: ignore[reportPrivateUsage]
+from test_js_analysis import _scripted, _tool_returns
 
 from partex.agent_adapter import TesterDeps, build_tester_agent
 from partex.engine import DEFAULT_AGENT_CHECKS, DISCOVERY_CHECKS, live_session

@@ -265,13 +265,13 @@ architectural boundaries in §2 are unchanged (`agent_adapter` is still the only
   the locked set is a reviewed `uv.lock` addition (`pyyaml` for skill/OpenAPI YAML, `referencing`
   for OpenAPI `$ref` resolution #153, `tree-sitter` + `tree-sitter-javascript` for non-executing
   JS AST analysis #69; `DEPS.md` documents why JWT crafting and RFC 6265 cookie parsing remain
-  stdlib/in-package). Dev dependencies: `pytest`, `anyio`, `ruff`, `pyright`, `inline-snapshot`,
+  stdlib/in-package). Dev dependencies: `pytest`, `anyio`, `ruff`, `ty`, `inline-snapshot`,
   plus `coverage`/`pytest-cov` (the 100% branch target); `capfire` (`logfire.testing`) and
   `InMemorySpanExporter` come from the locked `logfire-sdk`/`opentelemetry-sdk` wheels. The M7
   browser harness adds lockfile-pinned `playwright` (fallback: `websockets` for capture-only raw
   CDP) as the scheduled post-M6 addition.
-- Tooling conventions: ruff with single quotes and 120-column lines, pyright
-  strict, `anyio_mode = "auto"`, coverage target 100% branch with narrow pragmas on true I/O
+- Tooling conventions: ruff with single quotes and 120-column lines, ty
+  (warnings are errors), `anyio_mode = "auto"`, coverage target 100% branch with narrow pragmas on true I/O
   edges.
 
 ## 4. Inputs: engagements and bundles
@@ -1404,7 +1404,7 @@ client-issued ones.
 ## 14. Test strategy
 
 - **Stack**: pytest + anyio pytest plugin (`anyio_mode = "auto"`), inline-snapshot, ruff +
-  pyright strict, 100% branch coverage target with audited pragmas.
+  ty (warnings are errors), 100% branch coverage target with audited pragmas.
 - **Network and telemetry blocking**: a session fixture configures
   `logfire.configure(send_to_logfire=False)` (exposing `capfire` / `InMemorySpanExporter` for
   span assertions) and fails any socket connect to a non-loopback address, so the suite is

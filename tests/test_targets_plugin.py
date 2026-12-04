@@ -805,7 +805,7 @@ async def test_live_session_targets_control_updates_on_probe_check_and_scope_imp
         control = TargetsControl.for_session(session)
         token = current_targets.set(control)
         try:
-            plugin = TargetsPlugin.from_host(_FakeHost())  # pyright: ignore[reportArgumentType]
+            plugin = TargetsPlugin.from_host(_FakeHost())  # ty: ignore[invalid-argument-type]
             assert plugin.get_capabilities() == ()
             (cmd,) = plugin.get_commands()
             (seg,) = plugin.get_status_segments()
@@ -861,7 +861,7 @@ async def test_chat_reader_targets_control_is_read_only(tmp_store: RunStore, tmp
         control = await TargetsControl.for_reader(reader, run_id)
         token = current_targets.set(control)
         try:
-            plugin = TargetsPlugin.from_host(_FakeHost())  # pyright: ignore[reportArgumentType]
+            plugin = TargetsPlugin.from_host(_FakeHost())  # ty: ignore[invalid-argument-type]
             assert plugin.get_capabilities() == ()
             (seg,) = plugin.get_status_segments()
             assert _text(seg()).startswith('targets: 1/1 up, ')
@@ -887,7 +887,7 @@ async def test_standalone_targets_plugin_reads_configured_or_env_db(
     await tmp_store.aclose()
 
     assert current_targets.get() is None
-    plugin = TargetsPlugin(_FakeHost(), TargetsPluginSettings(db=str(db_path)))  # pyright: ignore[reportArgumentType]
+    plugin = TargetsPlugin(_FakeHost(), TargetsPluginSettings(db=str(db_path)))  # ty: ignore[invalid-argument-type]
     assert plugin.get_capabilities() == ()
     assert plugin.get_status_segments() == ()
     (cmd,) = plugin.get_commands()
@@ -897,11 +897,11 @@ async def test_standalone_targets_plugin_reads_configured_or_env_db(
 
     # PARTEX_DB fallback and missing DB handling.
     monkeypatch.setenv('PARTEX_DB', str(db_path))
-    env_plugin = TargetsPlugin.from_host(_FakeHost())  # pyright: ignore[reportArgumentType]
+    env_plugin = TargetsPlugin.from_host(_FakeHost())  # ty: ignore[invalid-argument-type]
     assert f'http://127.0.0.1:{target_app.port}' in await _invoke(env_plugin.get_commands()[0], [])
 
     missing_plugin = TargetsPlugin(
-        _FakeHost(),  # pyright: ignore[reportArgumentType]
+        _FakeHost(),  # ty: ignore[invalid-argument-type]
         TargetsPluginSettings(db=str(tmp_path / 'missing.db')),
     )
     assert 'Could not read' in await _invoke(missing_plugin.get_commands()[0], [])

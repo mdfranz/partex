@@ -17,7 +17,7 @@ def _completed(returncode: int = 0, stdout: str = '', stderr: str = '') -> subpr
 def _patch(monkeypatch: pytest.MonkeyPatch, *, on_path: set[str], result: Any = None, system: str = 'Linux') -> None:
     monkeypatch.setattr(sandboxes.shutil, 'which', lambda name: f'/usr/bin/{name}' if name in on_path else None)
     monkeypatch.setattr(sandboxes.platform, 'system', lambda: system)
-    monkeypatch.setattr(sandboxes.subprocess, 'run', lambda argv, **kwargs: result)  # pyright: ignore[reportUnknownLambdaType]
+    monkeypatch.setattr(sandboxes.subprocess, 'run', lambda argv, **kwargs: result)
 
 
 def test_monty_is_available_here() -> None:

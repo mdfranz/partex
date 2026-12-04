@@ -12,6 +12,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
+from plugins.target_app import FixtureApp
 
 from partex.checks.version_disclosure import version_disclosure_check
 from partex.engine import run_test
@@ -24,28 +25,28 @@ _TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py
 
 
 @pytest.fixture
-def target_app() -> Iterator[object]:
+def target_app() -> Iterator[FixtureApp]:
     """The fixture app on an ephemeral port; toggle ``server.hardened`` to fix the target."""
     spec = importlib.util.spec_from_file_location('partex_fixture_target_app_verify', _TARGET_APP)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    server = module.make_server()  # pyright: ignore[reportAttributeAccessIssue]
-    thread = module.serve_thread(server)  # pyright: ignore[reportAttributeAccessIssue]
+    server = module.make_server()
+    thread = module.serve_thread(server)
     try:
         yield server
     finally:
-        server.shutdown()  # pyright: ignore[reportAttributeAccessIssue]
-        server.server_close()  # pyright: ignore[reportAttributeAccessIssue]
+        server.shutdown()
+        server.server_close()
         thread.join(timeout=5)
 
 
-async def make_run(tmp_path: Path, store: RunStore, server: object, **scope: object) -> tuple[str, list[Finding]]:
+async def make_run(tmp_path: Path, store: RunStore, server: FixtureApp, **scope: object) -> tuple[str, list[Finding]]:
     """Run the live probe against the fixture app and return (run_id, findings)."""
     import json
 
-    port = server.port  # pyright: ignore[reportAttributeAccessIssue]
-    base_url = server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    port = server.port
+    base_url = server.base_url
     scope_data: dict[str, object] = {
         'hosts': ['127.0.0.1'],
         'path_prefixes': ['/'],
@@ -85,7 +86,7 @@ def error_finding(findings: list[Finding]) -> Finding:
 # ── confirmed: the banner still reproduces ────────────────────────────────────
 
 
-async def test_banner_finding_verifies_confirmed(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+async def test_banner_finding_verifies_confirmed(target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore) -> None:
     run_id, findings = await make_run(tmp_path, tmp_store, target_app)
     result = await run_verification(run_id, banner_finding(findings).id, tmp_store, authorized=True)
     assert result.verdict == 'confirmed'
@@ -104,7 +105,9 @@ async def test_banner_finding_verifies_confirmed(target_app: object, tmp_path: P
         assert await tmp_store.get_evidence(run_id, evidence_id) is not None
 
 
-async def test_error_page_finding_verifies_confirmed(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+async def test_error_page_finding_verifies_confirmed(
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
+) -> None:
     run_id, findings = await make_run(tmp_path, tmp_store, target_app)
     result = await run_verification(run_id, error_finding(findings).id, tmp_store, authorized=True)
     assert result.verdict == 'confirmed'
@@ -114,9 +117,11 @@ async def test_error_page_finding_verifies_confirmed(target_app: object, tmp_pat
 # ── not_reproduced: the hardened variant fixed the leak ──────────────────────
 
 
-async def test_hardened_target_yields_not_reproduced(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+async def test_hardened_target_yields_not_reproduced(
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
+) -> None:
     run_id, findings = await make_run(tmp_path, tmp_store, target_app)
-    target_app.hardened = True  # pyright: ignore[reportAttributeAccessIssue]
+    target_app.hardened = True
     result = await run_verification(run_id, banner_finding(findings).id, tmp_store, authorized=True)
     assert result.verdict == 'not_reproduced'
     assert result.finding_status == 'verification_failed'
@@ -131,11 +136,11 @@ async def test_hardened_target_yields_not_reproduced(target_app: object, tmp_pat
 
 
 async def test_unreachable_target_is_inconclusive_and_keeps_status(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     run_id, findings = await make_run(tmp_path, tmp_store, target_app)
-    target_app.shutdown()  # pyright: ignore[reportAttributeAccessIssue]
-    target_app.server_close()  # pyright: ignore[reportAttributeAccessIssue]
+    target_app.shutdown()
+    target_app.server_close()
     result = await run_verification(run_id, banner_finding(findings).id, tmp_store, authorized=True)
     assert result.verdict == 'inconclusive'
     assert result.finding_status == 'reported'  # the skill's replay table: inconclusive stays reported
@@ -148,21 +153,21 @@ async def test_unreachable_target_is_inconclusive_and_keeps_status(
 # ── Gates and errors ─────────────────────────────────────────────────────────
 
 
-async def test_verify_requires_authorized(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+async def test_verify_requires_authorized(target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore) -> None:
     run_id, findings = await make_run(tmp_path, tmp_store, target_app)
     with pytest.raises(ValidationFailed) as excinfo:
         await run_verification(run_id, banner_finding(findings).id, tmp_store, authorized=False)
     assert excinfo.value.rule_code == 'unauthorized'
-    assert len(target_app.requests) == 3  # pyright: ignore[reportAttributeAccessIssue] — only the probes ran
+    assert len(target_app.requests) == 3  # only the probes ran
 
 
-async def test_unknown_finding_errors(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+async def test_unknown_finding_errors(target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore) -> None:
     run_id, _ = await make_run(tmp_path, tmp_store, target_app)
     with pytest.raises(PartexError, match='not found'):
         await run_verification(run_id, 'fn_missing', tmp_store, authorized=True)
 
 
-async def test_recipeless_check_is_reported_only(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+async def test_recipeless_check_is_reported_only(target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore) -> None:
     run_id, findings = await make_run(tmp_path, tmp_store, target_app)
     original = banner_finding(findings)
 
@@ -179,7 +184,7 @@ async def test_recipeless_check_is_reported_only(target_app: object, tmp_path: P
 
 
 async def test_runner_hands_every_replay_to_the_matcher(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     """Every captured replay reaches ``verify_match_all`` — the verdict never rests on the lead alone (#176)."""
     run_id, findings = await make_run(tmp_path, tmp_store, target_app)
@@ -212,7 +217,7 @@ async def test_runner_hands_every_replay_to_the_matcher(
 
 
 async def test_checks_without_verify_match_all_keep_single_replay_semantics(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     """A check predating the multi-replay seam is matched on its first replay, as before (#176)."""
     run_id, findings = await make_run(tmp_path, tmp_store, target_app)
@@ -243,7 +248,9 @@ async def test_checks_without_verify_match_all_keep_single_replay_semantics(
     assert len(old_style.matched) == 1  # the fallback still matches — once, on the first replay
 
 
-async def test_replay_runs_inside_the_recorded_scope(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+async def test_replay_runs_inside_the_recorded_scope(
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
+) -> None:
     """The engagement on disk can change; the replay still honors the snapshot."""
     import json
 

@@ -33,7 +33,7 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
         self._handle()
 
     def _handle(self) -> None:
-        server = cast('_FixtureServer', self.server)
+        server = cast('FixtureServer', self.server)
         length = int(self.headers.get('content-length') or 0)
         request_body = self.rfile.read(length).decode('utf-8', errors='replace') if length else ''
         server.requests.append(
@@ -87,11 +87,11 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
         pass  # keep test output clean
 
 
-class _FixtureServer(http.server.ThreadingHTTPServer):
+class FixtureServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, *args: object) -> None:
-        super().__init__(*args)  # pyright: ignore[reportUnknownMemberType, reportArgumentType]
+    def __init__(self, server_address: tuple[str, int], handler: type[http.server.BaseHTTPRequestHandler]) -> None:
+        super().__init__(server_address, handler)
         self.requests: list[dict[str, str]] = []
 
     @property
@@ -102,13 +102,13 @@ class _FixtureServer(http.server.ThreadingHTTPServer):
     @property
     def port(self) -> int:
         port = self.server_address[1]
-        return int(port)  # pyright: ignore[reportUnknownArgumentType]
+        return int(port)
 
 
 @pytest.fixture
-def target_server() -> Iterator[_FixtureServer]:
+def target_server() -> Iterator[FixtureServer]:
     """A running fixture target on 127.0.0.1 with an ephemeral port."""
-    server = _FixtureServer(('127.0.0.1', 0), _FixtureHandler)
+    server = FixtureServer(('127.0.0.1', 0), _FixtureHandler)
     thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
     thread.start()
     try:

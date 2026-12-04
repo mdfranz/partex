@@ -194,13 +194,13 @@ def terminal_asker(host: Any) -> Asker:
     inline picker and terminal hand-off as ``ask_user``. ``pydantic-ai-pax`` is locked in ``uv.lock``;
     ``tests/test_write_approval.py`` fails loudly if a bump changes the API this relies on.
     """
-    from pydantic_ai_pax.builtin_plugins.ask_user_menu import TerminalAnswerer  # pyright: ignore[reportMissingTypeStubs]
+    from pydantic_ai_pax.builtin_plugins.ask_user_menu import TerminalAnswerer
 
-    class _WriteAnswerer(TerminalAnswerer):  # pyright: ignore[reportUntypedBaseClass]
+    class _WriteAnswerer(TerminalAnswerer):
         async def ask_write(self, action: WriteAction) -> AskUserResponse:
             held = Text('http_request waits for approval to send a state-changing request:\n')
             held.append(action.describe())
-            return await self._ask(approval_request(action, f'write-{id(action):x}'), held=held)  # pyright: ignore[reportUnknownMemberType]
+            return await self._ask(approval_request(action, f'write-{id(action):x}'), held=held)
 
     answerer = _WriteAnswerer(full_screen=host.full_screen, console=host.console)
 

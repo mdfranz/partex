@@ -6,15 +6,15 @@ from pathlib import Path
 import pytest
 
 from partex.export import export_run_data
-from partex.models import Finding
+from partex.models import Finding, Severity
 from partex.report import build_report_payload, gather_report_payload, render_report_text
-from partex.storage import RunRecord, RunStore, ToolCallRecord
+from partex.storage import RunRecord, RunState, RunStore, ToolCallRecord
 
 
 def _run(
     run_id: str,
     *,
-    state: str = 'checks_complete',
+    state: RunState = 'checks_complete',
     created_at: str,
     requests_spent: int = 0,
     model: str | None = 'm',
@@ -25,7 +25,7 @@ def _run(
     return RunRecord(
         id=run_id,
         created_at=created_at,
-        state=state,  # pyright: ignore[reportArgumentType]
+        state=state,
         input_kind='engagement',
         input_ref='eng',
         input_sha256='sha',
@@ -43,12 +43,12 @@ def _run(
     )
 
 
-def _finding(fid: str, check_id: str, severity: str) -> Finding:
+def _finding(fid: str, check_id: str, severity: Severity) -> Finding:
     return Finding(
         id=fid,
         check_id=check_id,
         check_version='1.0',
-        severity=severity,  # pyright: ignore[reportArgumentType]
+        severity=severity,
         subject=f'test:{fid}',
         title=fid,
         description='d',

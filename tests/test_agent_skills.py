@@ -88,7 +88,7 @@ async def test_catalog_lists_descriptions_and_loading_discloses_the_playbook(
 
 
 def test_agents_run_without_any_skills() -> None:
-    tools = set(build_reviewer_agent('test')._function_toolset.tools)  # pyright: ignore[reportPrivateUsage]
+    tools = set(build_reviewer_agent('test')._function_toolset.tools)
     assert 'load_capability' not in tools  # nothing deferred: no catalog, no load tool
     build_tester_agent('test', skills=[])
 

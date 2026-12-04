@@ -72,8 +72,8 @@ def write_bundle(root: Path, exchanges: Sequence[HttpEvidence]) -> Path:
 
 def engagement_dir(tmp_path: Path, server: Any, *, roles: bool = True, **scope: object) -> Path:
     """A dynamic fixture engagement pointing at the ephemeral fixture app, optionally with roles."""
-    port = server.port  # pyright: ignore[reportAttributeAccessIssue]
-    base_url = server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    port = server.port
+    base_url = server.base_url
     scope_data: dict[str, object] = {
         'hosts': ['127.0.0.1'],
         'path_prefixes': ['/'],
@@ -339,7 +339,7 @@ async def test_live_run_finds_broken_boundaries_and_exonerates_enforced_ones(
 ) -> None:
     monkeypatch.setenv('PARTEX_CRED_OWNER', 'owner-secret-token')
     monkeypatch.setenv('PARTEX_CRED_GUEST', 'guest-secret-token')
-    base_url = target_app.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_app.base_url
     seed_bundle = write_bundle(
         tmp_path / 'bundle',
         [
@@ -377,7 +377,7 @@ async def test_live_run_finds_broken_boundaries_and_exonerates_enforced_ones(
 async def test_no_second_role_marks_candidates_needs_follow_up(
     target_app: Any, tmp_store: RunStore, tmp_path: Path
 ) -> None:
-    base_url = target_app.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_app.base_url
     seed_bundle = write_bundle(tmp_path / 'bundle', [make_exchange(f'{base_url}/api/orders/1')])
     result = await run_test(
         engagement_dir(tmp_path / 'eng', target_app, roles=False),
@@ -392,7 +392,7 @@ async def test_no_second_role_marks_candidates_needs_follow_up(
 
 
 async def test_no_object_traffic_is_missing_evidence(target_app: Any, tmp_store: RunStore, tmp_path: Path) -> None:
-    base_url = target_app.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_app.base_url
     seed_bundle = write_bundle(tmp_path / 'bundle', [make_exchange(f'{base_url}/account')])
     result = await run_test(
         engagement_dir(tmp_path / 'eng', target_app, roles=False),

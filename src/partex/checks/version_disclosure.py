@@ -304,7 +304,7 @@ class VersionDisclosureCheck:
             CoverageEntry(
                 surface=surface,
                 risk_area=ERROR_PAGE_RISK,
-                outcome=outcome,  # pyright: ignore[reportArgumentType]
+                outcome=outcome,
                 source='check_observed',
                 evidence_ids=[probe.id],
                 reason=reason,
