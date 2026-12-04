@@ -11,8 +11,10 @@ import json
 import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from types import ModuleType
 
 import pytest
+from plugins.target_app import FixtureApp
 
 from partex.checks import TargetClient
 from partex.engine import (
@@ -33,7 +35,7 @@ from partex.storage import RunStore
 _TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
 
 
-def _load_target_app() -> object:
+def _load_target_app() -> ModuleType:
     spec = importlib.util.spec_from_file_location('partex_fixture_target_app', _TARGET_APP)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -42,23 +44,23 @@ def _load_target_app() -> object:
 
 
 @pytest.fixture
-def target_app() -> Iterator[object]:
+def target_app() -> Iterator[FixtureApp]:
     """The deliberately vulnerable fixture app on an ephemeral localhost port."""
     app = _load_target_app()
-    server = app.make_server()  # pyright: ignore[reportAttributeAccessIssue]
-    thread = app.serve_thread(server)  # pyright: ignore[reportAttributeAccessIssue]
+    server = app.make_server()
+    thread = app.serve_thread(server)
     try:
         yield server
     finally:
-        server.shutdown()  # pyright: ignore[reportAttributeAccessIssue]
-        server.server_close()  # pyright: ignore[reportAttributeAccessIssue]
+        server.shutdown()
+        server.server_close()
         thread.join(timeout=5)
 
 
-def engagement_dir(tmp_path: Path, server: object, **scope: object) -> Path:
+def engagement_dir(tmp_path: Path, server: FixtureApp, **scope: object) -> Path:
     """Write a dynamic fixture engagement pointing at *server*'s ephemeral port."""
-    port = server.port  # pyright: ignore[reportAttributeAccessIssue]
-    base_url = server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    port = server.port
+    base_url = server.base_url
     scope_data: dict[str, object] = {
         'hosts': ['127.0.0.1'],
         'path_prefixes': ['/'],
@@ -100,7 +102,7 @@ def test_select_live_accepts_passive_and_active_and_rejects_unknown() -> None:
     class Active:
         check_id = 'a'
 
-        async def probe(self, evidence: object, client: object) -> list[object]:
+        async def probe(self, evidence: object, client: TargetClient) -> list[object]:
             return []
 
     registry = {'p': Passive(), 'a': Active(), 'neither': object()}
@@ -125,7 +127,9 @@ def test_default_live_checks_are_every_passive_check_plus_version_disclosure() -
     assert 'js-analysis' in defaults
 
 
-async def test_selection_is_ordered_and_deduplicated(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+async def test_selection_is_ordered_and_deduplicated(
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
+) -> None:
     order: list[str] = []
 
     class ProbeCounter:
@@ -137,7 +141,7 @@ async def test_selection_is_ordered_and_deduplicated(target_app: object, tmp_pat
         def applies_to(self, evidence: Sequence[object]) -> bool:
             return True
 
-        async def probe(self, evidence: Sequence[object], client: object) -> list[object]:
+        async def probe(self, evidence: Sequence[object], client: TargetClient) -> list[object]:
             order.append(self.check_id)
             return []
 
@@ -165,13 +169,13 @@ async def test_selection_is_ordered_and_deduplicated(target_app: object, tmp_pat
 
 
 async def test_missing_authorized_flag_fails_before_any_socket(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     directory = engagement_dir(tmp_path, target_app)
     result = await run_test(directory, tmp_store, ['version-disclosure'], authorized=False)
     assert result.state == 'invalid'
     assert result.rule_code == 'unauthorized'
-    assert target_app.requests == []  # pyright: ignore[reportAttributeAccessIssue]
+    assert target_app.requests == []
 
 
 async def test_out_of_scope_base_url_is_invalid_before_any_socket(tmp_path: Path, tmp_store: RunStore) -> None:
@@ -184,7 +188,7 @@ async def test_out_of_scope_base_url_is_invalid_before_any_socket(tmp_path: Path
 
 
 async def test_missing_credential_aborts_before_any_socket(
-    target_app: object, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv('PARTEX_CRED_SESSION', raising=False)
     directory = engagement_dir(tmp_path, target_app)
@@ -195,13 +199,15 @@ async def test_missing_credential_aborts_before_any_socket(
     result = await run_test(directory, tmp_store, ['version-disclosure'], authorized=True)
     assert result.state == 'invalid'
     assert result.rule_code == 'credential-missing'
-    assert target_app.requests == []  # pyright: ignore[reportAttributeAccessIssue]
+    assert target_app.requests == []
 
 
 # ── The live path itself ──────────────────────────────────────────────────────
 
 
-async def test_run_test_finds_banner_and_stack_trace(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+async def test_run_test_finds_banner_and_stack_trace(
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
+) -> None:
     directory = engagement_dir(tmp_path, target_app)
     result = await run_test(directory, tmp_store, ['version-disclosure'], authorized=True)
     assert result.state == 'checks_complete'
@@ -224,16 +230,18 @@ async def test_run_test_finds_banner_and_stack_trace(target_app: object, tmp_pat
 
 
 async def test_baseline_is_captured_once_and_reused_by_the_check(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     directory = engagement_dir(tmp_path, target_app)
     result = await run_test(directory, tmp_store, ['version-disclosure'], authorized=True)
     assert result.requests_spent == 3
-    paths = [entry['path'] for entry in target_app.requests]  # pyright: ignore[reportAttributeAccessIssue]
+    paths = [entry['path'] for entry in target_app.requests]
     assert paths == ['/', '/robots.txt', '/partex-nonexistent-probe-0']
 
 
-async def test_budget_exhaustion_ends_checks_complete(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+async def test_budget_exhaustion_ends_checks_complete(
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
+) -> None:
     # max_requests=2: baseline + robots fit; the unknown-path probe exhausts.
     directory = engagement_dir(tmp_path, target_app, max_requests=2)
     result = await run_test(directory, tmp_store, ['version-disclosure'], authorized=True)
@@ -248,7 +256,7 @@ async def test_budget_exhaustion_ends_checks_complete(target_app: object, tmp_pa
 
 
 async def test_crashing_check_keeps_committed_evidence_and_earlier_findings(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     class Boom:
         check_id = 'boom'
@@ -259,9 +267,9 @@ async def test_crashing_check_keeps_committed_evidence_and_earlier_findings(
         def applies_to(self, evidence: Sequence[object]) -> bool:
             return True
 
-        async def probe(self, evidence: Sequence[object], client: object) -> list[object]:
-            base_url = target_app.base_url  # pyright: ignore[reportAttributeAccessIssue]
-            await client.request('GET', f'{base_url}/boom-request')  # pyright: ignore[reportAttributeAccessIssue]
+        async def probe(self, evidence: Sequence[object], client: TargetClient) -> list[object]:
+            base_url = target_app.base_url
+            await client.request('GET', f'{base_url}/boom-request')
             raise RuntimeError('check exploded')
 
         def verify_recipe(self, finding: object) -> None:
@@ -292,7 +300,7 @@ async def test_crashing_check_keeps_committed_evidence_and_earlier_findings(
 
 
 async def test_scope_violating_probe_is_a_check_failure(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     class OutOfScope:
         check_id = 'out-of-scope'
@@ -303,8 +311,8 @@ async def test_scope_violating_probe_is_a_check_failure(
         def applies_to(self, evidence: Sequence[object]) -> bool:
             return True
 
-        async def probe(self, evidence: Sequence[object], client: object) -> list[object]:
-            await client.request('GET', 'http://evil.test/x')  # pyright: ignore[reportAttributeAccessIssue]
+        async def probe(self, evidence: Sequence[object], client: TargetClient) -> list[object]:
+            await client.request('GET', 'http://evil.test/x')
             return []
 
         def verify_recipe(self, finding: object) -> None:
@@ -323,7 +331,7 @@ async def test_scope_violating_probe_is_a_check_failure(
 
 
 async def test_live_run_runs_active_then_passive_and_passive_sees_probe_traffic(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     registry = installed_checks()
     seen: dict[str, int] = {}
@@ -361,7 +369,7 @@ async def test_live_run_runs_active_then_passive_and_passive_sees_probe_traffic(
 
 
 async def test_passive_check_that_does_not_apply_is_reported_skipped(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     class Never:
         check_id = 'never'
@@ -382,7 +390,7 @@ async def test_passive_check_that_does_not_apply_is_reported_skipped(
 
 
 async def test_raising_passive_check_fails_the_run_but_keeps_earlier_findings_and_evidence(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     registry = installed_checks()
 
@@ -413,7 +421,7 @@ async def test_raising_passive_check_fails_the_run_but_keeps_earlier_findings_an
 
 
 async def test_passive_checks_still_run_after_the_budget_ends_active_work(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     result = await run_test(
         engagement_dir(tmp_path, target_app, max_requests=1),
@@ -429,9 +437,9 @@ async def test_passive_checks_still_run_after_the_budget_ends_active_work(
 
 
 async def test_catch_all_target_records_error_handler_not_reached(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
-    target_app.catch_all = True  # pyright: ignore[reportAttributeAccessIssue]
+    target_app.catch_all = True
     result = await run_test(engagement_dir(tmp_path, target_app), tmp_store, ['version-disclosure'], authorized=True)
     assert result.state == 'checks_complete'
     assert not [f for f in result.findings if f.subject == 'error-page']  # nothing to report, and not "clean" either
@@ -447,14 +455,14 @@ async def test_catch_all_target_records_error_handler_not_reached(
 
 
 async def test_real_error_handler_is_reported_in_coverage(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     result = await run_test(engagement_dir(tmp_path, target_app), tmp_store, ['version-disclosure'], authorized=True)
     assert any(f.subject == 'error-page' for f in result.findings)  # existing behavior unchanged
     (entry,) = result.coverage
     assert entry.outcome == 'reported' and 'stack traces' in entry.reason
 
-    target_app.hardened = True  # pyright: ignore[reportAttributeAccessIssue]
+    target_app.hardened = True
     clean_dir = tmp_path / 'again'
     clean_dir.mkdir()
     clean = await run_test(engagement_dir(clean_dir, target_app), tmp_store, ['version-disclosure'], authorized=True)
@@ -463,7 +471,7 @@ async def test_real_error_handler_is_reported_in_coverage(
 
 
 async def test_probe_refused_by_scope_is_recorded_as_not_exercised(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     # Exclude the unknown-path probe (and robots.txt): the check cannot reach the error handler at all.
     result = await run_test(
@@ -478,7 +486,7 @@ async def test_probe_refused_by_scope_is_recorded_as_not_exercised(
 
 
 async def test_a_bad_coverage_hook_fails_the_run_like_a_bad_draft(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     class BadCoverage:
         check_id = 'bad-coverage'
@@ -489,7 +497,7 @@ async def test_a_bad_coverage_hook_fails_the_run_like_a_bad_draft(
         def applies_to(self, evidence: Sequence[object]) -> bool:
             return True
 
-        async def probe(self, evidence: Sequence[object], client: object) -> list[object]:
+        async def probe(self, evidence: Sequence[object], client: TargetClient) -> list[object]:
             return []
 
         def coverage(self, evidence: Sequence[object]) -> list[object]:
@@ -508,19 +516,19 @@ async def test_a_bad_coverage_hook_fails_the_run_like_a_bad_draft(
 
 
 async def test_live_session_run_check_reuses_captured_probes_and_refresh_forces_resend(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     """#270: active checks reuse matching in-run exchanges by default and re-send only with refresh=True."""
     async with live_session(
         engagement_dir(tmp_path, target_app), tmp_store, authorized=True, checks=('version-disclosure',)
     ) as session:
-        initial_requests = len(target_app.requests)  # pyright: ignore[reportAttributeAccessIssue]
+        initial_requests = len(target_app.requests)
         initial_spent = session.requests_spent
         assert initial_requests == 3  # baseline GET / + GET /robots.txt + GET /partex-nonexistent-probe-0
 
         reused: list[str] = []
         second_findings = await session.run_check('version-disclosure', reused_out=reused)
-        assert len(target_app.requests) == initial_requests  # pyright: ignore[reportAttributeAccessIssue]
+        assert len(target_app.requests) == initial_requests
         assert session.requests_spent == initial_spent
         assert len(reused) == 2
         assert {f.id for f in second_findings} == {f.id for f in session.findings}
@@ -528,7 +536,7 @@ async def test_live_session_run_check_reuses_captured_probes_and_refresh_forces_
         reused_refresh: list[str] = []
         await session.run_check('version-disclosure', refresh=True, reused_out=reused_refresh)
         assert reused_refresh == []
-        assert len(target_app.requests) == initial_requests + 2  # pyright: ignore[reportAttributeAccessIssue]
+        assert len(target_app.requests) == initial_requests + 2
         assert session.requests_spent == initial_spent + 2
 
 
@@ -798,10 +806,10 @@ class RepeatingProbe:
 
 
 async def test_live_session_probe_repeats_and_host_overrides_reach_the_target(
-    target_app: object, tmp_path: Path, tmp_store: RunStore
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
 ) -> None:
     """#270: only exchanges captured before the probe started are reusable, and ``Host`` takes part in matching."""
-    check = RepeatingProbe(f'{target_app.base_url}/robots.txt')  # pyright: ignore[reportAttributeAccessIssue]
+    check = RepeatingProbe(f'{target_app.base_url}/robots.txt')
     async with live_session(
         engagement_dir(tmp_path, target_app),
         tmp_store,
@@ -809,11 +817,11 @@ async def test_live_session_probe_repeats_and_host_overrides_reach_the_target(
         checks=(),
         registry={check.check_id: check},
     ) as session:
-        before = len(target_app.requests)  # pyright: ignore[reportAttributeAccessIssue]
+        before = len(target_app.requests)
         reused: list[str] = []
         await session.run_check(check.check_id, reused_out=reused)
         assert reused == []
-        assert len(target_app.requests) == before + 4  # pyright: ignore[reportAttributeAccessIssue]
+        assert len(target_app.requests) == before + 4
 
         # A re-run may reuse the earlier run's exchanges, each matched on its own Host.
         host_override_id = check.evidence_ids[-1]
@@ -821,12 +829,14 @@ async def test_live_session_probe_repeats_and_host_overrides_reach_the_target(
         assert len(reused) == 4
         assert check.evidence_ids[-1] == host_override_id
         assert host_override_id not in check.evidence_ids[:-1]
-        assert len(target_app.requests) == before + 4  # pyright: ignore[reportAttributeAccessIssue]
+        assert len(target_app.requests) == before + 4
 
 
-async def test_run_test_probe_repeats_reach_the_target(target_app: object, tmp_path: Path, tmp_store: RunStore) -> None:
+async def test_run_test_probe_repeats_reach_the_target(
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
+) -> None:
     """#270: the batch path snapshots captured evidence too."""
-    check = RepeatingProbe(f'{target_app.base_url}/robots.txt')  # pyright: ignore[reportAttributeAccessIssue]
+    check = RepeatingProbe(f'{target_app.base_url}/robots.txt')
     result = await run_test(
         engagement_dir(tmp_path, target_app),
         tmp_store,
@@ -835,4 +845,4 @@ async def test_run_test_probe_repeats_reach_the_target(target_app: object, tmp_p
         registry={check.check_id: check},
     )
     assert result.state != 'checks_failed', result.error
-    assert len(target_app.requests) == 5  # baseline + four probe sends  # pyright: ignore[reportAttributeAccessIssue]
+    assert len(target_app.requests) == 5  # baseline + four probe sends

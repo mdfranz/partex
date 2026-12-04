@@ -815,7 +815,7 @@ def build_tester_agent(
     )
 
     @agent.instructions
-    def session_context(ctx: RunContext[TesterDeps]) -> str:  # pyright: ignore[reportUnusedFunction]
+    def session_context(ctx: RunContext[TesterDeps]) -> str:
         session = ctx.deps.session
         scope = session.engagement.scope
         previous = f'; continues from {ctx.deps.previous_run_id}' if ctx.deps.previous_run_id else ''

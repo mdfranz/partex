@@ -9,7 +9,6 @@ new live session, adding ``partex_scope`` and the tester's scoped ``http_request
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
-from typing import cast
 
 import anyio.to_thread
 from pydantic_ai.capabilities import AgentCapability
@@ -20,9 +19,9 @@ from pydantic_ai.usage import UsageLimits
 
 # Imported at module level, before any tool frames text: Pax registers its own framing tags at
 # import time, and a tag registered after escaping has started changes how earlier text renders.
-from pydantic_ai_pax import chat  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
-from pydantic_ai_pax.config import PluginSettings, Settings  # pyright: ignore[reportMissingTypeStubs]
-from pydantic_ai_pax.config.settings_store import SettingsStore  # pyright: ignore[reportMissingTypeStubs]
+from pydantic_ai_pax import chat
+from pydantic_ai_pax.config import PluginSettings, Settings
+from pydantic_ai_pax.config.settings_store import SettingsStore
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.rule import Rule
@@ -119,7 +118,7 @@ def tester_settings(base: ModelSettings | None, thinking: ThinkingLevel | None) 
     """*base* plus the operator's reasoning-effort choice; reasoning dominates latency and output tokens."""
     if thinking is None:
         return base
-    return cast('ModelSettings', {**(base or {}), 'thinking': thinking})
+    return {**(base or {}), 'thinking': thinking}
 
 
 def _safety_warning(console: Console, settings: ModelSettings | None) -> None:

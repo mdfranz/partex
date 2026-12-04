@@ -7,6 +7,7 @@ socket.
 """
 
 import pytest
+from plugins.target_server import FixtureServer
 
 from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, ScopeViolation, ValidationFailed
@@ -19,9 +20,9 @@ pytest_plugins = ['plugins.target_server']
 ROLE_ENV = {'PARTEX_CRED_OWNER': 'owner-secret-token', 'PARTEX_CRED_GUEST': 'guest-secret-token'}
 
 
-def roles_engagement(target_server: object, **scope: object) -> Engagement:
-    port = target_server.port  # pyright: ignore[reportAttributeAccessIssue]
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+def roles_engagement(target_server: FixtureServer, **scope: object) -> Engagement:
+    port = target_server.port
+    base_url = target_server.base_url
     scope_data: dict[str, object] = {
         'hosts': ['127.0.0.1'],
         'path_prefixes': ['/'],
@@ -50,7 +51,7 @@ async def close_all(handles: dict[str, RoleHandle]) -> None:
 # ── Handle creation ──────────────────────────────────────────────────────────
 
 
-async def test_one_isolated_client_per_role(target_server: object) -> None:
+async def test_one_isolated_client_per_role(target_server: FixtureServer) -> None:
     handles = role_handles(roles_engagement(target_server), env=ROLE_ENV)
     try:
         assert set(handles) == {'owner', 'guest'}
@@ -63,14 +64,14 @@ async def test_one_isolated_client_per_role(target_server: object) -> None:
         await close_all(handles)
 
 
-async def test_missing_role_env_fails_before_any_client(target_server: object) -> None:
-    before = len(target_server.requests)  # pyright: ignore[reportAttributeAccessIssue]
+async def test_missing_role_env_fails_before_any_client(target_server: FixtureServer) -> None:
+    before = len(target_server.requests)
     with pytest.raises(ValidationFailed) as excinfo:
         role_handles(roles_engagement(target_server), env={'PARTEX_CRED_OWNER': 'x'})
     assert excinfo.value.rule_code == 'credential-missing'
     assert 'guest' in str(excinfo.value)
     assert 'PARTEX_CRED_GUEST' in str(excinfo.value)
-    assert len(target_server.requests) == before  # pyright: ignore[reportAttributeAccessIssue]
+    assert len(target_server.requests) == before
 
 
 def test_resolve_role_credentials_returns_role_env_pairs() -> None:
@@ -98,10 +99,10 @@ def roles_engagement_from_manifest() -> Engagement:
 # ── Provenance, isolation, and the shared gate ───────────────────────────────
 
 
-async def test_captures_cite_their_role_in_source(target_server: object) -> None:
+async def test_captures_cite_their_role_in_source(target_server: FixtureServer) -> None:
     handles = role_handles(roles_engagement(target_server), env=ROLE_ENV)
     try:
-        base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+        base_url = target_server.base_url
         owner = await handles['owner'].client.request('GET', f'{base_url}/api/owner')
         guest = await handles['guest'].client.request('GET', f'{base_url}/api/guest')
         assert owner.source == f'{DEFAULT_SOURCE}:role=owner'
@@ -110,39 +111,39 @@ async def test_captures_cite_their_role_in_source(target_server: object) -> None
         await close_all(handles)
 
 
-async def test_cookie_jars_are_isolated_per_role(target_server: object) -> None:
+async def test_cookie_jars_are_isolated_per_role(target_server: FixtureServer) -> None:
     handles = role_handles(roles_engagement(target_server), env=ROLE_ENV)
     try:
-        base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+        base_url = target_server.base_url
         await handles['owner'].client.request('GET', f'{base_url}/set-cookie?value=owner-session')
         await handles['owner'].client.request('GET', f'{base_url}/api/again')
         await handles['guest'].client.request('GET', f'{base_url}/api/guest-view')
-        owner_cookie = target_server.requests[-2]['cookie_header']  # pyright: ignore[reportAttributeAccessIssue]
-        guest_cookie = target_server.requests[-1]['cookie_header']  # pyright: ignore[reportAttributeAccessIssue]
+        owner_cookie = target_server.requests[-2]['cookie_header']
+        guest_cookie = target_server.requests[-1]['cookie_header']
         assert owner_cookie == 'role_marker=owner-session'
         assert guest_cookie == ''  # guest never saw the owner's session
     finally:
         await close_all(handles)
 
 
-async def test_scope_refusal_is_identical_per_role(target_server: object) -> None:
+async def test_scope_refusal_is_identical_per_role(target_server: FixtureServer) -> None:
     handles = role_handles(roles_engagement(target_server), env=ROLE_ENV)
     try:
-        port = target_server.port  # pyright: ignore[reportAttributeAccessIssue]
-        before = len(target_server.requests)  # pyright: ignore[reportAttributeAccessIssue]
+        port = target_server.port
+        before = len(target_server.requests)
         with pytest.raises(ScopeViolation, match='not in scope hosts'):
             await handles['guest'].client.request('GET', f'http://evil-example.test:{port}/api/x')
         with pytest.raises(ScopeViolation, match='exclusion'):
-            await handles['owner'].client.request('GET', f'{target_server.base_url}/admin/shutdown')  # pyright: ignore[reportAttributeAccessIssue]
-        assert len(target_server.requests) == before  # pyright: ignore[reportAttributeAccessIssue]
+            await handles['owner'].client.request('GET', f'{target_server.base_url}/admin/shutdown')
+        assert len(target_server.requests) == before
     finally:
         await close_all(handles)
 
 
-async def test_budget_is_shared_not_doubled(target_server: object) -> None:
+async def test_budget_is_shared_not_doubled(target_server: FixtureServer) -> None:
     handles = role_handles(roles_engagement(target_server, max_requests=3), env=ROLE_ENV)
     try:
-        base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+        base_url = target_server.base_url
         await handles['owner'].client.request('GET', f'{base_url}/api/one')
         await handles['owner'].client.request('GET', f'{base_url}/api/two')
         await handles['guest'].client.request('GET', f'{base_url}/api/three')
@@ -156,8 +157,8 @@ async def test_budget_is_shared_not_doubled(target_server: object) -> None:
         await close_all(handles)
 
 
-async def test_dns_pins_are_shared_across_roles(target_server: object) -> None:
-    port = target_server.port  # pyright: ignore[reportAttributeAccessIssue]
+async def test_dns_pins_are_shared_across_roles(target_server: FixtureServer) -> None:
+    port = target_server.port
     engagement = roles_engagement(target_server, hosts=['fixture.test'], ports=[port])
     resolutions: list[str] = []
 
@@ -178,13 +179,13 @@ async def test_dns_pins_are_shared_across_roles(target_server: object) -> None:
 # ── Secrets: role credentials marked and redactable ──────────────────────────
 
 
-async def test_role_credentials_marked_secret_and_redacted(target_server: object) -> None:
+async def test_role_credentials_marked_secret_and_redacted(target_server: FixtureServer) -> None:
     engagement = roles_engagement(
         target_server, allowed_methods=['GET', 'HEAD', 'OPTIONS', 'POST'], max_write_requests=5
     )
     handles = role_handles(engagement, env=ROLE_ENV)
     try:
-        base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+        base_url = target_server.base_url
         owner = await handles['owner'].client.request(
             'POST', f'{base_url}/api/login', headers={'Authorization': 'Bearer owner-secret-token'}
         )
@@ -207,17 +208,17 @@ async def test_role_credentials_marked_secret_and_redacted(target_server: object
         await close_all(handles)
 
 
-async def test_on_capture_receives_role_tagged_evidence(target_server: object) -> None:
-    captured: list[object] = []
+async def test_on_capture_receives_role_tagged_evidence(target_server: FixtureServer) -> None:
+    captured: list[HttpEvidence] = []
 
-    async def on_capture(evidence: object) -> None:
+    async def on_capture(evidence: HttpEvidence) -> None:
         captured.append(evidence)
 
     handles = role_handles(roles_engagement(target_server), env=ROLE_ENV, on_capture=on_capture)
     try:
-        base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+        base_url = target_server.base_url
         await handles['guest'].client.request('GET', f'{base_url}/api/x')
         assert len(captured) == 1
-        assert captured[0].source == f'{DEFAULT_SOURCE}:role=guest'  # pyright: ignore[reportAttributeAccessIssue]
+        assert captured[0].source == f'{DEFAULT_SOURCE}:role=guest'
     finally:
         await close_all(handles)

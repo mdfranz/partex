@@ -12,7 +12,7 @@ from typing import Any
 
 from pydantic_ai.capabilities import Capability
 
-from ..registry import SKILL_FILE, Skill, _split_frontmatter  # pyright: ignore[reportPrivateUsage]
+from ..registry import SKILL_FILE, Skill, _split_frontmatter
 
 MAX_SKILL_CHARS = 60_000
 """Cap on one skill's loaded text (body plus references), so a huge playbook cannot flood the context."""

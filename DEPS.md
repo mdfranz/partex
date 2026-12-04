@@ -128,7 +128,7 @@ No ORM, no migration library; `PRAGMA user_version` per `PLAN.md` §7.
 |---|---|---|
 | `coverage` / `pytest-cov` | The 100% branch target (`PLAN.md` §14) is unachievable without it; §3.1 currently omits it | PyPI, dev-only |
 | `capfire` / `InMemorySpanExporter` | Logfire span assertions in the hermetic suite (`PLAN.md` §14) | Provided by locked PyPI `logfire-sdk` (`logfire.testing`) and `opentelemetry-sdk`; exposed in `tests/conftest.py` |
-| `pytest`, `anyio` (plugin), `ruff`, `pyright`, `inline-snapshot` | Already named in §3.1 | Unchanged |
+| `pytest`, `anyio` (plugin), `ruff`, `ty`, `inline-snapshot` | Already named in §3.1 | `ty` replaced `pyright` (no Node.js toolchain, one config over `src/`, `scripts/`, `tests/`, `fixtures/`) |
 
 ### 3.9 `target.py` pins `httpx2` (decided §8.1; M0 API gate)
 

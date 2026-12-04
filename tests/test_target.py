@@ -7,7 +7,9 @@ block stays armed.
 """
 
 import json
+from collections.abc import Callable, Coroutine
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 import anyio
@@ -16,6 +18,7 @@ import logfire
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
+from plugins.target_server import FixtureServer
 
 from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
@@ -27,7 +30,7 @@ pytest_plugins = ['plugins.target_server']
 
 
 def engagement_for(
-    target_server: object,
+    target_server: FixtureServer,
     *,
     hosts: list[str] | None = None,
     ports: list[int] | None = None,
@@ -35,8 +38,8 @@ def engagement_for(
     max_rps: int = 64,
     writes: int = 0,
 ) -> Engagement:
-    server: object = target_server
-    port = server.port  # pyright: ignore[reportAttributeAccessIssue]
+    server: FixtureServer = target_server
+    port = server.port
     base_host = '127.0.0.1'
     return Engagement.model_validate(
         {
@@ -63,14 +66,14 @@ def engagement_for(
 # ── Capture: every in-scope request returns and commits evidence ───────────────
 
 
-async def test_in_scope_request_is_captured(target_server: object) -> None:
+async def test_in_scope_request_is_captured(target_server: FixtureServer) -> None:
     captured: list[HttpEvidence] = []
 
     async def on_capture(evidence: HttpEvidence) -> None:
         captured.append(evidence)
 
     engagement = engagement_for(target_server)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
     async with ScopedHttpClient(engagement, on_capture=on_capture) as client:
         evidence = await client.request('GET', f'{base_url}/api/users')
     assert evidence.id.startswith('ev_')
@@ -83,23 +86,23 @@ async def test_in_scope_request_is_captured(target_server: object) -> None:
     assert client.requests_spent == 1
 
 
-async def test_post_body_and_headers_sent(target_server: object) -> None:
+async def test_post_body_and_headers_sent(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server, writes=5)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
     async with ScopedHttpClient(engagement) as client:
         evidence = await client.request(
             'POST', f'{base_url}/api/orders', headers={'X-Test': '1'}, body='{"sku": "A-1"}'
         )
-    sent = target_server.requests[-1]  # pyright: ignore[reportAttributeAccessIssue]
+    sent = target_server.requests[-1]
     assert sent['method'] == 'POST'
     assert sent['body'] == '{"sku": "A-1"}'
     assert evidence.http.request.body == '{"sku": "A-1"}'
     assert get_header(evidence.http.request.headers, 'X-Test') == '1'
 
 
-async def test_binary_body_refused_not_stored(target_server: object) -> None:
+async def test_binary_body_refused_not_stored(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
     async with ScopedHttpClient(engagement) as client:
         evidence = await client.request('GET', f'{base_url}/binary')
     assert evidence.http.response.body is None
@@ -109,45 +112,45 @@ async def test_binary_body_refused_not_stored(target_server: object) -> None:
 # ── Scope gate: refused before any bytes hit the wire ─────────────────────────
 
 
-async def test_out_of_scope_host_refused_before_send(target_server: object) -> None:
+async def test_out_of_scope_host_refused_before_send(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server)
-    port = target_server.port  # pyright: ignore[reportAttributeAccessIssue]
-    before = len(target_server.requests)  # pyright: ignore[reportAttributeAccessIssue]
+    port = target_server.port
+    before = len(target_server.requests)
     async with ScopedHttpClient(engagement) as client:
         with pytest.raises(ScopeViolation, match='not in scope hosts'):
             await client.request('GET', f'http://evil-example.test:{port}/api/users')
-    assert len(target_server.requests) == before  # pyright: ignore[reportAttributeAccessIssue]
+    assert len(target_server.requests) == before
     assert client.requests_spent == 0
 
 
-async def test_excluded_path_refused_before_send(target_server: object) -> None:
+async def test_excluded_path_refused_before_send(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
-    before = len(target_server.requests)  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
+    before = len(target_server.requests)
     async with ScopedHttpClient(engagement) as client:
         with pytest.raises(ScopeViolation, match='exclusion'):
             await client.request('GET', f'{base_url}/admin/shutdown')
-    assert len(target_server.requests) == before  # pyright: ignore[reportAttributeAccessIssue]
+    assert len(target_server.requests) == before
 
 
-async def test_out_of_scope_port_refused_before_send(target_server: object) -> None:
+async def test_out_of_scope_port_refused_before_send(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server)
-    bad_port = target_server.port + 1  # pyright: ignore[reportAttributeAccessIssue]
-    before = len(target_server.requests)  # pyright: ignore[reportAttributeAccessIssue]
+    bad_port = target_server.port + 1
+    before = len(target_server.requests)
     async with ScopedHttpClient(engagement) as client:
         with pytest.raises(ScopeViolation, match='not in scope ports'):
             await client.request('GET', f'http://127.0.0.1:{bad_port}/api/users')
-    assert len(target_server.requests) == before  # pyright: ignore[reportAttributeAccessIssue]
+    assert len(target_server.requests) == before
 
 
-async def test_dot_segment_escape_refused_before_send(target_server: object) -> None:
+async def test_dot_segment_escape_refused_before_send(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
-    before = len(target_server.requests)  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
+    before = len(target_server.requests)
     async with ScopedHttpClient(engagement) as client:
         with pytest.raises(ScopeViolation):
             await client.request('GET', f'{base_url}/api/../../admin/shutdown')
-    assert len(target_server.requests) == before  # pyright: ignore[reportAttributeAccessIssue]
+    assert len(target_server.requests) == before
 
 
 def test_no_bypass_api() -> None:
@@ -164,19 +167,19 @@ def test_no_bypass_api() -> None:
 # ── Redirects: captured, never auto-followed, re-validated before follow ───────
 
 
-async def test_redirect_captured_not_followed_automatically(target_server: object) -> None:
+async def test_redirect_captured_not_followed_automatically(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
     async with ScopedHttpClient(engagement) as client:
         evidence = await client.request('GET', f'{base_url}/redirect?to=/api/next')
     assert evidence.http.response.status_code == 302
     assert get_header(evidence.http.response.headers, 'Location') == '/api/next'
-    assert len(target_server.requests) == 1  # pyright: ignore[reportAttributeAccessIssue]
+    assert len(target_server.requests) == 1
 
 
-async def test_follow_redirect_in_scope(target_server: object) -> None:
+async def test_follow_redirect_in_scope(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
     async with ScopedHttpClient(engagement) as client:
         redirect = await client.request('GET', f'{base_url}/redirect?to=/api/next')
         followed = await client.follow_redirect(redirect)
@@ -185,33 +188,33 @@ async def test_follow_redirect_in_scope(target_server: object) -> None:
     assert client.requests_spent == 2
 
 
-async def test_follow_redirect_out_of_scope_refused(target_server: object) -> None:
+async def test_follow_redirect_out_of_scope_refused(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
-    before = len(target_server.requests)  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
+    before = len(target_server.requests)
     async with ScopedHttpClient(engagement) as client:
         redirect = await client.request('GET', f'{base_url}/redirect?to=http://evil.test/api')
         with pytest.raises(ScopeViolation, match='not in scope hosts'):
             await client.follow_redirect(redirect)
-    assert len(target_server.requests) == before + 1  # only the first request was sent  # pyright: ignore[reportAttributeAccessIssue]
+    assert len(target_server.requests) == before + 1  # only the first request was sent
 
 
-async def test_follow_redirect_to_excluded_path_refused(target_server: object) -> None:
+async def test_follow_redirect_to_excluded_path_refused(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
     async with ScopedHttpClient(engagement) as client:
         redirect = await client.request('GET', f'{base_url}/redirect?to=/admin/shutdown')
         with pytest.raises(ScopeViolation, match='exclusion'):
             await client.follow_redirect(redirect)
 
 
-async def test_303_converts_to_get(target_server: object) -> None:
+async def test_303_converts_to_get(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server, writes=5)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
     async with ScopedHttpClient(engagement) as client:
         redirect = await client.request('POST', f'{base_url}/redirect?to=/api/next&code=303', body='{"a": 1}')
         followed = await client.follow_redirect(redirect)
-    sent = target_server.requests[-1]  # pyright: ignore[reportAttributeAccessIssue]
+    sent = target_server.requests[-1]
     assert sent['method'] == 'GET'
     assert sent['body'] == ''
     assert followed.http.request.method == 'GET'
@@ -221,21 +224,21 @@ async def test_303_converts_to_get(target_server: object) -> None:
 # ── Budgets (rule 5) ──────────────────────────────────────────────────────────
 
 
-async def test_max_requests_budget_exhausted_cleanly(target_server: object) -> None:
+async def test_max_requests_budget_exhausted_cleanly(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server, max_requests=2)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
     async with ScopedHttpClient(engagement) as client:
         await client.request('GET', f'{base_url}/api/one')
         await client.request('GET', f'{base_url}/api/two')
         with pytest.raises(BudgetExhausted, match='max_requests'):
             await client.request('GET', f'{base_url}/api/three')
     assert client.requests_spent == 2
-    assert len(target_server.requests) == 2  # pyright: ignore[reportAttributeAccessIssue]
+    assert len(target_server.requests) == 2
 
 
-async def test_max_requests_zero_is_unlimited(target_server: object) -> None:
+async def test_max_requests_zero_is_unlimited(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server, max_requests=0)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
     async with ScopedHttpClient(engagement) as client:
         for index in range(5):
             await client.request('GET', f'{base_url}/api/{index}')
@@ -261,11 +264,11 @@ async def test_write_budget_ceiling_changes_keep_spent_never_refunded() -> None:
 
 
 async def test_set_method_policy_amends_only_the_policy_and_reruns_e3(
-    target_server: object,
+    target_server: FixtureServer,
 ) -> None:
     """``set_method_policy`` (#306): the one path besides start-up flags that may change the policy,
     either direction — but nothing else, and E3 re-checked. ``set_scope`` still refuses it."""
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
     engagement = engagement_for(target_server, writes=3)
     async with ScopedHttpClient(engagement) as client:
         scope = engagement.scope
@@ -328,8 +331,8 @@ def test_token_bucket_waits_between_requests() -> None:
 # ── DNS pinning (rule 2): resolve once, keep Host + SNI + cert identity ───────
 
 
-async def test_pin_resolves_once_and_preserves_host_header(target_server: object) -> None:
-    port = target_server.port  # pyright: ignore[reportAttributeAccessIssue]
+async def test_pin_resolves_once_and_preserves_host_header(target_server: FixtureServer) -> None:
+    port = target_server.port
     engagement = engagement_for(target_server, hosts=['fixture.test'], ports=[port])
     resolutions: list[str] = []
 
@@ -343,13 +346,13 @@ async def test_pin_resolves_once_and_preserves_host_header(target_server: object
     assert first.http.response.status_code == 200
     assert second.http.response.status_code == 200
     assert resolutions == ['fixture.test']  # one resolution per run, reused
-    for sent in target_server.requests:  # pyright: ignore[reportAttributeAccessIssue]
+    for sent in target_server.requests:
         assert sent['host_header'] == f'fixture.test:{port}'
 
 
-async def test_pin_sets_sni_and_connects_to_pinned_address(target_server: object) -> None:
+async def test_pin_sets_sni_and_connects_to_pinned_address(target_server: FixtureServer) -> None:
     """The transport rewrites the URL to the pin and marks SNI with the original host."""
-    port = target_server.port  # pyright: ignore[reportAttributeAccessIssue]
+    port = target_server.port
     engagement = engagement_for(target_server, hosts=['fixture.test'], ports=[port])
     seen: list[httpx2.Request] = []
 
@@ -370,9 +373,9 @@ async def test_pin_sets_sni_and_connects_to_pinned_address(target_server: object
     assert request.extensions['sni_hostname'] == 'fixture.test'  # SNI + cert identity
 
 
-async def test_pinned_capture_records_hostname_and_follows_relative_redirect(target_server: object) -> None:
+async def test_pinned_capture_records_hostname_and_follows_relative_redirect(target_server: FixtureServer) -> None:
     """Evidence keeps the requested hostname, not the pinned IP, so a relative redirect stays in scope."""
-    port = target_server.port  # pyright: ignore[reportAttributeAccessIssue]
+    port = target_server.port
     engagement = engagement_for(target_server, hosts=['fixture.test'], ports=[port])
     async with ScopedHttpClient(engagement, resolver=lambda host: '127.0.0.1') as client:
         redirect = await client.request('GET', f'http://fixture.test:{port}/redirect?to=/api/next')
@@ -382,9 +385,9 @@ async def test_pinned_capture_records_hostname_and_follows_relative_redirect(tar
     assert followed.http.response.status_code == 200
 
 
-async def test_repeated_response_headers_are_preserved(target_server: object) -> None:
+async def test_repeated_response_headers_are_preserved(target_server: FixtureServer) -> None:
     """Each Set-Cookie stays its own pair with its wire casing; nothing is comma-joined."""
-    port = target_server.port  # pyright: ignore[reportAttributeAccessIssue]
+    port = target_server.port
     engagement = engagement_for(target_server, hosts=['fixture.test'], ports=[port])
 
     class CookieTransport(httpx2.AsyncBaseTransport):
@@ -397,8 +400,8 @@ async def test_repeated_response_headers_are_preserved(target_server: object) ->
     assert ('Set-Cookie', 'sid=2') in evidence.http.response.headers
 
 
-async def test_ip_literal_scope_host_needs_no_resolution(target_server: object) -> None:
-    port = target_server.port  # pyright: ignore[reportAttributeAccessIssue]
+async def test_ip_literal_scope_host_needs_no_resolution(target_server: FixtureServer) -> None:
+    port = target_server.port
     engagement = engagement_for(target_server, hosts=['127.0.0.1'], ports=[port])
 
     def resolver(host: str) -> str:
@@ -412,9 +415,9 @@ async def test_ip_literal_scope_host_needs_no_resolution(target_server: object) 
 # ── Secrets: credential-matched fields are marked and redactable ─────────────
 
 
-async def test_secret_fields_marked_and_redacted(target_server: object) -> None:
+async def test_secret_fields_marked_and_redacted(target_server: FixtureServer) -> None:
     engagement = engagement_for(target_server, writes=5)
-    base_url = target_server.base_url  # pyright: ignore[reportAttributeAccessIssue]
+    base_url = target_server.base_url
     async with ScopedHttpClient(engagement, secrets=('sekrit-token',)) as client:
         evidence = await client.request(
             'POST',
@@ -439,31 +442,32 @@ async def test_secret_fields_marked_and_redacted(target_server: object) -> None:
 
 
 def _stub_client(
-    target_server: object,
-    handler: object,
+    target_server: FixtureServer,
+    handler: Callable[[httpx2.Request], httpx2.Response]
+    | Callable[[httpx2.Request], Coroutine[Any, Any, httpx2.Response]],
     *,
     source: str = DEFAULT_SOURCE,
     secrets: tuple[str, ...] = (),
     writes: int = 0,
 ) -> ScopedHttpClient:
     """A client on the fixture engagement whose transport is *handler* (no bytes leave the process)."""
-    port = target_server.port  # pyright: ignore[reportAttributeAccessIssue]
+    port = target_server.port
     engagement = engagement_for(target_server, hosts=['fixture.test'], ports=[port], writes=writes)
     return ScopedHttpClient(
         engagement,
         source=source,
         secrets=secrets,
         resolver=lambda host: '127.0.0.1',
-        transport=httpx2.MockTransport(handler),  # pyright: ignore[reportArgumentType]
+        transport=httpx2.MockTransport(handler),
     )
 
 
-def _url(target_server: object, path: str = '/api/x') -> str:
-    return f'http://fixture.test:{target_server.port}{path}'  # pyright: ignore[reportAttributeAccessIssue]
+def _url(target_server: FixtureServer, path: str = '/api/x') -> str:
+    return f'http://fixture.test:{target_server.port}{path}'
 
 
 async def test_target_spans_use_default_local_log_without_sensitive_request_data(
-    target_server: object, tmp_path: Path
+    target_server: FixtureServer, tmp_path: Path
 ) -> None:
     run_id = 'run_' + 'a' * 32
     path_secret = 'private@path-marker'
@@ -521,7 +525,7 @@ async def test_target_spans_use_default_local_log_without_sensitive_request_data
             method,
             'http',
             'fixture.test',
-            target_server.port,  # pyright: ignore[reportAttributeAccessIssue]
+            target_server.port,
             path,
         )
         assert json.loads(attrs['target_query_keys']) == query_keys
@@ -540,7 +544,7 @@ async def test_target_spans_use_default_local_log_without_sensitive_request_data
 
 
 async def test_target_span_omits_exception_details_and_refused_requests(
-    target_server: object, in_memory_span_exporter: InMemorySpanExporter
+    target_server: FixtureServer, in_memory_span_exporter: InMemorySpanExporter
 ) -> None:
     def fail(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError('fixture-private-error', request=request)
@@ -564,7 +568,7 @@ async def test_target_span_omits_exception_details_and_refused_requests(
 
 
 async def test_target_spans_distinguish_scheme_port_and_query_keys_without_values(
-    target_server: object, in_memory_span_exporter: InMemorySpanExporter
+    target_server: FixtureServer, in_memory_span_exporter: InMemorySpanExporter
 ) -> None:
     """Two requests to the same host on different ports/schemes produce distinguishable spans with keys only (#269)."""
     eng = engagement_for(target_server, hosts=['fixture.test'], ports=[80, 8080, 443])
@@ -626,7 +630,7 @@ async def test_target_spans_distinguish_scheme_port_and_query_keys_without_value
 
 
 async def test_target_span_keeps_auth_and_secret_named_paths_with_default_scrubbing(
-    target_server: object, tmp_path: Path
+    target_server: FixtureServer, tmp_path: Path
 ) -> None:
     """Default Logfire scrubbing does not blank pre-scrubbed URL paths like ``/api/oauth/authorize`` (#269)."""
     log_path = tmp_path / 'paths.jsonl'
@@ -662,7 +666,7 @@ async def test_target_span_keeps_auth_and_secret_named_paths_with_default_scrubb
     assert 'drop-me' not in raw_log and secret_val not in raw_log
 
 
-async def test_large_body_is_truncated_at_the_cap(target_server: object) -> None:
+async def test_large_body_is_truncated_at_the_cap(target_server: FixtureServer) -> None:
     from partex.target import MAX_BODY_BYTES
 
     big = b'a' * (MAX_BODY_BYTES * 4)
@@ -673,7 +677,7 @@ async def test_large_body_is_truncated_at_the_cap(target_server: object) -> None
     assert response.body_note == 'truncated'
 
 
-async def test_body_exactly_at_the_cap_is_complete(target_server: object) -> None:
+async def test_body_exactly_at_the_cap_is_complete(target_server: FixtureServer) -> None:
     from partex.target import MAX_BODY_BYTES
 
     exact = b'b' * MAX_BODY_BYTES
@@ -683,7 +687,7 @@ async def test_body_exactly_at_the_cap_is_complete(target_server: object) -> Non
     assert len(evidence.http.response.body or '') == MAX_BODY_BYTES
 
 
-async def test_truncation_inside_a_multibyte_character_keeps_the_text(target_server: object) -> None:
+async def test_truncation_inside_a_multibyte_character_keeps_the_text(target_server: FixtureServer) -> None:
     from partex.target import MAX_BODY_BYTES
 
     body = ('é' * MAX_BODY_BYTES).encode()  # 2 bytes each: the cap lands mid-character half the time
@@ -695,14 +699,14 @@ async def test_truncation_inside_a_multibyte_character_keeps_the_text(target_ser
     assert len(response.body.encode()) <= MAX_BODY_BYTES
 
 
-async def test_binary_body_is_refused_with_a_note(target_server: object) -> None:
+async def test_binary_body_is_refused_with_a_note(target_server: FixtureServer) -> None:
     payload = b'\x00\xff\xfe\x00\x01not-text\x00\xff'
     async with _stub_client(target_server, lambda request: httpx2.Response(200, content=payload)) as client:
         evidence = await client.request('GET', _url(target_server))
     assert (evidence.http.response.body, evidence.http.response.body_note) == (None, 'refused')
 
 
-async def test_gzip_bomb_is_bounded(target_server: object) -> None:
+async def test_gzip_bomb_is_bounded(target_server: FixtureServer) -> None:
     import gzip
 
     from partex.target import MAX_BODY_BYTES
@@ -715,7 +719,7 @@ async def test_gzip_bomb_is_bounded(target_server: object) -> None:
     assert len(evidence.http.response.body or '') == MAX_BODY_BYTES
 
 
-async def test_response_stream_is_closed(target_server: object) -> None:
+async def test_response_stream_is_closed(target_server: FixtureServer) -> None:
     closed: list[bool] = []
 
     class Tracked(httpx2.AsyncByteStream):
@@ -730,7 +734,7 @@ async def test_response_stream_is_closed(target_server: object) -> None:
     assert closed == [True]
 
 
-async def test_target_issued_cookies_and_credential_headers_are_secret(target_server: object) -> None:
+async def test_target_issued_cookies_and_credential_headers_are_secret(target_server: FixtureServer) -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
             200,
@@ -766,7 +770,7 @@ async def test_target_issued_cookies_and_credential_headers_are_secret(target_se
     )
 
 
-async def test_control_character_text_is_refused(target_server: object) -> None:
+async def test_control_character_text_is_refused(target_server: FixtureServer) -> None:
     """Valid UTF-8 that is mostly control characters is binary in disguise: refused, not stored."""
     payload = ('\x01\x02\x03\x04' * 50 + 'hi').encode()
     async with _stub_client(target_server, lambda request: httpx2.Response(200, content=payload)) as client:
@@ -775,7 +779,7 @@ async def test_control_character_text_is_refused(target_server: object) -> None:
 
 
 async def test_default_scrubbing_redacts_unregistered_tokens_in_target_paths(
-    target_server: object, tmp_path: Path
+    target_server: FixtureServer, tmp_path: Path
 ) -> None:
     """Route words survive, but runtime tokens that were never registered as secrets do not (#290 review)."""
     log_path = tmp_path / 'tokens.jsonl'
@@ -798,7 +802,7 @@ async def test_default_scrubbing_redacts_unregistered_tokens_in_target_paths(
 
 
 async def test_cancelled_request_is_not_marked_as_an_error(
-    target_server: object, in_memory_span_exporter: InMemorySpanExporter
+    target_server: FixtureServer, in_memory_span_exporter: InMemorySpanExporter
 ) -> None:
     async def hang(request: httpx2.Request) -> httpx2.Response:
         await anyio.sleep(10)

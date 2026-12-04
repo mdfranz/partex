@@ -489,16 +489,16 @@ async def test_search_agent_carries_operator_google_safety_settings() -> None:
 
 def test_tester_without_search_model_has_no_web_search_tool() -> None:
     agent = build_tester_agent('test', web_search_enabled=False)
-    tool_names = set(agent._function_toolset.tools.keys())  # pyright: ignore[reportPrivateUsage]
+    tool_names = set(agent._function_toolset.tools.keys())
     assert 'web_search' not in tool_names
-    unavailable = agent._instructions[0].instruction  # pyright: ignore[reportPrivateUsage]
+    unavailable = agent._instructions[0].instruction
     assert isinstance(unavailable, str)  # built from literal text
     assert WEB_SEARCH_UNAVAILABLE_LINE in unavailable
 
     enabled = build_tester_agent('test', web_search_enabled=True)
-    enabled_tools = set(enabled._function_toolset.tools.keys())  # pyright: ignore[reportPrivateUsage]
+    enabled_tools = set(enabled._function_toolset.tools.keys())
     assert 'web_search' in enabled_tools
-    enabled_instruction = enabled._instructions[0].instruction  # pyright: ignore[reportPrivateUsage]
+    enabled_instruction = enabled._instructions[0].instruction
     assert isinstance(enabled_instruction, str)  # built from literal text
     assert WEB_SEARCH_UNAVAILABLE_LINE not in enabled_instruction
 
@@ -836,7 +836,7 @@ async def test_web_search_persists_research_and_read_tools_expose_it_across_sess
     assert '## Web research' in report
     assert '> Nginx 1.24.0 has CVE-2024-7347.' in report
     assert 'nvd.nist.gov: <https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA>' in report
-    text = cli._render_text(payload, first_run)  # pyright: ignore[reportPrivateUsage]
+    text = cli._render_text(payload, first_run)
     assert 'web research: 1' in text
     assert 'nginx 1.24.0 cve (google-cloud, 1 sources)' in text
 

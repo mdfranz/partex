@@ -49,7 +49,7 @@ def test_http_exchange_forbids_extra():
         HttpExchange(
             request=HttpRequest(method='GET', url='https://example.test/', headers=[]),
             response=HttpResponse(status_code=200, headers=[]),
-            bogus=1,  # pyright: ignore[reportCallIssue] — extra fields must be rejected
+            bogus=1,  # extra fields must be rejected  # ty: ignore[unknown-argument]
         )
 
 
@@ -180,7 +180,7 @@ def test_finding_draft_rejects_extra():
             description='desc',
             evidence_ids=['ev_abc'],
             remediation='fix',
-            not_a_field=42,  # pyright: ignore[reportCallIssue] — extra fields must be rejected
+            not_a_field=42,  # extra fields must be rejected  # ty: ignore[unknown-argument]
         )
 
 
@@ -227,7 +227,7 @@ def test_finding_invalid_severity():
             id='fn_01',
             check_id='test',
             check_version='1.0',
-            severity='unknown',  # type: ignore[arg-type]
+            severity='unknown',  # ty: ignore[invalid-argument-type]
             subject='test',
             title='Test',
             description='desc',
@@ -340,7 +340,7 @@ def test_engagement_rejects_extra():
             target=EngagementTarget(name='app', base_url='https://example.test'),
             scope=Scope(hosts=['example.test'], ports=[]),
             authorization=Authorization(attestation='x', operator='j'),
-            bogus='nope',  # pyright: ignore[reportCallIssue] — extra fields must be rejected
+            bogus='nope',  # extra fields must be rejected  # ty: ignore[unknown-argument]
         )
 
 

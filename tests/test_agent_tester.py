@@ -28,7 +28,7 @@ from partex.agent_adapter.tester import (
     MODEL_BODY_CHARS,
     TESTER_INSTRUCTIONS,
     TESTER_TOOLS,
-    _authorized_urls,  # pyright: ignore[reportPrivateUsage]
+    _authorized_urls,
 )
 from partex.agent_adapter.tools import REVIEWER_TOOLS
 from partex.engine import LiveSession, LiveSessionRefused, live_session
@@ -612,7 +612,7 @@ async def test_client_set_scope_is_extend_only(tmp_store: RunStore, tmp_path: Pa
 
 
 def test_the_model_has_no_scope_tool() -> None:
-    names = set(build_tester_agent('test')._function_toolset.tools)  # pyright: ignore[reportPrivateUsage]
+    names = set(build_tester_agent('test')._function_toolset.tools)
     assert not {name for name in names if 'scope' in name}
     assert not {name for name in names if 'method' in name or 'policy' in name}  # /method is operator-only (#306)
 
@@ -921,7 +921,7 @@ async def test_report_and_secrets_accept_an_explicit_path_and_report_failures(
 
 
 def test_the_model_has_no_export_tool_and_the_commands_exist_for_the_operator() -> None:
-    names = set(build_tester_agent('test')._function_toolset.tools)  # pyright: ignore[reportPrivateUsage]
+    names = set(build_tester_agent('test')._function_toolset.tools)
     # The model can access its Markdown reports. The /report and /secrets exports remain operator-only.
     report_tools = {'save_report', 'list_reports', 'read_report'}
     assert {name for name in names if 'report' in name or 'secret' in name or 'export' in name} == report_tools
@@ -1514,7 +1514,7 @@ async def test_run_check_skill_with_uninstalled_checks_does_not_suggest_them(
 
 
 def test_skill_check_hint_lists_multiple_installed_checks() -> None:
-    from partex.agent_adapter.tester import _skill_check_hint  # pyright: ignore[reportPrivateUsage]
+    from partex.agent_adapter.tester import _skill_check_hint
 
     hint = _skill_check_hint('auth-session-controls', {'session-cookie-config': object(), 'token-weakness': object()})
     assert (

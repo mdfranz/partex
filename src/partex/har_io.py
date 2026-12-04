@@ -603,7 +603,7 @@ def import_har(
     return ImportResult(
         root=root,
         base_url=base_url,
-        target_name=cast(str, manifest['target']['name']),
+        target_name=manifest['target']['name'],
         evidence_count=len(kept),
         dropped_out_of_scope=dropped,
         dropped_hosts=dict(sorted(dropped_hosts.items())),

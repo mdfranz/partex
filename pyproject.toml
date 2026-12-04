@@ -42,7 +42,7 @@ exclude-newer = "2 days"
 exclude-newer-package = { pydantic-ai-slim = false, pydantic-graph = false, pydantic-ai-harness = false, pydantic-ai-pax = false, pydantic-monty = false, pydantic-monty-client = false, pydantic-monty-runtime = false, logfire = false, logfire-sdk = false, logfire-api = false, logfire-cli = false }
 
 [dependency-groups]
-dev = ["anyio", "inline-snapshot", "pyright", "pytest", "pytest-cov", "ruff"]
+dev = ["anyio", "inline-snapshot", "pytest", "pytest-cov", "ruff", "ty"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/partex"]
@@ -60,10 +60,18 @@ target-version = "py314"
 [tool.ruff.format]
 quote-style = "single"
 
-[tool.pyright]
-pythonVersion = "3.14"
-typeCheckingMode = "strict"
-include = ["src", "scripts"]
+[tool.ty.environment]
+python-version = "3.14"
+
+[tool.ty.src]
+include = ["src", "scripts", "tests", "fixtures"]
+
+[tool.ty.rules]
+unused-ignore-comment = "warn"
+unused-type-ignore-comment = "warn"
+
+[tool.ty.terminal]
+error-on-warning = true
 
 [tool.pytest.ini_options]
 anyio_mode = "auto"

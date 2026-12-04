@@ -788,4 +788,4 @@ def preview_request_headers(
     body: str | None = None,
 ) -> Headers:
     """Compute the wire headers ``client.request()`` would send without opening a socket."""
-    return client._preview_headers(method, url, headers=headers, body=body)  # pyright: ignore[reportPrivateUsage]
+    return client._preview_headers(method, url, headers=headers, body=body)

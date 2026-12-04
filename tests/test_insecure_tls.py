@@ -8,7 +8,7 @@ import subprocess
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -20,7 +20,7 @@ from partex.ids import evidence_id
 from partex.models import Engagement, HttpEvidence, Scope
 from partex.storage import RunStore
 from partex.target import ScopedHttpClient
-from partex.verify import _engagement_from_snapshot  # pyright: ignore[reportPrivateUsage]
+from partex.verify import _engagement_from_snapshot
 
 pytest_plugins = ['plugins.target_server']
 
@@ -32,7 +32,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     sys_version = ''
 
     def do_GET(self) -> None:
-        self.server.requests.append(self.path)  # pyright: ignore[reportAttributeAccessIssue]
+        cast(_TlsServer, self.server).requests.append(self.path)
         body = b'ok'
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
@@ -204,7 +204,7 @@ def test_verification_replays_reuse_the_original_exchange_setting() -> None:
 
 
 def test_the_model_has_no_tls_tool() -> None:
-    names = set(build_tester_agent('test')._function_toolset.tools)  # pyright: ignore[reportPrivateUsage]
+    names = set(build_tester_agent('test')._function_toolset.tools)
     assert not {name for name in names if 'tls' in name or 'insecure' in name or 'verify' in name}
 
 

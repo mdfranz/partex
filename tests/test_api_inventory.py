@@ -11,6 +11,7 @@ import json
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlsplit
 
 import pytest
@@ -554,7 +555,7 @@ class _OpenApiFixtureHandler(http.server.BaseHTTPRequestHandler):
         self._dispatch(send_body=True)
 
     def _dispatch(self, *, send_body: bool) -> None:
-        srv: _OpenApiFixtureServer = self.server  # type: ignore[assignment]
+        srv = cast(_OpenApiFixtureServer, self.server)
         srv.seq += 1
         path = urlsplit(self.path).path
         routes: dict[str, tuple[int, str, str]] = {

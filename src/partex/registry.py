@@ -89,7 +89,7 @@ def _split_frontmatter(text: str) -> str | None:
 def _string_list(value: Any) -> list[str] | None:
     if not isinstance(value, list):
         return None
-    items: list[Any] = list(value)  # pyright: ignore[reportUnknownArgumentType]
+    items: list[Any] = list(value)
     return [item for item in items if isinstance(item, str)] if all(isinstance(item, str) for item in items) else None
 
 
@@ -109,7 +109,7 @@ def load_skill(directory: Path) -> tuple[Skill | None, list[Diagnostic]]:
         return None, [Diagnostic('error', label, 'frontmatter-invalid', f'frontmatter is not valid YAML: {exc}')]
     if not isinstance(data, dict):
         return None, [Diagnostic('error', label, 'frontmatter-invalid', 'frontmatter must be a YAML mapping')]
-    front: dict[str, Any] = {str(key): value for key, value in data.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+    front: dict[str, Any] = {str(key): value for key, value in data.items()}
 
     problems: list[Diagnostic] = []
 
@@ -150,7 +150,7 @@ def load_skill(directory: Path) -> tuple[Skill | None, list[Diagnostic]]:
     if metadata is not None and not isinstance(metadata, dict):
         error('metadata-invalid', '`metadata` must be a mapping')
         metadata = None
-    meta: dict[str, Any] = {str(k): v for k, v in metadata.items()} if metadata else {}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType, reportUnknownMemberType]
+    meta: dict[str, Any] = {str(k): v for k, v in metadata.items()} if metadata else {}
     if 'derived_from' in front or 'derived_from' in meta:
         # Third-party-derived content must carry its licence and provenance (PLAN §10).
         if not license_:

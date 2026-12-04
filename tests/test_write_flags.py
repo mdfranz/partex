@@ -8,7 +8,7 @@ from test_urls_file import engagement_dir
 
 from partex.engagement import load_engagement
 from partex.engine import (
-    _apply_write_flags,  # pyright: ignore[reportPrivateUsage]
+    _apply_write_flags,
     run_test,
 )
 from partex.storage import RunStore

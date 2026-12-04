@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any
 
 import anyio
-from pydantic_ai_pax.commands import Command  # pyright: ignore[reportMissingTypeStubs]
-from pydantic_ai_pax.plugins import NoSettings, Plugin  # pyright: ignore[reportMissingTypeStubs]
+from pydantic_ai_pax.commands import Command
+from pydantic_ai_pax.plugins import NoSettings, Plugin
 
 from ..engine import LiveSession
 from ..errors import PartexError

@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
-from pydantic_ai_pax.commands import Command  # pyright: ignore[reportMissingTypeStubs]
-from pydantic_ai_pax.plugins import Plugin  # pyright: ignore[reportMissingTypeStubs]
-from pydantic_ai_pax.ui.rendering.status import StatusSegment  # pyright: ignore[reportMissingTypeStubs]
+from pydantic_ai_pax.commands import Command
+from pydantic_ai_pax.plugins import Plugin
+from pydantic_ai_pax.ui.rendering.status import StatusSegment
 
 from ..engine import LiveSession
 from ..errors import PartexError

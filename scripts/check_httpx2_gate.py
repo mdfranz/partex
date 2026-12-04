@@ -242,9 +242,9 @@ class PinnedTransport(httpx2.AsyncBaseTransport):
         core_response = await self._pool.handle_async_request(core_request)
         stream = core_response.stream
         assert isinstance(stream, AsyncIterable)
-        # httpcore2 leaves `Response.extensions` untyped (pyright infers a partially-unknown
+        # httpcore2 leaves `Response.extensions` untyped (type checkers infer a partially-unknown
         # union from its unannotated constructor); pass it through as-is.
-        extensions = cast(dict[str, Any], core_response.extensions)  # pyright: ignore[reportUnknownMemberType]
+        extensions = cast(dict[str, Any], core_response.extensions)
         return httpx2.Response(
             status_code=core_response.status,
             headers=core_response.headers,

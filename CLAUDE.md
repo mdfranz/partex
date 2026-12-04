@@ -30,7 +30,7 @@ While working:
 ## Environment
 
 - Use **uv** for everything: `uv sync`, `uv run pytest`, `uv run ruff check`,
-  `uv run ruff format`, `uv run pyright`. No `pip install`, no ad-hoc venvs in the repo.
+  `uv run ruff format`, `uv run ty check`. No `pip install`, no ad-hoc venvs in the repo.
 - `pydantic-*`, `pydantic-monty*`, and `logfire*` resolve from PyPI through `uv.lock` (PLAN §3.1,
   DEPS §4.1, issue #13); never add `[tool.uv.sources]` path overrides, and bump them only as an
   explicit `uv.lock` change.
@@ -41,11 +41,12 @@ While working:
   reviewed per-package `exclude-newer-package` entry.
 - Python floor is **3.14**: use modern syntax (PEP 695 `type` aliases and generics); never add
   `from __future__ import annotations`.
-- Style: ruff, single quotes, 120 columns; pyright strict.
+- Style: ruff, single quotes, 120 columns; ty with warnings as errors (`[tool.ty]` in `pyproject.toml`).
+  Suppress with a rule-scoped `# ty: ignore[<rule>]`, never a bare ignore.
 
 ## Definition of done
 
-- `uv run ruff check`, `uv run ruff format --check`, `uv run pyright`, `uv run pytest` all green.
+- `uv run ruff check`, `uv run ruff format --check`, `uv run ty check`, `uv run pytest` all green.
 - Issue acceptance checklist ticked; PR description lists anything skipped.
 
 ## Non-negotiables

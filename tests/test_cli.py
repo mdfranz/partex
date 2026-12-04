@@ -532,7 +532,7 @@ def test_show_text_includes_error_verifications_and_model_usage() -> None:
         'findings': [],
         'verifications': [{'id': 'vf_1', 'verdict': 'confirmed', 'finding_id': 'fn_1'}],
     }
-    text = cli._render_text(payload, 'run_x')  # pyright: ignore[reportPrivateUsage]
+    text = cli._render_text(payload, 'run_x')
     assert 'requests spent: 3  authorized: True' in text
     assert 'error: earlier diagnostic' in text
     assert 'model calls: 2  tokens in/out: 100/25' in text
@@ -579,8 +579,8 @@ def test_check_kind_labels() -> None:
         def review(self) -> None: ...
         def probe(self) -> None: ...
 
-    assert cli._check_kind(Both()) == 'passive+active'  # pyright: ignore[reportPrivateUsage]
-    assert cli._check_kind(object()) == 'unknown'  # pyright: ignore[reportPrivateUsage]
+    assert cli._check_kind(Both()) == 'passive+active'
+    assert cli._check_kind(object()) == 'unknown'
 
 
 # ── test (live) — only the gates that need no target ─────────────────────────
@@ -622,8 +622,8 @@ def logfire_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, 
     import logfire
 
     calls: list[tuple[str, dict[str, Any]]] = []
-    monkeypatch.setattr(logfire, 'configure', lambda **kw: calls.append(('configure', kw)))  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
-    monkeypatch.setattr(logfire, 'instrument_pydantic_ai', lambda **kw: calls.append(('instrument_pydantic_ai', kw)))  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    monkeypatch.setattr(logfire, 'configure', lambda **kw: calls.append(('configure', kw)))
+    monkeypatch.setattr(logfire, 'instrument_pydantic_ai', lambda **kw: calls.append(('instrument_pydantic_ai', kw)))
     monkeypatch.delenv('PARTEX_LOGFIRE', raising=False)
     return calls
 
@@ -920,7 +920,7 @@ def test_show_text_and_test_text_flag_areas_that_were_not_exercised() -> None:
         'reason': 'catch-all route',
     }
     fine = {**gap, 'risk_area': 'cors', 'outcome': 'no_issue_found', 'reason': 'ok'}
-    assert cli._coverage_gaps([gap, fine]) == [  # pyright: ignore[reportPrivateUsage]
+    assert cli._coverage_gaps([gap, fine]) == [
         '  not exercised: http://a.test / error-page-disclosure (not_applicable): catch-all route'
     ]
 

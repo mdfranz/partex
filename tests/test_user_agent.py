@@ -135,7 +135,7 @@ def _stub(seen: list[httpx2.Request], *, user_agent: str | None = None) -> Scope
     return ScopedHttpClient(
         Engagement.model_validate(manifest),
         resolver=lambda host: '127.0.0.1',
-        transport=httpx2.MockTransport(handler),  # pyright: ignore[reportArgumentType]
+        transport=httpx2.MockTransport(handler),
     )
 
 

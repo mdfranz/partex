@@ -110,7 +110,7 @@ def _returns(messages: list[ModelMessage]) -> list[ToolReturnPart]:
 def test_agent_is_named_and_needs_no_credentials_to_build() -> None:
     agent = build_reviewer_agent('gateway/anthropic:claude-sonnet-5-5')  # no key needed: defer_model_check
     assert agent.name == 'partex_reviewer_agent'
-    assert sorted(agent._function_toolset.tools) == [  # pyright: ignore[reportPrivateUsage]
+    assert sorted(agent._function_toolset.tools) == [
         'get_finding',
         'list_coverage',
         'list_evidence',

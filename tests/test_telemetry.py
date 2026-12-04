@@ -118,7 +118,7 @@ async def test_agent_tool_span_secret_is_scrubbed_through_real_instrumentation(t
     agent = Agent(TestModel(call_tools=['probe']))
 
     @agent.tool_plain
-    def probe(token: str) -> str:  # pyright: ignore[reportUnusedFunction]
+    def probe(token: str) -> str:
         return 'password=hunter2'
 
     await agent.run('go')
@@ -242,7 +242,7 @@ def test_keep_target_path_only_relaxes_target_span_attributes() -> None:
     from partex.telemetry import keep_target_path
 
     def match(*path: str | int, value: object) -> ScrubMatch:
-        return ScrubMatch(path=path, value=value, pattern_match=None)  # pyright: ignore[reportArgumentType]
+        return ScrubMatch(path=path, value=value, pattern_match=None)  # ty: ignore[invalid-argument-type]
 
     assert keep_target_path(match('attributes', 'path', value='/home/op/api_key_prod.txt')) is None
     assert keep_target_path(match('attributes', 'query_keys', value='["token"]')) is None
