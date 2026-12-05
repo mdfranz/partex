@@ -137,9 +137,11 @@ Paths are relative to the repository root across the 17 non-merge commits.
 | `gemini-3.8-flash` | 7.57 | $0.09 | $0.012 |
 | `deepseek/deepseek-v4.1-flash-1017:batch` | 0.31 | $0.00 | $0.000 |
 
-### Tool Mix (`939` total tool calls across 9 sessions)
-- **Overall:** `Bash` 556 (59.2%), `Read` 183 (19.5%), `Edit` 156 (16.6%), `Other` 26 (2.8%), `Task` 9 (1.0%), `Write` 9 (1.0%).
+### Tool Mix & Velocity (`report stats`, `939` total tool calls across 9 sessions)
+- **Overall tool mix:** `Bash` 556 (59.2%), `Read` 183 (19.5%), `Edit` 156 (16.6%), `Other` 26 (2.8%), `Task` 9 (1.0%), `Write` 9 (1.0%); mean `1.16` tools/turn.
 - **By harness:** `pi` was heavily shell-driven (`342/447` = **76.5% `Bash`**, `64 Edit`, `33 Read`, `8 Write`), whereas `antigravity-cli` balanced shell commands with structured file tools (`187/464` = **40.3% `Bash`**, `150 Read`, `92 Edit`, `25 Other`, `9 Task`, `1 Write`), and `codex` executed bundled JS/exec batches (`27 Bash`, `1 Other`).
+- **Velocity:** Turn cycle p50 `0.2s`, p90 `4.7s`, mean `1.46s` (`124.6` messages/active hour); first response p50 `0.7s`, p90 `2.4s`, mean `0.88s`.
+- **Archetypes (human):** `2` quick, `7` standard, `0` deep, `0` marathon (`primary`: `standard`).
 
 ### Health & Friction Signals
 - **`antigravity-cli`** (`transcript_fidelity: "full"` under `agentsview v0.50.0`): `8` tool failures (`5` in the 3-PR review/conflict session `0d9b95ba` -> `B/85`), `0` retries, `0` edit churn, `0` compactions, max peak context `413,504`.
