@@ -9,9 +9,9 @@
 
 ## 1. Archive Coverage & Executive Summary
 
-The local AgentsView archive on `hp-g2-32gb` contains **36 `partex` session records** (33 interactive human sessions and 3 `antigravity-cli` subagent sessions) across three harnesses: `antigravity-cli` (18), `opencode` (10), and `codex` (8).
+The local AgentsView archive on `hp-g2-32gb` contains **36 `partex` session records** (33 interactive human sessions and 3 `antigravity-cli` subagent sessions) across three harnesses: `antigravity-cli` (18), `opencode` (10), and `codex` (8). An on-disk audit confirms no missing harnesses on this host: `claude`, `pi`, `gemini-cli`, and `cursor` directories are not present; `~/.codex/sessions` has 8 `.jsonl` files (8/8 matched 1-for-1 in `agentsview`); `~/.local/share/opencode/opencode.db` is indexed (`10` `partex` sessions); and `~/.gemini/antigravity-cli/conversations/` has 21 `.db` files. (One non-`partex` session in `tmp` queried `partex` via `agentsview` and is excluded from project totals.)
 
-Combining `agentsview`'s `commit_links` table (22 records, covering `codex` and `opencode`) with `git commit` commands recorded in `tool_calls` (which captures `antigravity-cli` and pre-`commit_links` sessions) yields **45 unique attributable non-merge commits** (43 reachable from `main`, plus 2 pre-rebase commits `fe5367b` and `69f3f31`). Those 43 commits represent **14.5% of the 297 non-merge commits** added to `main` since November 18. Excluding `uv.lock`, the 45 commits changed **+15,607 / -1,093 LOC** (net **+14,514**):
+Combining `agentsview`'s `commit_links` table (22 records, covering `codex` and `opencode`) with `git commit` commands recorded in `tool_calls` (which captures `antigravity-cli` and pre-`commit_links` sessions) yields **45 unique attributable non-merge commits** (43 reachable from `main`, plus 2 pre-rebase commits `fe5367b` and `69f3f31`). Those 43 commits represent **14.5% of the 297 non-merge commits** added to `main` since November 18. By hand-classified intent, the 45 commits comprise **16 fixes/hardening**, **12 features**, **12 documentation/skill-plan updates**, and **5 test/CI/tooling additions**. Excluding `uv.lock`, the 45 commits changed **+15,607 / -1,093 LOC** (net **+14,514**):
 
 - **By area (added + removed, excl. `uv.lock`):** tests & fixtures `7,647`; core engine, CLI, network & storage `4,355`; checks `1,710`; documentation `1,580`; scripts, CI & dependencies `890`; agent adapter `345`; skills `173`.
 
@@ -94,7 +94,8 @@ Paths are relative to the repository. Each row lists the files touched by the at
 ## 5. Partex Work Without an Attributed Commit
 
 Several `hp-g2-32gb` sessions performed valuable non-commit work:
-- **PR Reviews:** `antigravity-cli` reviewed PR #98 (`2026-11-20 03:28`) and PR #166 (`2026-11-21 23:02`, approving `http_request` operator approval); `codex` reviewed PRs #327, #332, #336 (`2026-12-05 01:06`) and open PRs (`2026-11-22 14:05`).
+- **Issues Filed:** `opencode` filed **18 GitHub issues** across 5 sessions (including M1/M2 bootstrap slices on Nov 18, live probe seeding and `version-disclosure` on Nov 19, 4 skill/check gap issues on Nov 22, 4 nmap/safety/coverage issues on Nov 22, and HAR `postData.params` + scripted runbooks on Nov 23); `antigravity-cli` filed **2 GitHub issues** on Nov 22 (`skill.modes` catalog surfacing and `run_check` skill-name hints).
+- **PR Reviews:** `opencode` approved PR `#34` (`2026-11-18 21:29`) and commented on `#78` and `#92` (`2026-11-19 23:29`); `antigravity-cli` reviewed PR `#98` (`2026-11-20 03:28`) and approved PR `#166` (`2026-11-21 23:02`, `http_request` operator approval); `codex` reviewed PRs `#327`, `#332`, `#336` (`2026-12-05 01:06`) and open PRs (`2026-11-22 14:05`).
 - **Research & Architecture:** `codex` evaluated `../monty` fit for `PLAN.md` (`2026-11-18 19:35`); `antigravity-cli` ran 3 parallel subagents (`2026-11-18 20:28`) while authoring `README.md`; `antigravity-cli` performed skill gap analyses (`2026-11-22 09:24`, `2026-11-23 01:36`) and schema simplification review (`2026-11-23 03:01`).
 - **Live Testing & Tooling:** `antigravity-cli` ran live Gemini API tests with `./partex.sh` (`2026-11-22 18:29`) and built a `clai2` plugin while working in the `partex` workspace (`2026-11-22 21:37`).
 
