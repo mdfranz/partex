@@ -30,6 +30,7 @@ from partex.ids import evidence_id, finding_id
 from partex.models import (
     ArtifactAsset,
     ArtifactEvidence,
+    FindingDraft,
     HttpEvidence,
     HttpExchange,
     HttpRequest,
@@ -1166,3 +1167,70 @@ def test_private_keys_and_genuine_secrets_still_emit_medium_findings(tmp_path: P
         assert matching[0].severity == 'medium'
         for draft in drafts:
             assert val not in draft.title + draft.description + draft.remediation
+
+
+# ── Parse-error extent (#275) ─────────────────────────────────────────────────
+
+
+def _parse_status(js: bytes, *, truncated: bool = False) -> list[FindingDraft]:
+    evidence = HttpEvidence(
+        id='ev_parse',
+        source='capture:1',
+        http=HttpExchange(
+            request=HttpRequest(method='GET', url='https://app.example.test/main.js', headers=[]),
+            response=HttpResponse(
+                status_code=200,
+                headers=[('Content-Type', 'application/javascript')],
+                body=js.decode(),
+                body_note='truncated' if truncated else None,
+            ),
+        ),
+    )
+    return [d for d in js_analysis_check.review([evidence]) if d.subject == 'js:parse-status']
+
+
+@pytest.mark.parametrize(
+    'js',
+    [
+        b"import {in as a, if as b} from 'x';fetch('/api/after');",
+        b"import{in as a}from'./v.js';const c=1;export{c as do};fetch('/api/after');",
+    ],
+)
+def test_reserved_word_specifiers_are_a_sized_gap_not_a_partial_analysis(js: bytes) -> None:
+    result = analyze_js_bytes(js)
+    assert result.only_specifier_gaps and result.syntax_errors == 2
+    assert '/api/after' in result.endpoints
+
+    (draft,) = _parse_status(js)
+    assert draft.title == 'JavaScript parse gap in import/export names'
+    assert f'2 parser error(s) covering {result.syntax_error_bytes} of {len(js)} bytes' in draft.description
+    assert 'partial' not in draft.description and 'incomplete' not in draft.description
+
+
+@pytest.mark.parametrize(
+    'js',
+    [
+        b"import {a from 'x';",  # the whole statement is lost
+        b"import {in as} from './x.js';",  # the reserved name is missing its local alias
+        b"import {as foo foo} from './x.js';",  # the error span starts with "as" but has no imported name
+        b"export {foo foo as} from './x.js';",  # an ordinary identifier and dangling "as"
+        b'function broken( {{{ ;',
+        b'x(;',  # a missing token covers no bytes
+        b"import {in as a} from 'x'; function broken( {{{ ;",  # one gap does not excuse a real error
+    ],
+)
+def test_other_syntax_errors_stay_partial_and_report_their_extent(js: bytes) -> None:
+    result = analyze_js_bytes(js)
+    assert result.has_syntax_errors and not result.only_specifier_gaps and result.syntax_errors >= 1
+
+    (draft,) = _parse_status(js)
+    assert draft.title == 'JavaScript analysis partial (truncated or syntax errors)'
+    assert f'{result.syntax_errors} parser error(s) covering {result.syntax_error_bytes} of {len(js)}' in (
+        draft.description
+    )
+
+
+def test_a_truncated_capture_stays_partial_even_when_its_only_errors_are_specifiers() -> None:
+    (draft,) = _parse_status(b"import {in as a} from 'x';", truncated=True)
+    assert draft.title == 'JavaScript analysis partial (truncated or syntax errors)'
+    assert 'truncated at the inline cap' in draft.description

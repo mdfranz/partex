@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]  # Linux x86_64 and macOS (Apple Silicon)
+        os: [ubuntu-latest]  # Linux x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

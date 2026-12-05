@@ -1,4 +1,4 @@
-"""Operator-only ``/scope`` and ``/method`` commands for a live session — PLAN §4.2, §9; issues #64, #215, #306.
+"""Operator-only ``/scope``, ``/method`` and ``/budget`` commands — PLAN §4.2, §9; issues #64, #215, #306, #319.
 
 Pax slash commands are handled by the terminal shell and never reach the model, so this is a channel
 only the operator can use. ``/scope add <host[:port]|url>`` *stages* a change and shows exactly what
@@ -7,7 +7,8 @@ would be added; nothing takes effect until the operator types ``/scope confirm``
 atomically through :meth:`LiveSession.import_urls`, which records the scan source and its sha256 on
 the run. ``/method read | write [N] | delete [N] | budget N`` stages a **method policy** amendment
 (#306) the same way — the policy, unlike hosts, may tighten, since the send-time gate then only
-refuses more. The model has no tool that changes scope or policy; the gates stay in ``target.py``.
+refuses more. ``/budget N | +N | unlimited`` stages a new ``max_requests`` (#319). The model has no tool that
+changes scope, policy or budget; the gates stay in ``target.py``.
 """
 
 import hashlib
@@ -28,7 +29,7 @@ from ..errors import PartexError
 from ..models import SAFE_METHODS_ORDERED, Scope
 from ..nmap import convert_nmap, ensure_base_url_entry, urls_cover
 from ..operator_export import exports_dir, write_report, write_secrets
-from ..scope import as_prefix, extend_scope, parse_urls_file, validate_scope
+from ..scope import MAX_REQUESTS_CEILING, as_prefix, extend_scope, parse_urls_file, validate_scope
 from .approval import WriteGate, terminal_asker
 from .cred_command import CRED_SUBCOMMANDS, SecretReader, handle_cred
 
@@ -89,6 +90,16 @@ def describe_policy(scope: Scope, *, writes_spent: int) -> str:
     )
 
 
+BUDGET_SUBCOMMANDS = ('unlimited', 'confirm', 'cancel')
+BUDGET_USAGE = (
+    f'Usage: /budget [N | +N | unlimited | confirm | cancel] (N is 1..{MAX_REQUESTS_CEILING}; 0 means unlimited)'
+)
+
+
+def describe_budget(max_requests: int) -> str:
+    return f'max_requests {max_requests or "unlimited"}'
+
+
 def describe(scope: Scope) -> str:
     ports = ', '.join(map(str, scope.ports)) or '80/443 (scheme defaults)'
     text = f'hosts: {", ".join(scope.hosts)}\nports: {ports}\npaths: {", ".join(scope.path_prefixes) or "/"}'
@@ -120,6 +131,8 @@ class ScopeControl:
     """A staged method-policy amendment (#306); nothing changes until ``/method confirm`` applies it."""
     read_secret: SecretReader | None = field(default=None)
     """The terminal's hidden prompt for ``/cred set``; the plugin binds it when there is a terminal."""
+    pending_budget: int | None = field(default=None)
+    """A staged ``max_requests`` (#319; ``0`` is unlimited); nothing changes until ``/budget confirm``."""
     write_gate: WriteGate | None = field(default=None)
     """The session's write-approval gate (#65); the plugin binds the terminal picker to it."""
 
@@ -137,9 +150,14 @@ class ScopeControl:
                 f'\n\nPending method policy (not in effect): {describe_policy(self.pending_policy, writes_spent=self.session.client.budget.writes_spent)}'
                 f'\n/method confirm to apply it, /method cancel to drop it.'
             )
+        if self.pending_budget is not None:
+            text += (
+                f'\n\nPending request budget (not in effect): {describe_budget(self.pending_budget)}. '
+                '/budget confirm to apply it, /budget cancel to drop.'
+            )
         return f'{text}\n\n{USAGE}'
 
-    def _dropped_note(self, *, scope: bool, policy: bool) -> list[str]:
+    def _dropped_note(self, *, scope: bool, policy: bool, budget: bool = True) -> list[str]:
         """Lines naming the staged changes that staging a new one discards (only one change is staged at a time)."""
         dropped: list[str] = []
         if scope and self.pending is not None:
@@ -151,6 +169,8 @@ class ScopeControl:
             )
         if policy and self.pending_policy is not None:
             dropped.append('the staged /method policy')
+        if budget and self.pending_budget is not None:
+            dropped.append('the staged /budget change')
         return [f'Note: this replaces {item}, which was staged but not applied.' for item in dropped]
 
     def stage(self, spec: str, *, recursive: bool = False) -> str:
@@ -181,6 +201,7 @@ class ScopeControl:
         dropped = self._dropped_note(scope=self.pending != spec, policy=True)
         self.pending_import = None
         self.pending_policy = None
+        self.pending_budget = None
         self.pending = spec
         lines = [*dropped, 'Would add to the engagement scope (ports apply to every host in scope):']
         lines += [f'  + host {host}{self._tls_note(host)}' for host in added_hosts]
@@ -215,6 +236,7 @@ class ScopeControl:
         dropped = self._dropped_note(scope=True, policy=True)
         self.pending = None
         self.pending_policy = None
+        self.pending_budget = None
         self.pending_import = PendingImport(
             entries=entries, source=str(path), source_sha256=imported.sources[0].sha256, skipped=imported.skipped
         )
@@ -242,6 +264,7 @@ class ScopeControl:
         dropped = self._dropped_note(scope=True, policy=True)
         self.pending = None
         self.pending_policy = None
+        self.pending_budget = None
         self.pending_import = PendingImport(entries=entries, source=str(path), source_sha256=digest, skipped=[])
         lines = [
             *dropped,
@@ -276,6 +299,7 @@ class ScopeControl:
         dropped = self._dropped_note(scope=True, policy=True)
         self.pending = None
         self.pending_policy = None
+        self.pending_budget = None
         self.pending_import = PendingImport(entries=entries, source='recursive', source_sha256=None, skipped=[])
         header = (
             f'Would promote {len(new_entries)} URL entries to recursive /* prefixes '
@@ -402,6 +426,7 @@ class ScopeControl:
         dropped = self._dropped_note(scope=True, policy=False)
         self.pending = None
         self.pending_import = None
+        self.pending_budget = None
         self.pending_policy = after
         label = f'/method {mode}' if mode is not None else '/method budget'
         lines = [
@@ -450,6 +475,90 @@ class ScopeControl:
     async def handle_cred(self, args: list[str]) -> str:
         """/cred: operator-only credential entry (#183). Never reaches the model."""
         return await handle_cred(self.session.client.credentials, args, self.read_secret)
+
+    def show_budget(self) -> str:
+        budget = self.session.client.budget
+        remaining = 'unlimited' if budget.requests_remaining is None else budget.requests_remaining
+        text = (
+            f'Current request budget: {describe_budget(self.session.engagement.scope.max_requests)}\n'
+            f'requests sent: {budget.requests_spent}; slots used: {budget.requests_reserved} '
+            f'(includes failed and in-flight sends); slots remaining: {remaining}'
+        )
+        if self.pending_budget is not None:
+            text += f'\n\nPending (not in effect): {describe_budget(self.pending_budget)}'
+        return f'{text}\n\n{BUDGET_USAGE}'
+
+    def stage_budget(self, spec: str) -> str:
+        """Stage a new ``max_requests`` (#319): ``N``, ``+N`` over the active ceiling, or ``unlimited``/``0``."""
+        before = self.session.engagement.scope
+        added = spec.startswith('+')
+        digits = spec.removeprefix('+')
+        if spec != 'unlimited' and not digits.isdecimal():  # int() alone would read '-0' as unlimited
+            return f'Refused: not a request count: {spec!r}\n\n{BUDGET_USAGE}'
+        value = 0 if spec == 'unlimited' else int(digits)
+        if added and not value:
+            return f'Refused: request count out of range: {spec}\n\n{BUDGET_USAGE}'
+        if added:
+            if not before.max_requests:
+                return f'Refused: the budget is already unlimited; set a number instead.\n\n{BUDGET_USAGE}'
+            value += before.max_requests
+        problems = validate_scope(before.model_copy(update={'max_requests': value}))
+        if problems:
+            return f'Refused: {"; ".join(problems)}\n\n{BUDGET_USAGE}'
+        if value == before.max_requests:
+            self.pending_budget = None
+            return 'Already the active budget; nothing to change.'
+        dropped = self._dropped_note(scope=True, policy=True, budget=False)
+        self.pending = None
+        self.pending_import = None
+        self.pending_policy = None
+        self.pending_budget = value
+        reserved = self.session.client.budget.requests_reserved
+        used = f'{reserved} request slots already used still count'
+        if value:
+            left = max(0, value - reserved)
+            used += f'; {left} would remain' + ('' if left else ', so no further request could be sent')
+        return '\n'.join(
+            [
+                *dropped,
+                f'/budget would set {describe_budget(value)} (now {before.max_requests or "unlimited"}); {used}.',
+                'Not in effect yet. Type /budget confirm to apply it, or /budget cancel.',
+            ]
+        )
+
+    async def confirm_budget(self) -> str:
+        """``/budget confirm``: apply the staged ceiling through the engine (audited, persisted, E3 re-checked)."""
+        if self.pending_budget is None:
+            return f'Nothing pending. Use /budget N | +N | unlimited first.\n\n{BUDGET_USAGE}'
+        operator = self.session.engagement.authorization.operator
+        try:
+            await self.session.amend_request_budget(self.pending_budget, confirmed_by=operator)
+        except PartexError as exc:
+            if exc.rule_code == 'scope-persist':  # nothing changed; keep it staged so /budget confirm can retry
+                return f'Not applied: {exc}\nThe budget change is still staged; /budget confirm to retry or /budget cancel.'
+            self.pending_budget = None
+            return f'Refused: {exc}'
+        self.pending_budget = None
+        return f'Request budget amended and recorded on the run.\n{self.show_budget()}'
+
+    def cancel_budget(self) -> str:
+        was = self.pending_budget
+        self.pending_budget = None
+        return 'Pending budget change dropped.' if was is not None else 'Nothing pending.'
+
+    async def handle_budget(self, args: list[str]) -> str:
+        """/budget: stage, confirm and cancel ``max_requests`` amendments (#319). Never reaches the model."""
+        match args:
+            case []:
+                return self.show_budget()
+            case ['confirm']:
+                return await self.confirm_budget()
+            case ['cancel']:
+                return self.cancel_budget()
+            case [spec]:
+                return self.stage_budget(spec)
+            case _:
+                return BUDGET_USAGE
 
     async def handle(self, args: list[str]) -> str:
         match args:
@@ -505,8 +614,8 @@ current_control: ContextVar[ScopeControl | None] = ContextVar('partex_scope_cont
 
 
 class ScopePlugin(Plugin[NoSettings]):
-    """Registers the operator-only ``/scope``, ``/method``, ``/report`` and ``/secrets`` commands for the live
-    session; with no session bound it contributes nothing. It also binds the terminal picker that answers write
+    """Registers the operator-only ``/scope``, ``/method``, ``/budget``, ``/cred``, ``/report`` and ``/secrets`` commands for the
+    live session; with no session bound it contributes nothing. It also binds the terminal picker that answers write
     approvals (#65)."""
 
     def get_capabilities(self) -> Sequence[Any]:
@@ -557,5 +666,14 @@ class ScopePlugin(Plugin[NoSettings]):
                 description='Enter or clear credentials the agent can use by name (operator only): /cred set NAME',
                 handler=control.handle_cred,
                 complete=lambda args: CRED_SUBCOMMANDS if len(args) <= 1 else (),
+            ),
+            Command(
+                name='budget',
+                description=(
+                    'Show or amend the request budget, max_requests (operator only): /budget N | +N | unlimited, '
+                    'then /budget confirm'
+                ),
+                handler=control.handle_budget,
+                complete=lambda args: BUDGET_SUBCOMMANDS if len(args) <= 1 else (),
             ),
         )

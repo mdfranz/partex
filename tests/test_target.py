@@ -158,13 +158,22 @@ async def test_dot_segment_escape_refused_before_send(target_server: FixtureServ
 
 def test_no_bypass_api() -> None:
     """The only send paths are request/follow_redirect — no escape hatch (set_scope only ever extends, #64;
-    set_method_policy is the one audited operator path that may amend the policy, #306)."""
+    set_method_policy and set_request_budget are the audited operator paths that amend the method policy and
+        max_requests, #306/#319)."""
     public = {
         name
         for name in dir(ScopedHttpClient)
         if not name.startswith('_') and callable(getattr(ScopedHttpClient, name, None))
     }
-    assert public == {'aclose', 'download_asset', 'follow_redirect', 'request', 'set_scope', 'set_method_policy'}
+    assert public == {
+        'aclose',
+        'download_asset',
+        'follow_redirect',
+        'request',
+        'set_scope',
+        'set_method_policy',
+        'set_request_budget',
+    }
 
 
 # ── Redirects: captured, never auto-followed, re-validated before follow ───────
@@ -900,6 +909,148 @@ async def test_cancelled_request_is_not_marked_as_an_error(
     assert span.attributes is not None and span.attributes['request_cancelled'] is True
     assert 'error_type' not in span.attributes
     assert span.status.status_code != StatusCode.ERROR
+
+
+async def test_request_budget_amendment_changes_only_max_requests_and_is_shared() -> None:
+    """#319: handles sharing one RequestBudget all see the new ceiling; nothing else may change with it."""
+
+    def ok(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, text='ok')
+
+    engagement = Engagement.model_validate(
+        {
+            'target': {'name': 'x', 'base_url': 'http://app.test/'},
+            'scope': {'hosts': ['app.test'], 'path_prefixes': ['/'], 'max_rps': 64, 'max_requests': 1},
+            'authorization': {'attestation': 'hermetic', 'operator': 'test'},
+        }
+    )
+    budget = RequestBudget(1, 64)
+    options: dict[str, Any] = {'resolver': lambda host: '127.0.0.1', 'budget': budget}
+    async with (
+        ScopedHttpClient(engagement, transport=httpx2.MockTransport(ok), **options) as primary,
+        ScopedHttpClient(engagement, transport=httpx2.MockTransport(ok), **options) as role,
+    ):
+        await primary.request('GET', 'http://app.test/')
+        with pytest.raises(BudgetExhausted):
+            await role.request('GET', 'http://app.test/')
+
+        scope = engagement.scope
+        for bad in (
+            scope,  # unchanged
+            scope.model_copy(update={'max_requests': 100_001}),
+            scope.model_copy(update={'max_requests': 5, 'max_rps': 8}),
+            scope.model_copy(update={'max_requests': 5, 'hosts': ['app.test', 'other.test']}),
+        ):
+            with pytest.raises(ScopeViolation):
+                primary.set_request_budget(bad)
+        assert budget.max_requests == 1
+
+        primary.set_request_budget(scope.model_copy(update={'max_requests': 2}))
+        await role.request('GET', 'http://app.test/')
+        with pytest.raises(BudgetExhausted):
+            await primary.request('GET', 'http://app.test/')
+
+
+async def test_cookies_stay_with_the_hostname_that_set_them_despite_dns_pinning() -> None:
+    """#329: the cookie jar sees the requested hostname, never the pinned address two hosts may share."""
+    wire: list[tuple[str, str, str | None, str | None]] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        wire.append(
+            (
+                request.url.host,
+                request.headers['host'],
+                request.extensions.get('sni_hostname'),
+                request.headers.get('cookie'),
+            )
+        )
+        headers = {'Set-Cookie': 'sid=abc; Path=/'} if request.url.path == '/login' else {}
+        return httpx2.Response(200, headers=headers, text='ok')
+
+    engagement = Engagement.model_validate(
+        {
+            'target': {'name': 'x', 'base_url': 'https://app.test/'},
+            'scope': {'hosts': ['app.test', 'other.test'], 'path_prefixes': ['/'], 'max_rps': 64, 'max_requests': 9},
+            'authorization': {'attestation': 'hermetic', 'operator': 'test'},
+        }
+    )
+    async with ScopedHttpClient(
+        engagement, resolver=lambda host: '127.0.0.1', transport=httpx2.MockTransport(respond)
+    ) as client:
+        await client.request('GET', 'https://app.test/login')
+        replayed = await client.request('GET', 'https://app.test/me')
+        await client.request('GET', 'https://other.test/me')
+
+    assert wire == [
+        ('127.0.0.1', 'app.test', 'app.test', None),
+        ('127.0.0.1', 'app.test', 'app.test', 'sid=abc'),
+        ('127.0.0.1', 'other.test', 'other.test', None),
+    ]
+    assert replayed.http.request.url == 'https://app.test/me'
+    redacted = redact(replayed)
+    assert isinstance(redacted, HttpEvidence)
+    assert get_header(redacted.http.request.headers, 'cookie') == 'sid=<redacted>'
+
+
+async def test_follow_redirect_uses_rotated_jar_cookies_and_strips_cross_origin_credentials() -> None:
+    """Redirect follow lets the jar supply updated/domain-scoped cookies and strips cross-origin Authorization."""
+    wire: list[tuple[str, str, str | None, str | None, str | None]] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        wire.append(
+            (
+                request.headers['host'],
+                request.url.path,
+                request.headers.get('cookie'),
+                request.headers.get('authorization'),
+                request.headers.get('content-type'),
+            )
+        )
+        match request.url.path:
+            case '/pre':
+                return httpx2.Response(200, headers={'Set-Cookie': 'sid=preauth; Path=/'}, text='ok')
+            case '/login':
+                return httpx2.Response(303, headers={'Location': '/me', 'Set-Cookie': 'sid=authed; Path=/'}, text='')
+            case '/jump':
+                return httpx2.Response(302, headers={'Location': 'http://other.test/land'}, text='')
+            case _:
+                return httpx2.Response(200, text='ok')
+
+    engagement = Engagement.model_validate(
+        {
+            'target': {'name': 'x', 'base_url': 'http://app.test/'},
+            'scope': {
+                'hosts': ['app.test', 'other.test'],
+                'path_prefixes': ['/'],
+                'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'],
+                'max_write_requests': 3,
+                'max_rps': 64,
+                'max_requests': 10,
+            },
+            'authorization': {'attestation': 'hermetic', 'operator': 'test'},
+        }
+    )
+    async with ScopedHttpClient(
+        engagement, resolver=lambda host: '127.0.0.1', transport=httpx2.MockTransport(respond)
+    ) as client:
+        await client.request('GET', 'http://app.test/pre')
+        login = await client.request(
+            'POST',
+            'http://app.test/login',
+            headers={'Authorization': 'Bearer role-a', 'Content-Type': 'application/json'},
+            body='{}',
+        )
+        await client.follow_redirect(login)
+        jump = await client.request('GET', 'http://app.test/jump', headers={'Authorization': 'Bearer role-a'})
+        await client.follow_redirect(jump)
+
+    assert wire == [
+        ('app.test', '/pre', None, None, None),
+        ('app.test', '/login', 'sid=preauth', 'Bearer role-a', 'application/json'),
+        ('app.test', '/me', 'sid=authed', 'Bearer role-a', None),
+        ('app.test', '/jump', 'sid=authed', 'Bearer role-a', None),
+        ('other.test', '/land', None, None, None),
+    ]
 
 
 # ── {{cred:NAME}} substitution and redaction (#183) ───────────────────────────

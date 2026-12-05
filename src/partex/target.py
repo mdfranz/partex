@@ -199,6 +199,7 @@ class RequestBudget:
         self._remaining: int | None = max_requests or None  # None: unlimited (``max_requests == 0``)
         self._writes_remaining = max_write_requests
         self._writes_sent = 0
+        self._reserved = 0
         self._sent = 0
         self._lock = anyio.Lock()
         self._bucket = TokenBucket(float(max_rps))
@@ -207,6 +208,11 @@ class RequestBudget:
     def requests_spent(self) -> int:
         """Requests successfully sent under this budget."""
         return self._sent
+
+    @property
+    def requests_reserved(self) -> int:
+        """Request slots taken so far, including failed and in-flight sends; what a ceiling is measured against."""
+        return self._reserved
 
     @property
     def requests_remaining(self) -> int | None:
@@ -235,6 +241,17 @@ class RequestBudget:
         self.max_write_requests = ceiling
         self._writes_remaining = max(0, ceiling - self._writes_sent)
 
+    def set_request_ceiling(self, ceiling: int) -> None:
+        """Set a new ``max_requests`` ceiling, ``0`` for unlimited (#319); reserved slots are never refunded.
+
+        Remaining is recomputed from every slot reserved so far (including ones still in flight, ones whose send
+        failed, and ones taken while unlimited), so a ceiling at or below that count leaves ``0``.
+        """
+        if ceiling < 0:
+            raise ValueError('max_requests ceiling must be 0 or more')
+        self.max_requests = ceiling
+        self._remaining = max(0, ceiling - self._reserved) if ceiling else None
+
     def record_send(self) -> None:
         """Record one completed send (called by the client after the response lands)."""
         self._sent += 1
@@ -253,6 +270,7 @@ class RequestBudget:
                 raise BudgetExhausted(
                     f'max_write_requests budget ({self.max_write_requests}) exhausted; {self._writes_sent} were sent'
                 )
+            self._reserved += 1
             if self._remaining is not None:
                 self._remaining -= 1
             if write:
@@ -264,8 +282,9 @@ class RequestBudget:
 class _PinnedTransport(httpx2.AsyncHTTPTransport):
     """Rewrite the request to the pinned address, preserving Host and SNI.
 
-    The URL host becomes the pinned IP so httpcore connects to the address
-    resolved once per run; the ``Host`` header (set when the request was built)
+    A copy of the request carries the pinned IP as its URL host, so httpcore connects to the address
+    resolved once per run. The caller's request keeps the hostname, because the client reads response cookies
+    against it (#329). The ``Host`` header (set when the request was built)
     and the ``sni_hostname`` extension keep the original hostname for header
     routing, SNI, and certificate verification.
 
@@ -290,8 +309,13 @@ class _PinnedTransport(httpx2.AsyncHTTPTransport):
         host = request.url.host
         pin = self._pins.get(host)
         if pin is not None and pin != host:
-            request.url = request.url.copy_with(host=pin)
-            request.extensions = {**request.extensions, 'sni_hostname': host}
+            request = httpx2.Request(
+                request.method,
+                request.url.copy_with(host=pin),
+                headers=request.headers,
+                stream=request.stream,
+                extensions={**request.extensions, 'sni_hostname': host},
+            )
         if self._inner is not None:
             return await self._inner.handle_async_request(request)
         if request.url.scheme == 'https' and self._is_insecure is not None and self._is_insecure(host):
@@ -304,6 +328,15 @@ class _PinnedTransport(httpx2.AsyncHTTPTransport):
         if self._insecure_transport is not None:
             await self._insecure_transport.aclose()
         await super().aclose()
+
+
+def _same_origin(first: str, second: str) -> bool:
+    """Whether *first* and *second* share canonical ``(scheme, host, port)`` identity."""
+    try:
+        a, b = parse_scoped_url(first), parse_scoped_url(second)
+    except ScopeViolation:
+        return False
+    return (a.scheme, a.host, a.port) == (b.scheme, b.host, b.port)
 
 
 def tls_unverified(tls: TlsPolicy, host: str) -> bool:
@@ -372,6 +405,13 @@ def _refuse_redacted(url: str) -> None:
             'this URL has a redacted credential in it, so it cannot be replayed; nothing was sent',
             rule_code='url-redacted',
         )
+
+
+def check_request_budget(current: Scope, scope: Scope) -> None:
+    """Raise ``ScopeViolation`` unless *scope* is *current* with only a changed, E3-valid ``max_requests`` (#319)."""
+    rest_changed = scope.model_copy(update={'max_requests': current.max_requests}) != current
+    if scope.max_requests == current.max_requests or scope.max_requests < 0 or rest_changed or validate_scope(scope):
+        raise ScopeViolation('only max_requests may be amended (E3 re-checked)', rule_code='scope-invalid')
 
 
 class ScopedHttpClient:
@@ -498,6 +538,15 @@ class ScopedHttpClient:
         self._engagement = self._engagement.model_copy(update={'scope': scope})
         self._budget.set_write_ceiling(scope.max_write_requests)
 
+    def set_request_budget(self, scope: Scope) -> None:
+        """Swap in an operator-amended ``max_requests`` (#319), up or down; everything else must be identical.
+
+        The ceiling moves on the shared :class:`RequestBudget`, so every handle bound to it sees it.
+        """
+        check_request_budget(self._engagement.scope, scope)
+        self._engagement = self._engagement.model_copy(update={'scope': scope})
+        self._budget.set_request_ceiling(scope.max_requests)
+
     async def __aenter__(self) -> Self:
         return self
 
@@ -596,8 +645,7 @@ class ScopedHttpClient:
         http_request = self._client.build_request(
             method.upper(), wire_url, headers=wire_headers or None, content=wire_body.encode() if wire_body else None
         )
-        # The pinned transport rewrites ``request.url`` to the resolved address; evidence
-        # records the URL as requested (hostname, not IP) so redirects and re-import stay in scope.
+        # Evidence records the URL as requested (hostname, not the pinned IP) so redirects and re-import stay in scope.
         # Recorded URL and header values keep the templates; the wire request alone holds the values.
         requested_url = str(http_request.url if wire_url == url else self._client.build_request(verb, url).url)
         templates = {
@@ -783,21 +831,31 @@ class ScopedHttpClient:
         absolute = urljoin(evidence._wire_url or evidence.http.request.url, location)
         check_url(self._engagement.scope, absolute)  # re-validated rule-by-rule
         if response.status_code == 303:
-            return await self.request('GET', absolute, headers=self._forwardable_headers(evidence))
+            return await self.request(
+                'GET', absolute, headers=self._forwardable_headers(evidence, absolute, drop_body=True)
+            )
         return await self.request(
             evidence.http.request.method,
             absolute,
-            headers=self._forwardable_headers(evidence),
+            headers=self._forwardable_headers(evidence, absolute),
             body=evidence.http.request.body,
         )
 
-    def _forwardable_headers(self, evidence: HttpEvidence) -> Headers:
-        """Recorded request headers, minus per-target fields recomputed on send."""
-        return [
-            (key, value)
-            for key, value in evidence.http.request.headers
-            if key.lower() not in {'host', 'content-length'}
-        ]
+    def _forwardable_headers(self, evidence: HttpEvidence, destination: str, *, drop_body: bool = False) -> Headers:
+        """Recorded request headers safe to replay to *destination*.
+
+        ``Cookie`` is never copied from the recorded wire headers: ``build_request`` reads the client
+        cookie jar instead, so a ``Set-Cookie`` on the 3xx response itself takes effect and cookies
+        never cross to another host. ``Authorization`` and ``Proxy-Authorization`` are kept only when
+        *destination* has the same ``(scheme, host, port)`` origin (RFC 9110 §15.4).
+        """
+        excluded = {'host', 'content-length', 'transfer-encoding', 'cookie'}
+        if drop_body:
+            excluded.add('content-type')
+        source_url = evidence._wire_url or evidence.http.request.url
+        if not _same_origin(source_url, destination):
+            excluded |= {'authorization', 'proxy-authorization'}
+        return [(key, value) for key, value in evidence.http.request.headers if key.lower() not in excluded]
 
     async def _pin_host(self, url: str) -> None:
         """Resolve the URL's host once per client, pinning the address (rule 2)."""

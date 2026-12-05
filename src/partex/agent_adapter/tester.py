@@ -634,7 +634,7 @@ async def _run_record_footer(ctx: RunContext[TesterDeps]) -> str:
         '',
         f'- Run: `{run.id}`; saved {datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")} UTC',
         (
-            f'- Requests: {run.requests_spent} of {scope.max_requests or "unlimited"}; '
+            f'- Requests: {_requests_used(run.requests_spent, scope.max_requests)}; '
             f'write requests: {run.write_requests_spent} of {scope.max_write_requests}'
         ),
         f'- Findings: {sum(severities.values())}' + (f' ({by_severity})' if by_severity else ''),
@@ -645,6 +645,12 @@ async def _run_record_footer(ctx: RunContext[TesterDeps]) -> str:
     if scope.exclusions:
         lines.append('- Excluded paths: ' + ', '.join(f'`{path}`' for path in scope.exclusions))
     return '\n'.join(lines) + '\n'
+
+
+def _requests_used(spent: int, ceiling: int) -> str:
+    """``spent of ceiling``; only a live ``/budget`` amendment can leave the ceiling below what was spent (#319)."""
+    lowered = ' (ceiling lowered during the run)' if ceiling and spent > ceiling else ''
+    return f'{spent} of {ceiling or "unlimited"}{lowered}'
 
 
 def _authorized_urls(scope: Scope, shown: int = 20) -> str:
@@ -868,7 +874,7 @@ def build_tester_agent(
             f'Session run {session.run_id}{previous}. Target {session.engagement.target.base_url}; '
             f'scope hosts {", ".join(scope.hosts)}, ports {", ".join(map(str, scope.ports)) or "80/443"}, '
             f'paths {", ".join(scope.path_prefixes) or "/"}, excluded {", ".join(scope.exclusions) or "none"}; '
-            f'requests used {session.requests_spent} of {scope.max_requests or "unlimited"}.{_authorized_urls(scope)}{seed}'
+            f'requests used {_requests_used(session.requests_spent, scope.max_requests)}.{_authorized_urls(scope)}{seed}'
             f'\nCredentials you may use (names only): {", ".join(session.client.credentials.names()) or "none"}. Write '
             '{{cred:NAME}} in an http_request query, header value or body; each use waits for approval. Never ask the '
             'operator to type a secret into chat: ask them to run /cred set PARTEX_CRED_<NAME>.'

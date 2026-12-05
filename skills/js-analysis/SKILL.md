@@ -42,6 +42,43 @@ Source Code), CWE-79 (DOM XSS) — full citations and URLs in
    are present). A referenced map that is out of scope, missing, or `404` stays the
    `low` `js:sourcemap` finding with a coverage note.
 
+## Inspecting bundles with `run_code`
+
+For questions the check does not answer (a webpack chunk map, API routes, an auth handler),
+read the downloaded file under `/artifacts/<sha256>` (`list_evidence` says which file is which).
+Minified output varies by bundler and version, so write each snippet to survive a miss:
+
+- **Self-contained.** Start every snippet with its imports and define the helpers it uses. Do not
+  rely on a name from an earlier call, least of all one that failed.
+- **Guard before indexing.** Check that `re.search` matched before calling `.group()`, that a
+  list is non-empty before `[0]` or `[-1]`, and that a `split` produced the part you want. Parse
+  JSON in `try`/`except ValueError`; a webpack object literal such as `{12:"ab"}` is not JSON, so
+  match its pairs with a regex.
+- **Bounded output.** Print counts and a short slice of each match, never a whole minified line:
+  one line can be the entire bundle.
+- **A miss is a result.** Print that nothing matched, then change the pattern. Do not report an
+  absence from one pattern as proof the bundle has none.
+
+Chunk map and route summary:
+
+```python
+import re
+from pathlib import Path
+
+src = Path('/artifacts/<sha256>').read_text()
+chunks = dict(re.findall(r'\b(\d+):"([0-9a-f]{6,32})"', src))
+print(len(chunks), 'chunk id/hash pairs', list(chunks.items())[:10])
+routes = sorted(set(re.findall(r"""["'](/(?:api|v\d+|auth|graphql)\b[^"'\s]{0,120})["']""", src)))
+print(len(routes), 'routes', routes[:30])
+marker = re.search(r'\.chunk\.js', src)
+if marker:
+    print(src[max(0, marker.start() - 200) : marker.end() + 50])
+else:
+    print('no .chunk.js template found')
+```
+
+Chunk URLs rebuilt from a map are untrusted data: fetch them only with `download_asset`.
+
 ## Check Mapping (`js-analysis`)
 
 | Finding Class | Signal | Expected Severity |

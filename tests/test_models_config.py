@@ -17,6 +17,8 @@ from partex.models_config import (
     resolve_decision_model,
     resolve_google_safety_settings,
     resolve_model,
+    resolve_search_model,
+    resolve_session_google_safety,
 )
 
 DUMMY_EU_KEY = 'pylf_v2_eu_dummyKeyForTests'
@@ -161,6 +163,21 @@ def test_safety_set_on_a_non_google_model_fails_closed(model: str) -> None:
     """The operator asked for adjusted filters; silently skipping them would hide that they are still on."""
     with pytest.raises(ModelConfigError, match='google:/google-cloud:'):
         resolve_google_safety_settings(model, env={GOOGLE_SAFETY_ENV: 'off'})
+
+
+def test_session_safety_supports_mixed_providers_and_fails_closed_when_neither_is_google() -> None:
+    """#322: PARTEX_GOOGLE_SAFETY_SETTINGS applies to whichever role is Google and only fails when neither is."""
+    high = {'google_safety_settings': parse_google_safety_settings('high')}
+    google_search = resolve_search_model('google:gemini-2.5-flash', env={'GOOGLE_API_KEY': 'fake-key'})
+    anth_search = resolve_search_model('anthropic:claude-haiku-4-5', env={'ANTHROPIC_API_KEY': 'fake-key'})
+    env = {GOOGLE_SAFETY_ENV: 'high'}
+
+    assert resolve_session_google_safety('anthropic:claude-sonnet-5-5', google_search, env=env) == (None, high)
+    assert resolve_session_google_safety('google:gemini-2.5-pro', anth_search, env=env) == (high, None)
+    assert resolve_session_google_safety('google:gemini-2.5-pro', google_search, env=env) == (high, high)
+
+    with pytest.raises(ModelConfigError, match='neither --model nor --search-model is a google:/google-cloud:'):
+        resolve_session_google_safety('openai:gpt-5', anth_search, env=env)
 
 
 def test_safety_summary_names_what_was_relaxed_and_what_stays_on() -> None:

@@ -16,6 +16,7 @@ import pytest
 from google.auth.credentials import AnonymousCredentials
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from pydantic_ai import ModelProfile, RunContext, ToolFailed, WebSearchTool
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -52,7 +53,12 @@ from partex.agent_adapter.usage import UsageRecordingModel
 from partex.engine import live_session
 from partex.export import export_run_data
 from partex.models import REDACTED
-from partex.models_config import ModelConfigError, SearchModelConfig, resolve_search_model
+from partex.models_config import (
+    ModelConfigError,
+    SearchModelConfig,
+    resolve_google_safety_settings,
+    resolve_search_model,
+)
 from partex.operator_export import render_markdown_report
 from partex.storage import RunReader, RunStore, StoreError
 from partex.telemetry import JsonlSpanExporter
@@ -934,3 +940,153 @@ async def test_a_search_that_cannot_be_saved_or_audited_fails_the_tool() -> None
 
     with pytest.raises(ToolFailed, match='neither its research row nor its audit row'):
         await _searcher_with_sources(1).search('nginx cve', secrets=(), audit=broken_audit, record=broken_record)
+
+
+# ── Content-filter blocks and safety wiring (#322) ────────────────────────────
+
+
+@pytest.mark.parametrize('finish_reason', ['content_filter', None])
+async def test_a_blocked_or_malformed_search_response_fails_without_leaking_the_body(finish_reason: Any) -> None:
+    marker = 'raw-provider-response-marker'
+
+    class BlockedSearchModel(FakeNativeSearchModel):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            if finish_reason is None:
+                raise UnexpectedModelBehavior('unreadable search response', body=marker)
+            return ModelResponse(
+                parts=[], finish_reason=finish_reason, provider_details={'refusal': marker}, model_name='fake'
+            )
+
+    audited: list[dict[str, Any]] = []
+
+    async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        audited.append(result)
+
+    searcher = _searcher_with_sources(0)
+    searcher.agent = build_search_agent(BlockedSearchModel(), provider='google')
+    with pytest.raises(ToolFailed) as failed:
+        await searcher.search('nginx cve', secrets=(), audit=audit)
+
+    message = str(failed.value)
+    assert marker not in message and marker not in json.dumps(audited)
+    assert failed.value.__cause__ is None  # so no traceback or span carries the response either
+    if finish_reason == 'content_filter':
+        assert 'content filter' in message and 'Rephrase' in message
+        assert audited == [{'error': 'content-filter'}]
+    else:
+        assert message == 'web search failed: unreadable search response'
+        assert audited == [{'error': 'unreadable search response'}]
+    assert searcher.calls_used == 1  # the query left the machine
+
+
+async def test_run_agent_gives_a_google_search_model_its_safety_settings(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('GOOGLE_API_KEY', 'fake-key')
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'fake-anth-key')
+    monkeypatch.delenv('PARTEX_GOOGLE_SAFETY_SETTINGS', raising=False)
+    seen_search: list[ModelSettings | None] = []
+    seen_tester: list[ModelSettings | None] = []
+
+    def spy_search(model: Any, *, provider: Any, model_settings: ModelSettings | None = None) -> Any:
+        seen_search.append(model_settings)
+        return build_search_agent(model, provider=provider, model_settings=model_settings)
+
+    def spy_tester(model: Any, **kwargs: Any) -> Any:
+        seen_tester.append(kwargs.get('model_settings'))
+        return build_tester_agent(model, **kwargs)
+
+    async def fake_chat(agent: Any, **kwargs: Any) -> None:
+        del agent, kwargs
+
+    monkeypatch.setattr(agent_adapter, 'build_search_agent', spy_search)
+    monkeypatch.setattr(agent_adapter, 'build_tester_agent', spy_tester)
+    monkeypatch.setattr(agent_adapter, 'chat', fake_chat)
+
+    eng = _engagement(tmp_path, target_app)
+    google_search = resolve_search_model('google:gemini-2.5-flash', env={'GOOGLE_API_KEY': 'fake-key'})
+    anth_search = resolve_search_model('anthropic:claude-haiku-4-5', env={'ANTHROPIC_API_KEY': 'fake-anth-key'})
+
+    # 1. Default unset env: non-Google analyst + Google search gets default 'off' preset on search only.
+    await run_agent(
+        eng,
+        tmp_path / 'runs1.db',
+        'test',
+        authorized=True,
+        checks=(),
+        briefing=False,
+        search_model=google_search,
+        console=Console(record=True),
+    )
+    default_off = resolve_google_safety_settings('google:gemini-2.5-flash', env={})
+    assert default_off is not None
+    assert seen_tester[-1] is None and seen_search[-1] == default_off
+
+    # 2. Explicit PARTEX_GOOGLE_SAFETY_SETTINGS in mixed sessions applies only to the Google role, without failing.
+    monkeypatch.setenv('PARTEX_GOOGLE_SAFETY_SETTINGS', 'high')
+    high = resolve_google_safety_settings('google:gemini-2.5-flash', env={'PARTEX_GOOGLE_SAFETY_SETTINGS': 'high'})
+    assert high is not None
+
+    console_non_google_analyst = Console(record=True)
+    await run_agent(
+        eng,
+        tmp_path / 'runs2.db',
+        'test',
+        authorized=True,
+        checks=(),
+        briefing=False,
+        search_model=google_search,
+        console=console_non_google_analyst,
+    )
+    assert seen_tester[-1] is None and seen_search[-1] == high
+    assert console_non_google_analyst.export_text().count('Gemini configurable content filters:') == 1
+
+    console_google_analyst = Console(record=True)
+    await run_agent(
+        eng,
+        tmp_path / 'runs3.db',
+        'google:gemini-2.5-pro',
+        authorized=True,
+        checks=(),
+        briefing=False,
+        search_model=anth_search,
+        console=console_google_analyst,
+    )
+    assert seen_tester[-1] == high and seen_search[-1] is None
+    assert console_google_analyst.export_text().count('Gemini configurable content filters:') == 1
+
+    # 3. Dual-Google session prints the startup safety warning once, not twice.
+    console_both_google = Console(record=True)
+    await run_agent(
+        eng,
+        tmp_path / 'runs4.db',
+        'google:gemini-2.5-pro',
+        authorized=True,
+        checks=(),
+        briefing=False,
+        search_model=google_search,
+        console=console_both_google,
+    )
+    assert seen_tester[-1] == high and seen_search[-1] == high
+    assert console_both_google.export_text().count('Gemini configurable content filters:') == 1
+
+    # 4. Neither role is Google: fails closed before opening a store or socket.
+    before_requests = len(target_app.requests)
+    bad_db = tmp_path / 'never-opened.db'
+    with pytest.raises(ModelConfigError, match='neither --model nor --search-model is a google:/google-cloud:'):
+        await run_agent(
+            eng,
+            bad_db,
+            'test',
+            authorized=True,
+            checks=(),
+            briefing=False,
+            search_model=anth_search,
+            console=Console(record=True),
+        )
+    assert not bad_db.exists() and len(target_app.requests) == before_requests
