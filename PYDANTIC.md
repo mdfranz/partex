@@ -23,15 +23,15 @@ For background on Pydantic's terminal client, capability SDK, and execution-boun
 
 Every package below resolves from PyPI through hash-pinned [`uv.lock`](uv.lock) (with no `[tool.uv.sources]` path overrides, per [`pyproject.toml`](pyproject.toml)):
 
-| Component | Locked version | Role in `partex` | Primary modules |
-| --- | --- | --- | --- |
-| **Pydantic** (`pydantic`) | `2.14.3` | Strict data contracts (`extra='forbid'`), discriminated `Evidence` union, `TypeAdapter`, dynamic decision schemas | [`models.py`](src/partex/models.py), [`engagement.py`](src/partex/engagement.py), [`bundle.py`](src/partex/bundle.py), [`storage.py`](src/partex/storage.py), [`decide.py`](src/partex/agent_adapter/decide.py) |
-| **Pydantic AI** (`pydantic-ai-slim[google]`) | `2.76.0` | Four role-isolated `Agent`s, deferred `Capability` playbooks, untrusted-data framing, `WebSearch(local=None)`, `WrapperModel`, calibrated Decisions | [`agent_adapter/`](src/partex/agent_adapter/__init__.py), [`models_config.py`](src/partex/models_config.py) |
-| **Pydantic AI Harness** (`pydantic-ai-harness[repair-tool-arguments]`) | `0.76.0` | `CodeMode`, `CodeModeResourceLimits`, `DetectLoops`, `ask_user` schemas, tool-argument repair | [`tester.py`](src/partex/agent_adapter/tester.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
-| **Pax** (`pydantic-ai-pax`, formerly `pydantic-clai2`) | `0.76.0` | Capability-aware terminal `chat()` loop, `Settings`/`SettingsStore`, operator-only `Plugin`s, `TerminalAnswerer` picker | [`agent_adapter/__init__.py`](src/partex/agent_adapter/__init__.py), [`scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py), [`targets_plugin.py`](src/partex/agent_adapter/targets_plugin.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
-| **Monty** (`pydantic-monty`, `-client`, `-runtime`) | `1.7.0` | In-process restricted Python subset sandbox (`run_code`) + read-only `/artifacts` `MountDir` | [`tester.py`](src/partex/agent_adapter/tester.py), [`sandboxes.py`](src/partex/sandboxes.py) |
-| **Logfire** (`logfire`) | `6.0.1` | Local mode-`0600` JSONL span log by default, opt-in `--logfire` remote export, `instrument_pydantic_ai()`, manual metadata spans | [`telemetry.py`](src/partex/telemetry.py), [`target.py`](src/partex/target.py), [`search.py`](src/partex/agent_adapter/search.py), [`decide.py`](src/partex/agent_adapter/decide.py) |
-| **httpx2** (`httpx2`, via the Pydantic AI stack) | `2.16.2` | `ScopedHttpClient` pinned-resolver transport with `follow_redirects=False` | [`target.py`](src/partex/target.py) |
+| Component | Role in `partex` | Primary modules |
+| --- | --- | --- |
+| **Pydantic** (`pydantic`) | Strict data contracts (`extra='forbid'`), discriminated `Evidence` union, `TypeAdapter`, dynamic decision schemas | [`models.py`](src/partex/models.py), [`engagement.py`](src/partex/engagement.py), [`bundle.py`](src/partex/bundle.py), [`storage.py`](src/partex/storage.py), [`decide.py`](src/partex/agent_adapter/decide.py) |
+| **Pydantic AI** (`pydantic-ai-slim[google]`) | Four role-isolated `Agent`s, deferred `Capability` playbooks, untrusted-data framing, `WebSearch(local=None)`, `WrapperModel`, calibrated Decisions | [`agent_adapter/`](src/partex/agent_adapter/__init__.py), [`models_config.py`](src/partex/models_config.py) |
+| **Pydantic AI Harness** (`pydantic-ai-harness[repair-tool-arguments]`) | `CodeMode`, `CodeModeResourceLimits`, `DetectLoops`, `ask_user` schemas, tool-argument repair | [`tester.py`](src/partex/agent_adapter/tester.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
+| **Pax** (`pydantic-ai-pax`, formerly `pydantic-clai2`) | Capability-aware terminal `chat()` loop, `Settings`/`SettingsStore`, operator-only `Plugin`s, `TerminalAnswerer` picker | [`agent_adapter/__init__.py`](src/partex/agent_adapter/__init__.py), [`scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py), [`targets_plugin.py`](src/partex/agent_adapter/targets_plugin.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
+| **Monty** (`pydantic-monty`, `-client`, `-runtime`) | In-process restricted Python subset sandbox (`run_code`) + read-only `/artifacts` `MountDir` | [`tester.py`](src/partex/agent_adapter/tester.py), [`sandboxes.py`](src/partex/sandboxes.py) |
+| **Logfire** (`logfire`) | Local mode-`0600` JSONL span log by default, opt-in `--logfire` remote export, `instrument_pydantic_ai()`, manual metadata spans | [`telemetry.py`](src/partex/telemetry.py), [`target.py`](src/partex/target.py), [`search.py`](src/partex/agent_adapter/search.py), [`decide.py`](src/partex/agent_adapter/decide.py) |
+| **httpx2** (`httpx2`, via the Pydantic AI stack) | `ScopedHttpClient` pinned-resolver transport with `follow_redirects=False` | [`target.py`](src/partex/target.py) |
 
 ### Layer boundary
 
