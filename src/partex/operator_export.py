@@ -42,7 +42,11 @@ def _cell(value: object) -> str:
 
 
 def _amendment(args: dict[str, Any]) -> str:
-    """One line for a ``scope_amend`` audit row: a single added spec, or a URL-list batch (count, not entries)."""
+    """One line for a ``scope_amend`` audit row: an added spec, a URL-list batch (count, not entries), or a new
+    method policy or request budget."""
+    if args.get('action') == 'method-policy':
+        methods = ', '.join(args.get('allowed_methods') or [])
+        return f'method policy set to {_cell(methods)}; write budget {args.get("max_write_requests")}'
     if args.get('action') == 'request-budget':
         return f'request budget set to {args.get("max_requests") or "unlimited"}'
     if args.get('action') != 'import':
@@ -79,7 +83,9 @@ def render_markdown_report(payload: dict[str, Any], run_id: str) -> str:
         lines.append('- **TLS certificate verification was disabled for this run.**')
     for call in calls:
         if call['tool'] == 'scope_amend':
-            lines.append(f'- Scope extended by the operator: {_amendment(call["args"])}')
+            # A policy or budget change can tighten as well as widen, so it is not called an extension.
+            verb = 'amended' if call['args'].get('action') in ('method-policy', 'request-budget') else 'extended'
+            lines.append(f'- Scope {verb} by the operator: {_amendment(call["args"])}')
 
     lines += ['', '## Findings', '']
     if not findings:

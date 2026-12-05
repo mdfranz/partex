@@ -691,6 +691,10 @@ async def test_method_staging_changes_nothing_and_confirm_amends_policy_and_audi
         assert calls[0].args['confirmed_by'] == 'test'
         assert calls[0].result['allowed_methods_before'] == ['GET', 'HEAD', 'OPTIONS']
         assert calls[0].result['max_write_requests_after'] == 10
+        report = render_markdown_report(await export_run_data(tmp_store, session.run_id), session.run_id)
+        assert (
+            'Scope amended by the operator: method policy set to GET, HEAD, OPTIONS, POST, PUT, PATCH; write budget 10'
+        ) in report
 
 
 async def test_method_read_tightens_the_policy_and_the_gate_refuses_writes(
@@ -973,7 +977,7 @@ async def test_budget_staging_changes_nothing_until_confirm_then_audits_and_keep
         assert call.args == {'action': 'request-budget', 'max_requests': 5, 'confirmed_by': 'test'}
         assert call.result == {'max_requests_before': 2, 'max_requests_after': 5, 'requests_spent': spent}
         report = render_markdown_report(await export_run_data(tmp_store, session.run_id), session.run_id)
-        assert 'request budget set to 5' in report
+        assert 'Scope amended by the operator: request budget set to 5' in report
 
         # Lowering below what is already reserved leaves nothing, never a negative count.
         await control.handle_budget(['1'])
