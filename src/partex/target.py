@@ -833,12 +833,13 @@ class ScopedHttpClient:
     ) -> HttpEvidence:
         """Build the ``ev_`` record for a sent exchange, mark secrets, commit via callback."""
         credential_values = self.credentials.secrets()
+        request_headers = [(name, templates.get(value, value)) for name, value in _header_pairs(request.headers)]
         request_model = HttpRequest(
             method=request.method,
             url=scrub_url(url, self._secrets),
             headers=[
-                (name, scrub_secrets(templates.get(value, value), credential_values))
-                for name, value in _header_pairs(request.headers)
+                (name, scrub_secrets(value, credential_values) if name.lower() == 'cookie' else value)
+                for name, value in request_headers
             ],
             body=body,
         )
