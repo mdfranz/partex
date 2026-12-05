@@ -1046,3 +1046,23 @@ def test_credential_store_validates_names_and_keeps_replaced_values_redacted() -
     assert store.names() == () and {'first-value', 'second-value'} <= set(store.secrets())
     store.set('PARTEX_CRED_Y', 'visible-nowhere')
     assert 'visible-nowhere' not in repr(store)
+
+
+# ── Redacted and templated URLs after capture (#288 follow-up) ────────────────
+
+
+async def test_url_scrubbing_leaves_scheme_host_and_port_alone(target_server: FixtureServer) -> None:
+    async with _stub_client(target_server, lambda request: httpx2.Response(200), secrets=('test',)) as client:
+        evidence = await client.request('GET', _url(target_server, '/a/test?q=test'))
+    assert evidence.http.request.url == f'http://fixture.test:{target_server.port}/a/<redacted>?q=<redacted>'
+
+
+@pytest.mark.parametrize('url', ['/x?t=<redacted>', '/x?t=%3Credacted%3E', '/<redacted>/y'])
+async def test_a_redacted_url_is_never_sent(target_server: FixtureServer, url: str) -> None:
+    def unreachable(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError('nothing may be sent')
+
+    async with _stub_client(target_server, unreachable) as client:
+        with pytest.raises(PartexError) as refused:
+            await client.request('GET', _url(target_server, url))
+        assert refused.value.rule_code == 'url-redacted' and client.requests_spent == 0

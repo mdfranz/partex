@@ -671,3 +671,44 @@ async def test_cred_command_reads_hidden_values_and_never_echoes_them(
     assert f'({len(_SECRET)} characters)' in outputs[1] and 'never type the value' in outputs[2]
     assert all(_SECRET not in text for text in outputs)
     assert not {name for name in build_tester_agent('test')._function_toolset.tools if 'cred' in name}
+
+
+async def test_a_live_session_redacts_url_credentials_reuses_and_never_replays_them(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session client is built without ``secrets=``; its probes must not resend a redacted or templated URL."""
+    monkeypatch.setenv('PARTEX_CRED_PW', _SECRET)
+    probed: list[list[str]] = []
+
+    class Replayer:
+        check_id = 'replayer'
+        version = '1'
+        title = description = 'replays what it is given'
+
+        def applies_to(self, evidence: Any) -> bool:
+            return True
+
+        def review(self, evidence: Any) -> list[Any]:
+            return []
+
+        async def probe(self, evidence: Any, client: Any) -> list[Any]:
+            probed.append([item.http.request.url for item in evidence])
+            # Asking again for a captured exchange reuses it, though the stored URL no longer matches.
+            await client.request('GET', f'{target_server.base_url}/api/a?token={_SECRET}')
+            return []
+
+    async with live_session(
+        _cred_dir(tmp_path, target_server), tmp_store, authorized=True, registry={'replayer': Replayer()}
+    ) as session:
+        base = target_server.base_url
+        secret_url = await session.request('GET', f'{base}/api/a?token={_SECRET}')
+        await session.request('GET', f'{base}/api/b?token={{{{cred:PARTEX_CRED_PW}}}}', substitute=True)
+        sent = len(target_server.requests)
+        await session.run_check('replayer')
+        assert len(target_server.requests) == sent  # reused, not sent again
+        run_id = session.run_id
+
+    assert secret_url.http.request.url == f'{base}/api/a?token=<redacted>'
+    assert all(_SECRET not in e.model_dump_json() for e in await tmp_store.evidence(run_id))
+    (offered,) = probed
+    assert not [url for url in offered if '<redacted>' in url or '{{cred:' in url]

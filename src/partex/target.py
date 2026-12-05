@@ -58,9 +58,11 @@ from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.ids import evidence_id
 from partex.models import (
+    REDACTED,
     SAFE_METHODS,
     ArtifactAsset,
     ArtifactEvidence,
+    Evidence,
     Headers,
     HttpEvidence,
     HttpExchange,
@@ -71,6 +73,7 @@ from partex.models import (
     carries_secret,
     get_header,
     scrub_secrets,
+    scrub_url,
 )
 from partex.scope import check_url, normalize_host, parse_scoped_url, validate_scope
 from partex.telemetry import suppress_unconfigured_warning
@@ -348,6 +351,29 @@ def check_method_policy(current: Scope, scope: Scope) -> None:
         raise ScopeViolation('only the method policy may be amended (E3 re-checked)', rule_code='scope-invalid')
 
 
+def is_replayable(evidence: Evidence) -> bool:
+    """Whether a captured request can be sent again as recorded: nothing in it was redacted from the URL, and it
+    holds no ``{{cred:NAME}}`` template, which is only ever filled in for an operator-approved request."""
+    if not isinstance(evidence, HttpEvidence):
+        return True
+    request = evidence.http.request
+    parts = (request.url, request.body or '', *(value for _, value in request.headers))
+    return not _is_redacted_url(request.url) and not any(PLACEHOLDER.search(part) for part in parts)
+
+
+def _is_redacted_url(url: str) -> bool:
+    return REDACTED in unquote(url)
+
+
+def _refuse_redacted(url: str) -> None:
+    """A redacted URL no longer names the request it came from, and the client never puts a secret back by itself."""
+    if _is_redacted_url(url):
+        raise PartexError(
+            'this URL has a redacted credential in it, so it cannot be replayed; nothing was sent',
+            rule_code='url-redacted',
+        )
+
+
 class ScopedHttpClient:
     """The engagement-scoped HTTP client — the single send-time scope gate.
 
@@ -545,6 +571,7 @@ class ScopedHttpClient:
         this call and never bypasses it (#65).
         """
         verb = method.upper()
+        _refuse_redacted(url)
         check_url(self._engagement.scope, url)  # rules 1–3, before resolution
         if verb not in self._engagement.scope.allowed_methods:
             raise ScopeViolation(
@@ -639,6 +666,7 @@ class ScopedHttpClient:
         Out-of-scope, excluded, non-2xx, or over-ceiling responses fail before or without storing.
         Stored files are content-addressed by sha256 with mode ``0600``.
         """
+        _refuse_redacted(url)
         check_url(self._engagement.scope, url)
         if max_bytes <= 0:
             raise PartexError(f'max_bytes must be positive, got {max_bytes}')
@@ -705,7 +733,7 @@ class ScopedHttpClient:
                 if name.lower() == 'set-cookie'
             ]
             asset = ArtifactAsset(
-                url=scrub_secrets(requested_url, self._secrets),
+                url=scrub_url(requested_url, self._secrets),
                 status_code=response.status_code,
                 headers=resp_headers,
                 content_type=get_header(resp_headers, 'content-type'),
@@ -748,7 +776,7 @@ class ScopedHttpClient:
         location = get_header(response.headers, 'location')
         if location is None:
             raise PartexError('redirect response has no Location header')
-        absolute = urljoin(evidence._redirect_base_url or evidence.http.request.url, location)
+        absolute = urljoin(evidence._wire_url or evidence.http.request.url, location)
         check_url(self._engagement.scope, absolute)  # re-validated rule-by-rule
         if response.status_code == 303:
             return await self.request('GET', absolute, headers=self._forwardable_headers(evidence))
@@ -802,7 +830,7 @@ class ScopedHttpClient:
         """Build the ``ev_`` record for a sent exchange, mark secrets, commit via callback."""
         request_model = HttpRequest(
             method=request.method,
-            url=scrub_secrets(url, self._secrets),
+            url=scrub_url(url, self._secrets),
             headers=[(name, templates.get(value, value)) for name, value in _header_pairs(request.headers)],
             body=body,
         )
@@ -828,10 +856,10 @@ class ScopedHttpClient:
             tls_verified=not (urlsplit(url).scheme == 'https' and self._tls_unverified(urlsplit(url).hostname or '')),
         )
         evidence = evidence.model_copy(update={'id': evidence_id(evidence)})
+        if request_model.url != url:
+            evidence._wire_url = url  # before the callback, which keeps this object for the rest of the run
         if self._on_capture is not None:
             await self._on_capture(evidence)
-        if 300 <= response_model.status_code < 400 and request_model.url != url:
-            evidence._redirect_base_url = url
         return evidence
 
     def _secret_fields(self, request: HttpRequest, body: str | None, response: HttpResponse) -> list[str]:

@@ -68,6 +68,7 @@ from .target import (
     RequestBudget,
     ScopedHttpClient,
     check_method_policy,
+    is_replayable,
     preview_request_headers,
     tls_unverified,
 )
@@ -708,10 +709,11 @@ async def run_test(
                     continue
                 reused: list[str] = []
                 try:
+                    replayable = [item for item in captured if is_replayable(item)]  # probes resend what they get
                     if getattr(check, 'role_aware', False):
-                        drafts = await check.probe(captured, client, roles=role_client_handles)
+                        drafts = await check.probe(replayable, client, roles=role_client_handles)
                     elif refresh:
-                        drafts = await check.probe(captured, client)
+                        drafts = await check.probe(replayable, client)
                     else:
                         probe_client = _ReusingProbeClient(
                             client,
@@ -720,7 +722,7 @@ async def run_test(
                             expected_source=f'capture:{run_id}',
                             reused=reused,
                         )
-                        drafts = await check.probe(captured, probe_client)
+                        drafts = await check.probe(replayable, probe_client)
                 except BudgetExhausted:
                     # Rule 5: exhaustion ends active work cleanly, not as failure.
                     budget_exhausted = True
@@ -1071,11 +1073,12 @@ class _ReusingProbeClient:
                 if not isinstance(item, HttpEvidence) or item.source != self._expected_source:
                     continue
                 req = item.http.request
+                req_url = item._wire_url or req.url  # the stored URL may have had a credential redacted
                 if req.method.upper() not in SAFE_METHODS:
                     break  # anything older predates a state change
                 if (
                     req.method.upper() == verb
-                    and _normalize_probe_url(req.url) == want_url
+                    and _normalize_probe_url(req_url) == want_url
                     and _normalize_probe_headers(req.headers) == want_headers
                     and (req.body or '') == want_body
                 ):
@@ -1353,8 +1356,9 @@ class LiveSession:
         evidence = list(self.captured)
         try:
             if callable(getattr(check, 'probe', None)):
+                replayable = [item for item in evidence if is_replayable(item)]  # probes resend what they get
                 if refresh:
-                    drafts = await check.probe(evidence, self.client)
+                    drafts = await check.probe(replayable, self.client)
                 else:
                     probe_client = _ReusingProbeClient(
                         self.client,
@@ -1363,7 +1367,7 @@ class LiveSession:
                         expected_source=f'capture:{self.run_id}',
                         reused=[] if reused_out is None else reused_out,
                     )
-                    drafts = await check.probe(evidence, probe_client)
+                    drafts = await check.probe(replayable, probe_client)
             else:
                 drafts = await anyio.to_thread.run_sync(check.review, evidence)
         except BudgetExhausted:

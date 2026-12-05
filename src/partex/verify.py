@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
+from .credentials import PLACEHOLDER
 from .engine import installed_checks
 from .errors import BudgetExhausted, PartexError, ScopeViolation, ValidationFailed
 from .ids import verification_id
@@ -177,6 +178,8 @@ async def run_verification(
     try:
         try:
             for request in recipe.requests:
+                if any(PLACEHOLDER.search(part) for part in (request.path, request.body or '')):
+                    raise PartexError('the recipe needs a credential, which verify does not substitute')
                 absolute = _absolute_replay_url(request.path, _origin_of(original))
                 await client.request(request.method, absolute, headers=list(request.headers), body=request.body)
         except BudgetExhausted as exc:
