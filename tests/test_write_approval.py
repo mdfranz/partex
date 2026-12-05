@@ -40,6 +40,7 @@ from partex.errors import BudgetExhausted, ScopeViolation, ValidationFailed
 from partex.models import Engagement
 from partex.storage import RunStore
 from partex.target import RequestBudget, ScopedHttpClient
+from partex.telemetry import configure_telemetry
 
 pytest_plugins = ['plugins.target_server']
 
@@ -550,3 +551,204 @@ def test_safe_only_default_keeps_scope_dumps_unchanged(target_server: Any) -> No
     assert 'allowed_methods' not in dumped and 'max_write_requests' not in dumped  # old snapshots stay byte-identical
     writes = validate_engagement(_manifest(target_server, **WRITES)).scope.model_dump(mode='json')
     assert writes['allowed_methods'] == WRITES['allowed_methods'] and writes['max_write_requests'] == 5
+
+
+# ── requests that send a credential (#183) ────────────────────────────────────
+
+_SECRET = 'fake-login-secret-91'
+
+
+def _cred_dir(tmp_path: Path, server: Any) -> Path:
+    directory = tmp_path / 'engagement'
+    directory.mkdir()
+    manifest = {**_manifest(server, **WRITES), 'credentials': {'password': 'PARTEX_CRED_PW'}}
+    (directory / 'engagement.json').write_text(json.dumps(manifest))
+    return directory
+
+
+LOGIN = (
+    'http_request',
+    {
+        'method': 'POST',
+        'path': '/api/orders',
+        'headers': {'Content-Type': 'application/json'},
+        'body': '{"password": "{{cred:PARTEX_CRED_PW}}"}',
+    },
+)
+READ_WITH_TOKEN = ('http_request', {'method': 'GET', 'path': '/api/x?t={{cred:PARTEX_CRED_PW}}'})
+
+
+async def test_every_request_with_a_credential_is_approved_one_at_a_time(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('PARTEX_CRED_PW', _SECRET)
+    # "Approve for this session" must not carry over, even if an asker returns it.
+    operator = FakeOperator(*[Decision('approve_session', 'operator')] * 4)
+    log = tmp_path / 'trace.jsonl'
+    configure_telemetry(log_path=log, remote=False, service_version='test')
+    async with live_session(_cred_dir(tmp_path, target_server), tmp_store, authorized=True) as session:
+        returns = await _drive(
+            session, tmp_store, WriteGate(ask=operator), [LOGIN, LOGIN, READ_WITH_TOKEN, READ_WITH_TOKEN]
+        )
+        run_id = session.run_id
+    assert [r.outcome for r in returns] == ['success'] * 4
+    assert [a.credentials for a in operator.asked] == [('PARTEX_CRED_PW (body)',)] * 2 + [
+        ('PARTEX_CRED_PW (query)',)
+    ] * 2
+    # The target got the value; nothing the model, operator, audit trail or trace log sees holds it.
+    assert [w['body'] for w in _writes(target_server)] == [f'{{"password": "{_SECRET}"}}'] * 2
+    assert any(_SECRET in r['path'] for r in target_server.requests)
+    audits = await tmp_store.tool_calls(run_id)
+    seen = [str(r.content) for r in returns] + [a.describe() for a in operator.asked]
+    seen += [json.dumps([c.args, c.result]) for c in audits]
+    seen += [e.model_dump_json() for e in await tmp_store.evidence(run_id)]
+    trace = log.read_text()
+    assert '/api/orders' in trace  # the log did record these requests
+    seen.append(trace)
+    assert all(_SECRET not in text for text in seen)
+    assert 'SENDS CREDENTIALS: PARTEX_CRED_PW (body)' in operator.asked[0].describe()
+    assert next(c.args['credentials'] for c in audits if c.tool == 'write_approval') == ['PARTEX_CRED_PW (body)']
+
+
+@pytest.mark.parametrize(
+    ('call', 'message'),
+    [
+        (READ_WITH_TOKEN, 'was not approved'),
+        (('http_request', {'method': 'GET', 'path': '/?t={{cred:PARTEX_CRED_NOPE}}'}), 'unknown credential'),
+        (('download_asset', {'path': '/a.js?t={{cred:PARTEX_CRED_PW}}'}), 'only in http_request'),
+        (
+            ('http_request_batch', {'requests': [{'method': 'GET', 'path': '/?t={{cred:PARTEX_CRED_PW}}'}]}),
+            'only in http_request',
+        ),
+    ],
+)
+async def test_a_credential_request_that_is_not_approved_sends_nothing(
+    target_server: Any,
+    tmp_path: Path,
+    tmp_store: RunStore,
+    monkeypatch: pytest.MonkeyPatch,
+    call: tuple[str, dict[str, Any]],
+    message: str,
+) -> None:
+    monkeypatch.setenv('PARTEX_CRED_PW', _SECRET)
+    async with live_session(_cred_dir(tmp_path, target_server), tmp_store, authorized=True) as session:
+        before = len(target_server.requests)
+        (result,) = await _drive(session, tmp_store, WriteGate(), [call])  # no operator: unattended
+        assert len(target_server.requests) == before
+    assert message in str(result.content) and _SECRET not in str(result.content)
+
+
+@pytest.mark.parametrize('change', ['replace', 'clear'])
+async def test_credential_changes_during_approval_require_a_new_request(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    monkeypatch.setenv('PARTEX_CRED_PW', _SECRET)
+    async with live_session(_cred_dir(tmp_path, target_server), tmp_store, authorized=True) as session:
+
+        async def approve_after_change(action: WriteAction) -> Decision:
+            assert action.credentials == ('PARTEX_CRED_PW (query)',)
+            if change == 'replace':
+                session.client.credentials.set('PARTEX_CRED_PW', 'replacement-fixture-password')
+            else:
+                session.client.credentials.clear('PARTEX_CRED_PW')
+            return Decision('approve', 'operator')
+
+        sent = len(target_server.requests)
+        (result,) = await _drive(session, tmp_store, WriteGate(ask=approve_after_change), [READ_WITH_TOKEN])
+        assert 'credential changed while approval was pending' in str(result.content)
+        assert len(target_server.requests) == sent
+
+
+async def test_stored_response_echoes_redact_short_credentials_and_cookies(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('PARTEX_CRED_PW', 'q7z')
+    async with live_session(_cred_dir(tmp_path, target_server), tmp_store, authorized=True) as session:
+        base = target_server.base_url
+        query = '{{cred:PARTEX_CRED_PW}}'
+        cookie = await session.request('GET', f'{base}/set-cookie?value={query}', substitute=True)
+        body = await session.request('GET', f'{base}/api/x?t={query}', substitute=True)
+        stored_cookie = await tmp_store.get_evidence(session.run_id, cookie.id)
+        stored_body = await tmp_store.get_evidence(session.run_id, body.id)
+
+    assert stored_cookie is not None and stored_body is not None
+    assert 'role_marker=<redacted>' in stored_cookie.model_dump_json()
+    assert 't=<redacted>' in stored_body.model_dump_json()
+    assert all('q7z' not in item.model_dump_json() for item in (stored_cookie, stored_body))
+    assert target_server.requests[-1]['cookie_header'] == 'role_marker=q7z'
+
+
+def test_the_picker_offers_no_session_approval_for_a_credential() -> None:
+    action = WriteAction.build('GET', 'https://app.test/me', [], None, [], credentials=['PARTEX_CRED_PW (header X)'])
+    (question,) = approval_request(action, 'id').questions
+    assert [option.label for option in question.options] == [APPROVE, DENY]
+    assert 'PARTEX_CRED_PW (header X)' in question.question
+
+
+async def test_cred_command_reads_hidden_values_and_never_echoes_them(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    prompts: list[str] = []
+
+    async def read_secret(prompt: str) -> str | None:
+        prompts.append(prompt)
+        return _SECRET
+
+    async with live_session(_engagement_dir(tmp_path, target_server), tmp_store, authorized=True) as session:
+        control = ScopeControl(session)
+        assert 'no terminal' in await control.handle_cred(['set', 'PARTEX_CRED_NEW'])
+        control.read_secret = read_secret
+        outputs = [
+            await control.handle_cred(['set', 'PARTEX_CRED_NEW']),
+            await control.handle_cred(['list']),
+            await control.handle_cred(['set', 'PARTEX_CRED_NEW', _SECRET]),
+            await control.handle_cred(['set', _SECRET]),
+        ]
+        assert session.client.credentials.names() == ('PARTEX_CRED_NEW',)
+        outputs.append(await control.handle_cred(['clear', 'PARTEX_CRED_NEW']))
+        assert session.client.credentials.names() == ()
+    assert prompts == ['Value for PARTEX_CRED_NEW (hidden): ']
+    assert f'({len(_SECRET)} characters)' in outputs[1] and 'never type the value' in outputs[2]
+    assert all(_SECRET not in text for text in outputs)
+    assert not {name for name in build_tester_agent('test')._function_toolset.tools if 'cred' in name}
+
+
+async def test_a_live_session_redacts_url_credentials_reuses_and_never_replays_them(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session client is built without ``secrets=``; its probes must not resend a redacted or templated URL."""
+    monkeypatch.setenv('PARTEX_CRED_PW', _SECRET)
+    probed: list[list[str]] = []
+
+    class Replayer:
+        check_id = 'replayer'
+        version = '1'
+        title = description = 'replays what it is given'
+
+        def applies_to(self, evidence: Any) -> bool:
+            return True
+
+        def review(self, evidence: Any) -> list[Any]:
+            return []
+
+        async def probe(self, evidence: Any, client: Any) -> list[Any]:
+            probed.append([item.http.request.url for item in evidence])
+            # Asking again for a captured exchange reuses it, though the stored URL no longer matches.
+            await client.request('GET', f'{target_server.base_url}/api/a?token={_SECRET}')
+            return []
+
+    async with live_session(
+        _cred_dir(tmp_path, target_server), tmp_store, authorized=True, registry={'replayer': Replayer()}
+    ) as session:
+        base = target_server.base_url
+        secret_url = await session.request('GET', f'{base}/api/a?token={_SECRET}')
+        await session.request('GET', f'{base}/api/b?token={{{{cred:PARTEX_CRED_PW}}}}', substitute=True)
+        sent = len(target_server.requests)
+        await session.run_check('replayer')
+        assert len(target_server.requests) == sent  # reused, not sent again
+        run_id = session.run_id
+
+    assert secret_url.http.request.url == f'{base}/api/a?token=<redacted>'
+    assert all(_SECRET not in e.model_dump_json() for e in await tmp_store.evidence(run_id))
+    (offered,) = probed
+    assert not [url for url in offered if '<redacted>' in url or '{{cred:' in url]

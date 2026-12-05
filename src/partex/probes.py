@@ -28,6 +28,7 @@ from .engagement import Engagement
 from .errors import ScopeViolation
 from .models import HttpEvidence
 from .scope import check_url
+from .target import is_replayable
 
 __all__ = [
     'SEED_METHODS',
@@ -68,10 +69,18 @@ class SeedPlan:
     """Byte-identical (method, URL) pairs seen earlier in the bundle."""
     dropped_capped: int
     """Candidates beyond ``limit`` (``--max-seed``)."""
+    dropped_unreplayable: int = 0
+    """Exported with a redacted URL or a credential placeholder, so not a request that can be sent again."""
 
     @property
     def dropped_total(self) -> int:
-        return self.dropped_out_of_scope + self.dropped_methods + self.dropped_duplicates + self.dropped_capped
+        return (
+            self.dropped_out_of_scope
+            + self.dropped_methods
+            + self.dropped_duplicates
+            + self.dropped_capped
+            + self.dropped_unreplayable
+        )
 
 
 def plan_seed_probes(bundle: LoadedBundle, engagement: Engagement, *, limit: int | None = None) -> SeedPlan:
@@ -83,13 +92,16 @@ def plan_seed_probes(bundle: LoadedBundle, engagement: Engagement, *, limit: int
     """
     candidates: list[ProbeCandidate] = []
     seen: set[tuple[str, str]] = set()
-    out_of_scope = methods = duplicates = capped = 0
+    out_of_scope = methods = duplicates = capped = unreplayable = 0
     for item in bundle.evidence:
         if not isinstance(item, HttpEvidence):
             continue
         method = item.http.request.method.upper()
         if method not in SEED_METHODS:
             methods += 1
+            continue
+        if not is_replayable(item):
+            unreplayable += 1
             continue
         url = item.http.request.url
         key = (method, url)
@@ -112,6 +124,7 @@ def plan_seed_probes(bundle: LoadedBundle, engagement: Engagement, *, limit: int
         dropped_methods=methods,
         dropped_duplicates=duplicates,
         dropped_capped=capped,
+        dropped_unreplayable=unreplayable,
     )
 
 
@@ -133,6 +146,8 @@ def seed_summary(plan: SeedPlan, seeded: int, *, seed_skipped: int = 0) -> str:
         parts.append(f'{plan.dropped_duplicates} duplicates')
     if plan.dropped_capped:
         parts.append(f'{plan.dropped_capped} over --max-seed')
+    if plan.dropped_unreplayable:
+        parts.append(f'{plan.dropped_unreplayable} redacted or templated')
     return f'bundle surface: {", ".join(parts)}'
 
 

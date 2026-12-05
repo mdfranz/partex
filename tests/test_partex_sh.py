@@ -558,3 +558,15 @@ def test_partex_sh_help_mentions_the_bundle_flag() -> None:
     assert proc.returncode == 0
     assert '-b, --bundle PATH' in proc.stdout
     assert 'PARTEX_BUNDLE' in proc.stdout
+
+
+def test_partex_sh_loads_exported_credential_names_but_never_values(tmp_path: Path) -> None:
+    result, recorded = _seed_session(
+        tmp_path,
+        'http://127.0.0.1:9/',
+        env={'PARTEX_CRED_PASSWORD': 'fake-launcher-secret', 'PARTEX_CRED_EMPTY': ''},
+    )
+    assert result.returncode == 0, result.stderr
+    assert '"credentials": {"PARTEX_CRED_PASSWORD": "PARTEX_CRED_PASSWORD"}' in recorded
+    assert 'fake-launcher-secret' not in recorded + result.stdout + result.stderr
+    assert 'PARTEX_CRED_EMPTY' not in recorded

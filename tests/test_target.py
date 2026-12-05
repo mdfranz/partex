@@ -21,6 +21,7 @@ from opentelemetry.trace import StatusCode
 from plugins.target_server import FixtureServer
 
 from partex import cli
+from partex.credentials import CredentialStore
 from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.models import ArtifactEvidence, Evidence, HttpEvidence, get_all, get_header, redact
@@ -1050,3 +1051,169 @@ async def test_follow_redirect_uses_rotated_jar_cookies_and_strips_cross_origin_
         ('app.test', '/jump', 'sid=authed', 'Bearer role-a', None),
         ('other.test', '/land', None, None, None),
     ]
+
+
+# ── {{cred:NAME}} substitution and redaction (#183) ───────────────────────────
+
+_PASSWORD = 'fake pa"ss/word&1'
+
+
+def _cred_engagement(**extra: Any) -> Engagement:
+    return Engagement.model_validate(
+        {
+            'target': {'name': 'x', 'base_url': 'http://app.test/'},
+            'scope': {
+                'hosts': ['app.test'],
+                'path_prefixes': ['/'],
+                'max_rps': 64,
+                'max_requests': 20,
+                'allowed_methods': ['GET', 'POST'],
+                'max_write_requests': 5,
+            },
+            'authorization': {'attestation': 'hermetic', 'operator': 'test'},
+            **extra,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ('content_type', 'template', 'expected'),
+    [
+        ('application/json', '{"p":"{{cred:PARTEX_CRED_PW}}"}', '{"p":"fake pa\\"ss/word&1"}'),
+        ('application/x-www-form-urlencoded', 'p={{cred:PARTEX_CRED_PW}}', 'p=fake+pa%22ss%2Fword%261'),
+        ('text/plain', 'p={{cred:PARTEX_CRED_PW}}', f'p={_PASSWORD}'),
+    ],
+)
+async def test_credentials_are_substituted_on_the_wire_and_never_captured(
+    content_type: str, template: str, expected: str
+) -> None:
+    wire: list[httpx2.Request] = []
+
+    def echo(request: httpx2.Request) -> httpx2.Response:
+        wire.append(request)
+        return httpx2.Response(200, headers={'X-Echo': _PASSWORD}, text=request.content.decode() + ' ' + _PASSWORD)
+
+    captured: list[HttpEvidence] = []
+
+    async def keep(evidence: HttpEvidence) -> None:
+        captured.append(evidence)
+
+    async with ScopedHttpClient(
+        _cred_engagement(),
+        resolver=lambda host: '127.0.0.1',
+        transport=httpx2.MockTransport(echo),
+        credentials=CredentialStore({'PARTEX_CRED_PW': _PASSWORD}),
+        on_capture=keep,
+    ) as client:
+        evidence = await client.request(
+            'POST',
+            'http://app.test/login?t={{cred:PARTEX_CRED_PW}}&keep=1',
+            headers={'Content-Type': content_type, 'X-Token': 'v1 {{cred:PARTEX_CRED_PW}}'},
+            body=template,
+            substitute=True,
+        )
+
+    (sent,) = wire
+    assert sent.content.decode() == expected
+    assert sent.url.params['t'] == _PASSWORD and sent.url.params['keep'] == '1'
+    assert sent.headers['x-token'] == f'v1 {_PASSWORD}'
+    assert captured == [evidence]
+    assert evidence.http.request.url == 'http://app.test/login?t={{cred:PARTEX_CRED_PW}}&keep=1'
+    assert evidence.http.request.body == template
+    assert get_header(evidence.http.request.headers, 'x-token') == 'v1 {{cred:PARTEX_CRED_PW}}'
+    dumped = evidence.model_dump_json()
+    for form in ('fake pa', 'fake+pa', 'fake%20pa'):
+        assert form not in dumped
+
+
+@pytest.mark.parametrize(
+    ('url', 'headers', 'body'),
+    [
+        ('http://app.test/?t={{cred:PARTEX_CRED_NOPE}}', {}, None),
+        ('http://app.test/?t={{cred:HOME}}', {}, None),
+        ('http://app.test/{{cred:PARTEX_CRED_PW}}', {}, None),
+        ('http://app.test/', {'{{cred:PARTEX_CRED_PW}}': 'x'}, None),
+        ('http://app.test/', {'X': '{{cred:PARTEX_CRED_NL}}'}, None),
+    ],
+)
+async def test_a_refused_placeholder_sends_and_spends_nothing(url: str, headers: dict[str, str], body: None) -> None:
+    def unreachable(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError('nothing may be sent')
+
+    store = CredentialStore({'PARTEX_CRED_PW': _PASSWORD, 'PARTEX_CRED_NL': 'line\r\nInjected: 1'})
+    async with ScopedHttpClient(
+        _cred_engagement(),
+        resolver=lambda host: '127.0.0.1',
+        transport=httpx2.MockTransport(unreachable),
+        credentials=store,
+    ) as client:
+        with pytest.raises(PartexError) as refused:
+            await client.request('GET', url, headers=headers, body=body, substitute=True)
+        assert client.budget.requests_remaining == 20
+    assert _PASSWORD not in str(refused.value) and 'Injected' not in str(refused.value)
+
+
+async def test_placeholders_stay_literal_unless_the_caller_asks_for_substitution() -> None:
+    wire: list[str] = []
+
+    def ok(request: httpx2.Request) -> httpx2.Response:
+        wire.append(request.content.decode())
+        return httpx2.Response(200)
+
+    async with ScopedHttpClient(
+        _cred_engagement(),
+        resolver=lambda host: '127.0.0.1',
+        transport=httpx2.MockTransport(ok),
+        credentials=CredentialStore({'PARTEX_CRED_PW': _PASSWORD}),
+    ) as client:
+        await client.request('POST', 'http://app.test/', body='{{cred:PARTEX_CRED_PW}}')
+    assert wire == ['{{cred:PARTEX_CRED_PW}}']
+
+
+async def test_every_client_redacts_engagement_credentials_without_being_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The live session, ``test`` and ``verify`` clients pass no ``secrets=``."""
+    monkeypatch.setenv('PARTEX_CRED_SESSION', 'fake-session-value')
+    engagement = _cred_engagement(credentials={'session': 'PARTEX_CRED_SESSION'})
+    async with ScopedHttpClient(
+        engagement,
+        resolver=lambda host: '127.0.0.1',
+        transport=httpx2.MockTransport(lambda request: httpx2.Response(200, text='got fake-session-value')),
+    ) as client:
+        evidence = await client.request('POST', 'http://app.test/', headers={'X-S': 'fake-session-value'}, body='ok')
+    redacted = redact(evidence)
+    assert isinstance(redacted, HttpEvidence)
+    assert get_header(redacted.http.request.headers, 'x-s') == '<redacted>'
+    assert evidence.http.response.body == 'got <redacted>'
+
+
+def test_credential_store_validates_names_and_keeps_replaced_values_redacted() -> None:
+    store = CredentialStore()
+    for name, value in (('HOME', 'long-enough'), ('PARTEX_CRED_X', 'abc')):
+        with pytest.raises(PartexError):
+            store.set(name, value)
+    store.set('PARTEX_CRED_X', 'first-value')
+    store.set('PARTEX_CRED_X', 'second-value')
+    assert store.clear('PARTEX_CRED_X') and not store.clear('PARTEX_CRED_X')
+    assert store.names() == () and {'first-value', 'second-value'} <= set(store.secrets())
+    store.set('PARTEX_CRED_Y', 'visible-nowhere')
+    assert 'visible-nowhere' not in repr(store)
+
+
+# ── Redacted and templated URLs after capture (#288 follow-up) ────────────────
+
+
+async def test_url_scrubbing_leaves_scheme_host_and_port_alone(target_server: FixtureServer) -> None:
+    async with _stub_client(target_server, lambda request: httpx2.Response(200), secrets=('test',)) as client:
+        evidence = await client.request('GET', _url(target_server, '/a/test?q=test'))
+    assert evidence.http.request.url == f'http://fixture.test:{target_server.port}/a/<redacted>?q=<redacted>'
+
+
+@pytest.mark.parametrize('url', ['/x?t=<redacted>', '/x?t=%3Credacted%3E', '/<redacted>/y'])
+async def test_a_redacted_url_is_never_sent(target_server: FixtureServer, url: str) -> None:
+    def unreachable(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError('nothing may be sent')
+
+    async with _stub_client(target_server, unreachable) as client:
+        with pytest.raises(PartexError) as refused:
+            await client.request('GET', _url(target_server, url))
+        assert refused.value.rule_code == 'url-redacted' and client.requests_spent == 0

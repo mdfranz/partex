@@ -33,6 +33,7 @@ import codecs
 import hashlib
 import importlib.metadata
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -42,7 +43,7 @@ from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Literal, Self
-from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, urljoin, urlsplit
 
 import anyio
 import httpx2
@@ -52,13 +53,16 @@ from opentelemetry.trace import Status, StatusCode
 
 from partex.bundle import MAX_CONTENT_BYTES
 from partex.checks import HeaderInput
+from partex.credentials import PLACEHOLDER, CredentialStore
 from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.ids import evidence_id
 from partex.models import (
+    REDACTED,
     SAFE_METHODS,
     ArtifactAsset,
     ArtifactEvidence,
+    Evidence,
     Headers,
     HttpEvidence,
     HttpExchange,
@@ -69,6 +73,7 @@ from partex.models import (
     carries_secret,
     get_header,
     scrub_secrets,
+    scrub_url,
 )
 from partex.scope import check_url, normalize_host, parse_scoped_url, validate_scope
 from partex.telemetry import suppress_unconfigured_warning
@@ -379,6 +384,29 @@ def check_method_policy(current: Scope, scope: Scope) -> None:
         raise ScopeViolation('only the method policy may be amended (E3 re-checked)', rule_code='scope-invalid')
 
 
+def is_replayable(evidence: Evidence) -> bool:
+    """Whether a captured request can be sent again as recorded: nothing in it was redacted from the URL, and it
+    holds no ``{{cred:NAME}}`` template, which is only ever filled in for an operator-approved request."""
+    if not isinstance(evidence, HttpEvidence):
+        return True
+    request = evidence.http.request
+    parts = (request.url, request.body or '', *(value for _, value in request.headers))
+    return not _is_redacted_url(request.url) and not any(PLACEHOLDER.search(part) for part in parts)
+
+
+def _is_redacted_url(url: str) -> bool:
+    return REDACTED in unquote(url)
+
+
+def _refuse_redacted(url: str) -> None:
+    """A redacted URL no longer names the request it came from, and the client never puts a secret back by itself."""
+    if _is_redacted_url(url):
+        raise PartexError(
+            'this URL has a redacted credential in it, so it cannot be replayed; nothing was sent',
+            rule_code='url-redacted',
+        )
+
+
 def check_request_budget(current: Scope, scope: Scope) -> None:
     """Raise ``ScopeViolation`` unless *scope* is *current* with only a changed, E3-valid ``max_requests`` (#319)."""
     rest_changed = scope.model_copy(update={'max_requests': current.max_requests}) != current
@@ -409,9 +437,12 @@ class ScopedHttpClient:
         timeout: httpx2.Timeout | float = DEFAULT_TIMEOUT,
         budget: RequestBudget | None = None,
         pins: dict[str, str] | None = None,
+        credentials: CredentialStore | None = None,
     ) -> None:
         self._engagement = engagement
-        self._secrets = tuple(s for s in secrets if s)
+        self._extra_secrets = tuple(s for s in secrets if s)
+        # Built here by default so that every client redacts the engagement's credentials, whoever constructs it.
+        self.credentials = credentials if credentials is not None else CredentialStore.from_engagement(engagement)
         self._source = source
         capture = _RUN_CAPTURE_SOURCE.fullmatch(source)
         self._run_id = capture[1] if capture else None
@@ -443,6 +474,11 @@ class ScopedHttpClient:
             timeout=timeout,
             headers={'User-Agent': engagement.http.user_agent or default_user_agent()},
         )
+
+    @property
+    def _secrets(self) -> tuple[str, ...]:
+        """Values redacted at capture: the caller's, and everything the credential store holds right now."""
+        return (*self._extra_secrets, *self.credentials.secrets())
 
     @property
     def budget(self) -> RequestBudget:
@@ -570,8 +606,14 @@ class ScopedHttpClient:
         *,
         headers: HeaderInput | None = None,
         body: str | None = None,
+        substitute: bool = False,
+        credential_revisions: Mapping[str, object] | None = None,
     ) -> HttpEvidence:
         """Send one request through the scope gate and return captured evidence.
+
+        With *substitute*, ``{{cred:NAME}}`` in the query, header values or body is replaced by that credential on
+        the wire only; the evidence keeps the placeholder (#183). It is off by default because replayed and
+        target-supplied text must never choose which credential gets sent.
 
         Raises :class:`ScopeViolation` (before any bytes or DNS), including for a method the engagement's
         ``allowed_methods`` does not list, and :class:`BudgetExhausted` when the engagement budget (or, for a
@@ -579,6 +621,7 @@ class ScopedHttpClient:
         this call and never bypasses it (#65).
         """
         verb = method.upper()
+        _refuse_redacted(url)
         check_url(self._engagement.scope, url)  # rules 1–3, before resolution
         if verb not in self._engagement.scope.allowed_methods:
             raise ScopeViolation(
@@ -587,18 +630,29 @@ class ScopedHttpClient:
                 rule_code='scope-invalid',
                 kind='method',
             )
+        header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
+        wire_url, wire_headers, wire_body = url, header_list, body
+        if substitute:  # before the budget and DNS: a refused placeholder sends and spends nothing
+            if credential_revisions is not None:
+                self.credentials.check_revisions(credential_revisions)
+            wire_url, wire_headers, wire_body = self._substitute(url, header_list, body)
         await self._budget.acquire(write=verb not in SAFE_METHODS)  # rule 5, plus the write budget
         await self._pin_host(url)  # rule 2: resolve once per run
-        header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
         # build_request (not a bare httpx2.Request) so the client cookie jar and
         # default headers merge into the outbound request — `send()` transmits a
         # request as-is, and role handles must carry their session cookies the
         # way the operator's browser would.
         http_request = self._client.build_request(
-            method.upper(), url, headers=header_list or None, content=body.encode() if body else None
+            method.upper(), wire_url, headers=wire_headers or None, content=wire_body.encode() if wire_body else None
         )
         # Evidence records the URL as requested (hostname, not the pinned IP) so redirects and re-import stay in scope.
-        requested_url = str(http_request.url)
+        # Recorded URL and header values keep the templates; the wire request alone holds the values.
+        requested_url = str(http_request.url if wire_url == url else self._client.build_request(verb, url).url)
+        templates = {
+            wire: template
+            for (_, template), (_, wire) in zip(header_list, wire_headers, strict=True)
+            if template != wire
+        }
         with self._request_span(http_request) as span:
             try:
                 response = await self._client.send(http_request, follow_redirects=False, stream=True)
@@ -608,11 +662,47 @@ class ScopedHttpClient:
                 finally:
                     await response.aclose()
             except httpx2.HTTPError as exc:
-                raise PartexError(f'request to {url} failed: {exc}') from exc
+                if wire_url == url and wire_headers == header_list and wire_body == body:
+                    raise PartexError(f'request to {url} failed: {exc}') from exc
+                # ``from None``: the exception holds the substituted request.
+                raise PartexError(f'request to {url} failed: {scrub_secrets(str(exc), self._secrets)}') from None
             self._budget.record_send()
-            evidence = await self._capture(http_request, requested_url, response, body, content, truncated)
+            evidence = await self._capture(
+                http_request, requested_url, response, body, content, truncated, templates=templates
+            )
             span.set_attribute('evidence_id', evidence.id)
             return evidence
+
+    def _substitute(
+        self, url: str, headers: list[tuple[str, str]], body: str | None
+    ) -> tuple[str, list[tuple[str, str]], str | None]:
+        """The wire form of a request template, each value encoded for where it lands."""
+        before_query, mark, query = url.partition('?')
+        if PLACEHOLDER.search(before_query) or any(PLACEHOLDER.search(name) for name, _ in headers):
+            raise PartexError(
+                'credential placeholders are allowed only in the query, header values and body; nothing was sent',
+                rule_code='credential-invalid',
+            )
+        wire_headers: list[tuple[str, str]] = []
+        content_type = ''
+        for name, value in headers:
+            wire = self.credentials.substitute(value, str)
+            if wire != value and not (wire.isascii() and wire.isprintable()):
+                raise PartexError(
+                    'a credential used in a header must be printable ASCII; nothing was sent',
+                    rule_code='credential-invalid',
+                )
+            wire_headers.append((name, wire))
+            if name.lower() == 'content-type':
+                content_type = value.split(';', 1)[0].strip().lower()
+        encode: Callable[[str], str] = str
+        if content_type == 'application/json' or content_type.endswith('+json'):
+            encode = lambda value: json.dumps(value)[1:-1]
+        elif content_type == 'application/x-www-form-urlencoded':
+            encode = quote_plus
+        wire_body = None if body is None else self.credentials.substitute(body, encode)
+        wire_query = self.credentials.substitute(query, lambda value: quote(value, safe=''))
+        return before_query + mark + wire_query, wire_headers, wire_body
 
     async def download_asset(
         self,
@@ -627,6 +717,7 @@ class ScopedHttpClient:
         Out-of-scope, excluded, non-2xx, or over-ceiling responses fail before or without storing.
         Stored files are content-addressed by sha256 with mode ``0600``.
         """
+        _refuse_redacted(url)
         check_url(self._engagement.scope, url)
         if max_bytes <= 0:
             raise PartexError(f'max_bytes must be positive, got {max_bytes}')
@@ -686,14 +777,15 @@ class ScopedHttpClient:
             os.replace(tmp_path, final_path)
             os.chmod(final_path, 0o600)
 
-            resp_headers = _header_pairs(response.headers)
+            secrets = self._secrets
+            resp_headers = [(name, scrub_secrets(value, secrets)) for name, value in _header_pairs(response.headers)]
             secret_fields = [
                 f'$.artifact.headers[{index}][1]'
                 for index, (name, _) in enumerate(resp_headers)
                 if name.lower() == 'set-cookie'
             ]
             asset = ArtifactAsset(
-                url=scrub_secrets(requested_url, self._secrets),
+                url=scrub_url(requested_url, self._secrets),
                 status_code=response.status_code,
                 headers=resp_headers,
                 content_type=get_header(resp_headers, 'content-type'),
@@ -736,7 +828,7 @@ class ScopedHttpClient:
         location = get_header(response.headers, 'location')
         if location is None:
             raise PartexError('redirect response has no Location header')
-        absolute = urljoin(evidence._redirect_base_url or evidence.http.request.url, location)
+        absolute = urljoin(evidence._wire_url or evidence.http.request.url, location)
         check_url(self._engagement.scope, absolute)  # re-validated rule-by-rule
         if response.status_code == 303:
             return await self.request(
@@ -760,7 +852,7 @@ class ScopedHttpClient:
         excluded = {'host', 'content-length', 'transfer-encoding', 'cookie'}
         if drop_body:
             excluded.add('content-type')
-        source_url = evidence._redirect_base_url or evidence.http.request.url
+        source_url = evidence._wire_url or evidence.http.request.url
         if not _same_origin(source_url, destination):
             excluded |= {'authorization', 'proxy-authorization'}
         return [(key, value) for key, value in evidence.http.request.headers if key.lower() not in excluded]
@@ -794,18 +886,29 @@ class ScopedHttpClient:
         body: str | None,
         content: bytes,
         truncated: bool,
+        *,
+        templates: Mapping[str, str],
     ) -> HttpEvidence:
         """Build the ``ev_`` record for a sent exchange, mark secrets, commit via callback."""
+        credential_values = self.credentials.secrets()
+        request_headers = [(name, templates.get(value, value)) for name, value in _header_pairs(request.headers)]
         request_model = HttpRequest(
             method=request.method,
-            url=scrub_secrets(url, self._secrets),
-            headers=_header_pairs(request.headers),
+            url=scrub_url(url, self._secrets),
+            headers=[
+                (name, scrub_secrets(value, credential_values) if name.lower() == 'cookie' else value)
+                for name, value in request_headers
+            ],
             body=body,
         )
         response_body, body_note = _decode_body(content, truncated=truncated)
+        # A target can echo a credential back; the stored response never holds one.
+        echoed = self._secrets
+        if response_body is not None:
+            response_body = scrub_secrets(response_body, echoed)
         response_model = HttpResponse(
             status_code=response.status_code,
-            headers=_header_pairs(response.headers),
+            headers=[(name, scrub_secrets(value, echoed)) for name, value in _header_pairs(response.headers)],
             body=response_body,
             body_note=body_note,
         )
@@ -817,10 +920,10 @@ class ScopedHttpClient:
             tls_verified=not (urlsplit(url).scheme == 'https' and self._tls_unverified(urlsplit(url).hostname or '')),
         )
         evidence = evidence.model_copy(update={'id': evidence_id(evidence)})
+        if request_model.url != url:
+            evidence._wire_url = url  # before the callback, which keeps this object for the rest of the run
         if self._on_capture is not None:
             await self._on_capture(evidence)
-        if 300 <= response_model.status_code < 400 and request_model.url != url:
-            evidence._redirect_base_url = url
         return evidence
 
     def _secret_fields(self, request: HttpRequest, body: str | None, response: HttpResponse) -> list[str]:
@@ -839,6 +942,19 @@ class ScopedHttpClient:
 
     def _carries_secret(self, text: str) -> bool:
         return carries_secret(text, self._secrets)
+
+
+def preview_credentials(
+    client: ScopedHttpClient, url: str, *, headers: HeaderInput | None = None, body: str | None = None
+) -> tuple[tuple[str, ...], dict[str, object]]:
+    """Return credential labels and opaque revisions for approval after validating substitution without I/O."""
+    header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
+    client._substitute(url, header_list, body)
+    places = [('query', url.partition('?')[2]), ('body', body or '')]
+    places += [(f'header {name}', value) for name, value in header_list]
+    uses = {(name, place) for place, text in places for name in PLACEHOLDER.findall(text)}
+    labels = tuple(sorted(f'{name} ({place})' for name, place in uses))
+    return labels, client.credentials.revisions(name for name, _ in uses)
 
 
 def preview_request_headers(

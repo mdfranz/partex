@@ -120,8 +120,8 @@ class HttpEvidence(BaseModel):
     source: str
     http: HttpExchange
     secret_fields: list[str] = Field(default_factory=list)
-    _redirect_base_url: str | None = PrivateAttr(default=None)
-    """Original URL for resolving redirects from a live capture. Excluded from stored evidence."""
+    _wire_url: str | None = PrivateAttr(default=None)
+    """The URL before redaction, on a live capture only: for matching and redirect resolution. Never stored."""
     tls_verified: bool = Field(default=True, exclude_if=lambda verified: verified)
     """``False`` when the certificate was not verified for this exchange (operator-accepted invalid TLS, #71).
     Left out of dumps and exports while ``True`` (so strict runs are unchanged), and excluded from the evidence
@@ -460,6 +460,16 @@ def carries_secret(text: str, secrets: Sequence[str]) -> bool:
     """Return whether the credential matcher finds a secret in the text."""
     pattern = _secrets_pattern(tuple(secrets))
     return pattern is not None and pattern.search(text) is not None
+
+
+def scrub_url(url: str, secrets: Sequence[str]) -> str:
+    """:func:`scrub_secrets` on a URL's userinfo, path, query and fragment; scheme, host and port stay as written."""
+    scheme, mark, rest = url.partition('://')
+    if not mark:
+        return scrub_secrets(url, secrets)
+    end = next((index for index, char in enumerate(rest) if char in '/?#'), len(rest))
+    userinfo, at, hostport = rest[:end].rpartition('@')
+    return f'{scheme}://{scrub_secrets(userinfo, secrets)}{at}{hostport}{scrub_secrets(rest[end:], secrets)}'
 
 
 _PATH_TOKEN = re.compile(r'\.([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]')
