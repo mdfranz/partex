@@ -159,10 +159,28 @@ section when it merges.
 
 ## Persistence
 
-One SQLite file (WAL), with tables for engagements, runs, evidence, findings, verifications, tool calls, coverage
-entries and web research. Before 1.0 there are no migrations: a database with a different schema version is refused.
-Downloads and saved reports live in directories next to the database, and trace logs in the state directory. Remote
-telemetry is off unless requested.
+All structured state is in one SQLite file, handled by `storage.py` with plain `sqlite3` (no ORM). The database is
+`--db`, else `$PARTEX_DB`, else `partex.db` in the state directory (`$PARTEX_STATE_DIR`, else
+`~/.local/state/partex`). Downloaded files and saved reports sit beside it in `<db>.artifacts/<run_id>/` and
+`<db>.reports/<run_id>/`. `scripts/clean-state.sh` removes old state.
+
+| Table | One row is |
+| --- | --- |
+| `engagements` | The authorization a live run used: target, scope, attestation, operator |
+| `runs` | One session: state, scope in force, requests and model tokens spent |
+| `evidence` | One captured item, stored whole as JSON |
+| `findings` | One finding, citing evidence IDs |
+| `verifications` | One replay verdict for a finding |
+| `tool_calls` | One audited action, redacted before writing |
+| `coverage_entries` | What was tested on a surface, and the outcome |
+| `web_research` | One saved web search answer; never evidence |
+
+`RunStore` writes; `RunReader` opens the database read-only, so reading is safe during a run (WAL). Changes that must
+agree share a transaction, such as a captured exchange and its request count, or a scope amendment and its audit row.
+`evidence_id` is a content hash, so a repeated exchange is stored once but still counts against the budget.
+`finding_key` identifies the same issue across runs.
+
+Before 1.0 there are no migrations: a database with another schema version (`PRAGMA user_version`) is refused.
 
 ## Planned, not built
 
