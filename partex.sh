@@ -300,6 +300,13 @@ if [[ -n $RESUME ]]; then
     ${MAX_RPS_SET:+--max-rps "$MAX_RPS"} ${INSECURE:+--insecure} ${RESUME_RECURSIVE:+--recursive} ${ATTESTATION:+--attestation "$ATTESTATION"} \
     > "$eng/engagement.json" || exit 1
 else
+# Exported PARTEX_CRED_* variables become engagement credentials: names only, values stay in the environment.
+cred_pairs=
+for name in $(compgen -e | grep '^PARTEX_CRED_[A-Z0-9_]*$' || true); do
+  [[ -n ${!name} ]] || continue
+  cred_pairs+=${cred_pairs:+, }"\"$name\": \"$name\""
+done
+CREDS_JSON=; [[ -z $cred_pairs ]] || CREDS_JSON="\"credentials\": {$cred_pairs},"
 cat > "$eng/engagement.json" <<JSON
 {
   "schema_version": 1,
@@ -313,6 +320,7 @@ cat > "$eng/engagement.json" <<JSON
     "max_requests": $MAX_REQUESTS
   },
   $TLS_JSON
+  $CREDS_JSON
   "authorization": {"attestation": $(json_str "$ATTESTATION"), "operator": $(json_str "${USER:-operator}")},
   "suggested_checks": ["version-disclosure"]
 }

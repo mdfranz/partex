@@ -468,6 +468,14 @@ ceiling, or the 10 default when it is 0. Spent write slots are kept, never refun
 state-changing request still passes the per-action approval gate below, which re-checks
 `allowed_methods` before prompting — an amendment can never unlock what approval skips.
 
+**Credentials the agent can use but not see (#183).** `engagement.credentials` and `roles` values, plus
+any the operator types at `/cred set NAME`'s hidden prompt, are held in memory by `PARTEX_*` name and never
+written to disk. In `http_request` the model writes `{{cred:NAME}}` in the query, a header value or the body;
+`target.py` substitutes the value at send time and evidence, audit rows, prompts and model-visible results keep
+the placeholder or `<redacted>`. **Every request that sends a credential, safe methods included, needs its own
+operator approval**; there is no approve-for-session, and with no terminal it is denied. Batches, downloads,
+checks and replays never substitute.
+
 **Live request budget amendment (operator only, #319).** `/budget N` / `/budget +N` /
 `/budget unlimited` (or `0`) stages a new `max_requests`; `/budget confirm` / `/budget cancel` follow
 the same state machine and persist-before-effect ordering. `LiveSession.amend_request_budget`

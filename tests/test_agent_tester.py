@@ -941,7 +941,7 @@ async def test_plugin_registers_the_export_commands(tmp_store: RunStore, tmp_pat
             commands = ScopePlugin.__new__(ScopePlugin).get_commands()
         finally:
             current_control.reset(token)
-    assert {command.name for command in commands} == {'scope', 'method', 'budget', 'report', 'secrets'}
+    assert {command.name for command in commands} == {'scope', 'method', 'budget', 'cred', 'report', 'secrets'}
 
 
 # ── operator-only /budget: amend max_requests live (issue #319) ──────────────

@@ -45,16 +45,26 @@ class WriteAction:
     body: str | None
     body_preview: str
     """The body with engagement credentials replaced by ``<redacted>``, cut to :data:`BODY_PREVIEW_CHARS`."""
+    credentials: tuple[str, ...] = ()
+    """``NAME (place)`` for each credential this request would send (#183). Such a request is approved one at a time."""
 
     @classmethod
     def build(
-        cls, method: str, url: str, header_names: Sequence[str], body: str | None, secrets: Sequence[str]
+        cls,
+        method: str,
+        url: str,
+        header_names: Sequence[str],
+        body: str | None,
+        secrets: Sequence[str],
+        *,
+        credentials: Sequence[str] = (),
     ) -> WriteAction:
         url_display = scrub_secrets(url, secrets)
         preview = scrub_secrets(body or '', secrets)
         if len(preview) > BODY_PREVIEW_CHARS:
             preview = preview[:BODY_PREVIEW_CHARS] + f'… ({len(body or "")} chars in all)'
-        return cls(method, url, url_display, tuple(sorted(header_names, key=str.lower)), body, preview)
+        names = tuple(sorted(header_names, key=str.lower))
+        return cls(method, url, url_display, names, body, preview, tuple(credentials))
 
     @property
     def body_sha256(self) -> str | None:
@@ -71,6 +81,8 @@ class WriteAction:
         if self.header_names:
             lines.append(f'headers: {", ".join(self.header_names)}')
         lines.append(f'body: {self.body_preview}' if self.body else 'body: (none)')
+        if self.credentials:
+            lines.append(f'SENDS CREDENTIALS: {", ".join(self.credentials)}')
         return '\n'.join(lines)
 
     def audit_args(self) -> dict[str, Any]:
@@ -81,6 +93,7 @@ class WriteAction:
             'header_names': list(self.header_names),
             'body_chars': len(self.body or ''),
             'body_sha256': self.body_sha256,
+            **({'credentials': list(self.credentials)} if self.credentials else {}),
         }
 
 
@@ -108,29 +121,34 @@ class WriteGate:
     _session_keys: set[tuple[str, str, str, int, str]] = field(default_factory=set[tuple[str, str, str, int, str]])
 
     async def decide(self, action: WriteAction) -> Decision:
-        if action.session_key() in self._session_keys:
+        # A request that sends a credential is asked about every time, whatever was approved before (#183).
+        if not action.credentials and action.session_key() in self._session_keys:
             return Decision('approve', 'session')
         if self.ask is None:
             return Decision('deny', 'unattended', UNATTENDED)
         decision = await self.ask(action)
+        if decision.choice == 'approve_session' and action.credentials:
+            return Decision('approve', decision.source, decision.reason)
         if decision.choice == 'approve_session':
             self._session_keys.add(action.session_key())
         return decision
 
 
 def approval_request(action: WriteAction, call_id: str) -> AskUserRequest:
+    uses = f' with credentials {", ".join(action.credentials)}' if action.credentials else ''
+    session_option = QuestionOption(
+        label=APPROVE_SESSION,
+        description=f'Send {action.method} to this exact path again without asking (any body).',
+    )
     return AskUserRequest(
         id=call_id,
         questions=(
             Question(
-                header='Approve write?',
-                question=f'Send {action.method} {action.url_display}?',
+                header='Send secret?' if action.credentials else 'Approve write?',
+                question=f'Send {action.method} {action.url_display}{uses}?',
                 options=(
                     QuestionOption(label=APPROVE, description='Send this exact request once.'),
-                    QuestionOption(
-                        label=APPROVE_SESSION,
-                        description=f'Send {action.method} to this exact path again without asking (any body).',
-                    ),
+                    *(() if action.credentials else (session_option,)),
                     QuestionOption(label=DENY, description='Do not send it. Type a reason instead to tell the model.'),
                 ),
             ),
@@ -164,7 +182,8 @@ def terminal_asker(host: Any) -> Asker:
 
     class _WriteAnswerer(TerminalAnswerer):
         async def ask_write(self, action: WriteAction) -> AskUserResponse:
-            held = Text('http_request waits for approval to send a state-changing request:\n')
+            what = 'a request with credentials' if action.credentials else 'a state-changing request'
+            held = Text(f'http_request waits for approval to send {what}:\n')
             held.append(action.describe())
             return await self._ask(approval_request(action, f'write-{id(action):x}'), held=held)
 

@@ -36,6 +36,7 @@ from pydantic_monty import MountDir
 
 from ..checks.js_analysis import discover_js_urls
 from ..checks.version_disclosure import ERROR_PAGE_RISK
+from ..credentials import PLACEHOLDER
 from ..engine import CheckFailed, CheckSelectionError, LiveSession
 from ..errors import BudgetExhausted, PartexError, ScopeViolation
 from ..models import (
@@ -50,6 +51,7 @@ from ..models import (
 from ..registry import builtin_skill_root, load_skills
 from ..scope import check_url
 from ..storage import RunStore, run_reports_dir, write_report
+from ..target import preview_credentials
 from .approval import WriteAction, WriteGate, scrub_secrets, scrub_secrets_counted
 from .search import WebSearcher
 from .tools import BRIEFING_TAG, REVIEWER_TOOLS, ReviewDeps, frame_untrusted
@@ -193,6 +195,9 @@ async def http_request(
             absolute in-scope URL.
         headers: Optional extra request headers (set ``Content-Type`` when sending a body).
         body: Optional request body text, at most 64 KiB.
+
+    To send a credential, write ``{{cred:NAME}}`` in the query, a header value or the body; you never see the value.
+    Every such request, safe methods included, waits for the operator's approval.
     """
     verb = method.strip().upper()
     session = ctx.deps.session
@@ -204,10 +209,21 @@ async def http_request(
         if len(body) > MAX_REQUEST_BODY_CHARS:
             await _audit(ctx, 'http_request', args, {'refused': 'body-size'})
             raise ToolFailed(f'the request body is over the {MAX_REQUEST_BODY_CHARS}-character limit; nothing was sent')
-    if verb not in SAFE_METHODS:
-        await _approve_write(ctx, verb, url, headers, body, args, secrets)
     try:
-        evidence = await session.request(verb, url, headers=headers, body=body)
+        uses, revisions = (
+            preview_credentials(session.client, url, headers=headers, body=body)
+            if _has_placeholder(url, headers, body)
+            else ((), {})
+        )
+    except PartexError as exc:
+        await _audit(ctx, 'http_request', args, {'refused': 'credential', 'reason': str(exc)})
+        raise ToolFailed(str(exc)) from exc
+    if verb not in SAFE_METHODS or uses:
+        await _approve_write(ctx, verb, url, headers, body, args, secrets, credentials=uses)
+    try:
+        evidence = await session.request(
+            verb, url, headers=headers, body=body, substitute=bool(uses), credential_revisions=revisions
+        )
     except ScopeViolation as exc:
         reason = scrub_secrets(str(exc), secrets)
         await _audit(ctx, 'http_request', args, {'refused': 'scope', 'reason': reason})
@@ -233,15 +249,19 @@ async def _approve_write(
     body: str | None,
     args: dict[str, Any],
     secrets: Sequence[str],
+    *,
+    credentials: Sequence[str] = (),
 ) -> None:
-    """The §4.2 gate for one state-changing request: engagement, scope and budgets first, then the operator.
+    """The §4.2 gate for one state-changing or credential-bearing (#183) request: engagement, scope and budgets
+    first, then the operator.
 
     Raises ``ToolFailed`` (nothing sent) on any refusal or denial; returns only when the operator approved.
     Approval never bypasses the send-time checks in ``target.py``, which run again when the request is sent.
     """
     session = ctx.deps.session
     scope = session.engagement.scope
-    if verb not in WRITE_METHODS:
+    write = verb not in SAFE_METHODS
+    if write and verb not in WRITE_METHODS:
         await _audit(ctx, 'http_request', args, {'refused': 'method'})
         raise ToolFailed(f'{verb} is never sent (supported: GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE).')
     if verb not in scope.allowed_methods:
@@ -261,12 +281,12 @@ async def _approve_write(
         ) from exc
     budget = session.client.budget
     requests_spent_up = budget.requests_remaining is not None and budget.requests_remaining <= 0
-    if requests_spent_up or budget.writes_remaining <= 0:
+    if requests_spent_up or (write and budget.writes_remaining <= 0):
         which = 'max_requests' if requests_spent_up else 'max_write_requests'
         await _audit(ctx, 'http_request', args, {'refused': 'budget', 'budget': which})
         raise ToolFailed(f'the engagement {which} budget is spent; nothing was sent')
 
-    action = WriteAction.build(verb, url, sorted(headers or {}), body, secrets)
+    action = WriteAction.build(verb, url, sorted(headers or {}), body, secrets, credentials=credentials)
     decision = await ctx.deps.write_gate.decide(action)
     await _audit(
         ctx,
@@ -280,6 +300,16 @@ async def _approve_write(
         who = "The operator's reason" if decision.source == 'operator' else 'Reason'
         reason = f' {who}: {decision.reason}' if decision.reason else ''
         raise ToolFailed(f'{verb} {action.url_display} was not approved, so nothing was sent.{reason}')
+
+
+NO_PLACEHOLDERS_HERE = (
+    'credential placeholders work only in http_request, where the operator approves each use; nothing was sent'
+)
+
+
+def _has_placeholder(url: str, headers: dict[str, str] | None, body: str | None = None) -> bool:
+    parts = (url, body or '', *(headers or {}), *(headers or {}).values())
+    return any(PLACEHOLDER.search(part) for part in parts)
 
 
 def _batch_url(session: LiveSession, item: BatchRequestItem) -> str:
@@ -311,6 +341,8 @@ async def _run_batch_item(session: LiveSession, item: BatchRequestItem, secrets:
             'refused': 'method',
             'reason': f'{verb} is not available in a batch: send state-changing requests one at a time with http_request',
         }
+    if _has_placeholder(item.path, item.headers):
+        return {'path': path_display, 'refused': 'credential', 'reason': NO_PLACEHOLDERS_HERE}
     try:
         evidence = await session.request(verb, _batch_url(session, item), headers=item.headers)
     except ScopeViolation as exc:
@@ -459,6 +491,9 @@ async def download_asset(ctx: RunContext[TesterDeps], path: str, headers: dict[s
     url = path if '://' in path else urljoin(session.engagement.target.base_url, path)
     secrets = _session_secrets(session)
     args = {'method': 'GET', 'url': scrub_secrets(url, secrets), 'header_names': sorted(headers or {})}
+    if _has_placeholder(url, headers):
+        await _audit(ctx, 'download_asset', args, {'refused': 'credential'})
+        raise ToolFailed(NO_PLACEHOLDERS_HERE)
     try:
         evidence = await session.download_asset(url, headers=headers)
     except ScopeViolation as exc:
@@ -840,6 +875,9 @@ def build_tester_agent(
             f'scope hosts {", ".join(scope.hosts)}, ports {", ".join(map(str, scope.ports)) or "80/443"}, '
             f'paths {", ".join(scope.path_prefixes) or "/"}, excluded {", ".join(scope.exclusions) or "none"}; '
             f'requests used {_requests_used(session.requests_spent, scope.max_requests)}.{_authorized_urls(scope)}{seed}'
+            f'\nCredentials you may use (names only): {", ".join(session.client.credentials.names()) or "none"}. Write '
+            '{{cred:NAME}} in an http_request query, header value or body; each use waits for approval. Never ask the '
+            'operator to type a secret into chat: ask them to run /cred set PARTEX_CRED_<NAME>.'
         )
 
     return agent
