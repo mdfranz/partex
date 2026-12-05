@@ -27,10 +27,10 @@
 #                            stay on. A non-Google model with the variable set refuses to start.
 #   -d, --db PATH            database [PARTEX_DB, default partex.db in the state directory]
 #                            Set PARTEX_STATE_DIR to override the state directory for all local files.
-#   -f, --from RUN_ID        let the new session read an earlier run [RUN_ID]
+#   -f, --from RUN_ID        brief from an earlier run and skip the initial baseline [RUN_ID]
 #       --resume [RUN_ID]    continue testing: a new session on the earlier run's target, scope and recorded
 #                            authorization (no target URL or attestation needed), reading that run; the latest
-#                            run if RUN_ID is omitted. Keeps the run's scope amendments and TLS policy; write
+#                            run if RUN_ID is omitted. Skips the initial baseline. Keeps scope amendments and TLS; write
 #                            methods are NOT carried over (pass -M/-w/-W again). -n, -R, -k, -a, --recursive override [RUN_ID]
 #       --read-only [RUN_ID] chat on an earlier run with no traffic and no target URL [CHAT_ONLY=1, RUN_ID]
 #   -k, --insecure           accept invalid TLS certificates (self-signed, expired, mismatch) for the target

@@ -181,7 +181,7 @@ async def run_agent(
     user_agent: str | None = None,
     allow_methods: Sequence[str] = (),
     max_writes: int | None = None,
-    checks: tuple[str, ...] = engine.DEFAULT_AGENT_CHECKS,
+    checks: tuple[str, ...] | None = None,
     from_run: str | None = None,
     bundle: Path | None = None,
     briefing: bool = True,
@@ -196,6 +196,8 @@ async def run_agent(
 
     The engine does the gates (``--authorized``, E1–E7, credentials) before any socket, the baseline
     capture, and the selected active *checks*; the session's run is finalized when the chat ends.
+    With *from_run*, a session skips the initial pass unless *checks* are supplied, and its opening
+    briefing reads the earlier run when the initial pass is skipped.
     With *bundle*, the imported capture's surface (method+URL candidates, scope-filtered against
     this engagement, #76) is exposed to the session read-only — shown to the operator, included in
     the agent's context, and recorded as a ``seed_surface`` audit row; nothing is sent automatically.
@@ -207,6 +209,7 @@ async def run_agent(
     safety, search_safety = resolve_session_google_safety(model, search_model)
     _safety_warning(console, safety or search_safety)
     seed_bundle = await anyio.to_thread.run_sync(_load_seed_bundle, bundle) if bundle is not None else None
+    initial_pass = from_run is None or checks is not None
     async with await RunStore.open(db_path) as store:
         if from_run is not None:
             await store.get_run(from_run)  # unknown run → StoreError(run-not-found) before any socket
@@ -220,7 +223,8 @@ async def run_agent(
             user_agent=user_agent,
             allow_methods=allow_methods,
             max_writes=max_writes,
-            checks=checks,
+            checks=engine.DEFAULT_AGENT_CHECKS if checks is None else checks,
+            initial_pass=initial_pass,
         ) as session:
             seed_plan = None
             if seed_bundle is not None:
@@ -270,7 +274,10 @@ async def run_agent(
                 searcher=searcher,
                 write_gate=write_gate,
             )
-            summary = await brief(recorded, deps, console, model_settings=safety) if briefing else None
+            briefing_deps = (
+                ReviewDeps(run_id=from_run, reader=store) if from_run is not None and not initial_pass else deps
+            )
+            summary = await brief(recorded, briefing_deps, console, model_settings=safety) if briefing else None
             await _pause_on(summary, console)
             artifacts = run_artifact_dir(store.path, session.run_id)
             artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
