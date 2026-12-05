@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import logfire
 from pydantic_ai import Agent, ToolFailed, WebSearchTool
 from pydantic_ai.capabilities import WebSearch
-from pydantic_ai.exceptions import AgentRunError
+from pydantic_ai.exceptions import AgentRunError, ContentFilterError, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelMessage, ModelResponse, NativeToolCallPart, NativeToolReturnPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModelSettings
@@ -71,6 +71,12 @@ SEARCH_OPENAI_SETTINGS: OpenAIResponsesModelSettings = {'openai_include_web_sear
 Without it, ``web_search_call`` results carry only ``{'status': 'completed'}``, so ``sources`` is empty
 (live-verified, #144).
 """
+
+SEARCH_BLOCKED_MESSAGE = (
+    "web search returned no answer: the search provider's content filter blocked it. "
+    'Rephrase the query more neutrally, or continue without it.'
+)
+"""What the tester is told when the provider filters a search (for Gemini, e.g. ``SAFETY`` or ``RECITATION``)."""
 
 type RefusalReason = Literal['empty', 'length', 'secret', 'id', 'url', 'cap']
 type AuditFn = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[None]]
@@ -285,6 +291,16 @@ class WebSearcher:
             self.calls_used += 1
             try:
                 result = await self.agent.run(cleaned)
+            except ContentFilterError:
+                # The error carries the provider's whole response: keep it out of the audit row, the tester's
+                # context and the span (hence ``from None``).
+                await audit('web_search', self._base_audit_args(cleaned), {'error': 'content-filter'})
+                span.set_attribute('error', 'content-filter')
+                raise ToolFailed(SEARCH_BLOCKED_MESSAGE) from None
+            except UnexpectedModelBehavior as exc:
+                # ``str(exc)`` appends the response body; ``message`` does not.
+                await audit('web_search', self._base_audit_args(cleaned), {'error': exc.message})
+                raise ToolFailed(f'web search failed: {exc.message}') from None
             except (AgentRunError, PartexError) as exc:
                 await audit('web_search', self._base_audit_args(cleaned), {'error': str(exc)})
                 raise ToolFailed(f'web search failed: {exc}') from exc
