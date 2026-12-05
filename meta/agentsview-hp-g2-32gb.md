@@ -11,7 +11,9 @@
 
 The local AgentsView archive on `hp-g2-32gb` contains **36 `partex` session records** (33 interactive human sessions and 3 `antigravity-cli` subagent sessions) across three harnesses: `antigravity-cli` (18), `opencode` (10), and `codex` (8).
 
-Combining `agentsview`'s `commit_links` table (22 records, covering `codex` and `opencode`) with `git commit` commands recorded in `tool_calls` (which captures `antigravity-cli` and pre-`commit_links` sessions) yields **45 unique attributable non-merge commits** (43 reachable from `main`, plus 2 pre-rebase commits `fe5367b` and `69f3f31`). Excluding `uv.lock`, those 45 commits changed **+15,607 / -1,093 LOC** (net **+14,514**).
+Combining `agentsview`'s `commit_links` table (22 records, covering `codex` and `opencode`) with `git commit` commands recorded in `tool_calls` (which captures `antigravity-cli` and pre-`commit_links` sessions) yields **45 unique attributable non-merge commits** (43 reachable from `main`, plus 2 pre-rebase commits `fe5367b` and `69f3f31`). Those 43 commits represent **14.5% of the 297 non-merge commits** added to `main` since November 18. Excluding `uv.lock`, the 45 commits changed **+15,607 / -1,093 LOC** (net **+14,514**):
+
+- **By area (added + removed, excl. `uv.lock`):** tests & fixtures `7,647`; core engine, CLI, network & storage `4,355`; checks `1,710`; documentation `1,580`; scripts, CI & dependencies `890`; agent adapter `345`; skills `173`.
 
 | Metric | Value | Source |
 |---|---:|---|
@@ -57,7 +59,39 @@ Combining `agentsview`'s `commit_links` table (22 records, covering `codex` and 
 
 ---
 
-## 4. Partex Work Without an Attributed Commit
+## 4. Files Changed by Agent
+
+Paths are relative to the repository. Each row lists the files touched by the attributed commits for that workstream.
+
+| Agent | Workstream | Files |
+|---|---|---|
+| `codex` | Bootstrap (#12) | `SOURCE_SKILL_SYNTHESIS.md`, `WEB_API_SKILL_PRIORITIES.md`, `pyproject.toml`, `scripts/check_greenfield.py`, `src/partex/__init__.py`, `src/partex/__main__.py`, `uv.lock` |
+| `opencode` | Bootstrap & M0 (#12) | `.github/workflows/ci.yml`, `DEPS.md`, `PARTX_SKILL_PLAN.md`, `PLAN.md`, `README.md`, `RUNTIME.md`, `SOURCE_SKILL_SYNTHESIS.md`, `WEB_API_SKILL_PRIORITIES.md`, `pyproject.toml`, `scripts/check_greenfield.py`, `scripts/check_httpx2_gate.py`, `skills/api-inventory/*`, `skills/auth-session-controls/*`, `skills/authorization-testing/*`, `skills/header-review/*`, `uv.lock` |
+| `antigravity-cli` | Bootstrap docs (#12) | `PLAN.md`, `README.md`, `RUNTIME.md` |
+| `opencode` | Core contracts (#15) | `src/partex/checks/__init__.py`, `src/partex/errors.py`, `src/partex/ids.py`, `src/partex/models.py`, `tests/test_ids.py`, `tests/test_models.py` |
+| `opencode` | Header security (#19) | `pyproject.toml`, `src/partex/checks/builtin.py`, `src/partex/checks/header_security.py`, `tests/test_check_header_security.py` |
+| `opencode` | Engagement & scope (#31) | `fixtures/engagements/*/engagement.json` (14 fixtures), `src/partex/engagement.py`, `src/partex/scope.py`, `tests/test_engagement.py`, `tests/test_scope.py` |
+| `opencode` | Scoped HTTP client (#33) | `src/partex/target.py`, `tests/plugins/target_server.py`, `tests/test_target.py` |
+| `opencode` | Live probe & CLI (#41) | `fixtures/engagements/target-app*/engagement.json`, `fixtures/target_app/app.py`, `pyproject.toml`, `scripts/check_greenfield.py`, `src/partex/__main__.py`, `src/partex/checks/__init__.py`, `src/partex/checks/version_disclosure.py`, `src/partex/cli.py`, `src/partex/engine.py`, `tests/test_engine_live.py`, `tests/test_version_disclosure.py` |
+| `opencode` | Role-scoped clients (#45) | `fixtures/engagements/roles/engagement.json`, `src/partex/roles.py`, `src/partex/target.py`, `tests/plugins/target_server.py`, `tests/test_roles.py` |
+| `opencode` | Verification runner (#48) | `fixtures/target_app/app.py`, `src/partex/checks/__init__.py`, `src/partex/checks/version_disclosure.py`, `src/partex/cli.py`, `src/partex/storage.py`, `src/partex/verify.py`, `tests/test_verify.py`, `tests/test_version_disclosure.py` |
+| `opencode` | Bundle round-trip & seeding (#78, #81, #91, #95) | `PLAN.md`, `docs/skills/README.md`, `docs/skills/version-disclosure.md`, `fixtures/har/fixture.har`, `skills/header-review/*`, `skills/version-disclosure/SKILL.md`, `src/partex/agent_adapter/__init__.py`, `src/partex/agent_adapter/tester.py`, `src/partex/checks/header_security.py`, `src/partex/checks/version_disclosure.py`, `src/partex/cli.py`, `src/partex/engine.py`, `src/partex/har_io.py`, `src/partex/probes.py`, `tests/conftest.py`, `tests/plugins/target_app.py`, `tests/test_check_header_security.py`, `tests/test_har_io.py`, `tests/test_probes.py`, `tests/test_version_disclosure.py` |
+| `codex` | Saved run reports (#138) | `PLAN.md`, `README.md`, `src/partex/agent_adapter/tester.py`, `src/partex/agent_adapter/tools.py`, `src/partex/cli.py`, `src/partex/storage.py`, `tests/test_agent_reviewer.py`, `tests/test_agent_tester.py`, `tests/test_cli.py` |
+| `opencode` | Nmap import, initial pass & safety (#216) | `.gitignore`, `PLAN.md`, `README.md`, `fixtures/nmap/sweep.xml`, `fixtures/nmap/version.xml`, `partex.sh`, `src/partex/agent_adapter/__init__.py`, `src/partex/agent_adapter/reviewer.py`, `src/partex/agent_adapter/scope_plugin.py`, `src/partex/agent_adapter/search.py`, `src/partex/agent_adapter/tester.py`, `src/partex/cli.py`, `src/partex/engine.py`, `src/partex/models_config.py`, `src/partex/nmap.py`, `src/partex/scope.py`, `tests/test_agent_reviewer.py`, `tests/test_agent_search.py`, `tests/test_agent_tester.py`, `tests/test_api_inventory.py`, `tests/test_models_config.py`, `tests/test_nmap.py`, `tests/test_partex_sh.py` |
+| `opencode` | Docs reconciliation (#241) | `PLAN.md`, `README.md` |
+| `antigravity-cli` | Privacy signals (#287) | `src/partex/checks/privacy_signals.py`, `tests/test_check_privacy_signals.py` |
+| `antigravity-cli` | HAR params & corpus (#289) | `fixtures/har/corpus/burp.har`, `fixtures/har/corpus/chrome.har`, `fixtures/har/corpus/firefox.har`, `src/partex/cli.py`, `src/partex/har_io.py`, `tests/test_har_io.py` |
+| `antigravity-cli` | `run_check` reuse (#293) | `src/partex/agent_adapter/tester.py`, `src/partex/engine.py`, `src/partex/target.py`, `tests/test_agent_tester.py`, `tests/test_engine_live.py` |
+| `codex` | Multipart HAR (#325) | `src/partex/har_io.py`, `src/partex/models.py`, `tests/test_har_io.py` |
+| `codex` | URL credential scrub (#328) | `src/partex/agent_adapter/approval.py`, `src/partex/models.py`, `src/partex/target.py`, `tests/test_target.py` |
+| `codex` | OpenAPI verification (#333) | `src/partex/engine.py`, `tests/test_artifacts.py` |
+| `codex` | JS parse-gap specifiers (#332) | `src/partex/checks/js_analysis.py`, `tests/test_js_analysis.py` |
+| `codex` | Live scope/budget serialization (#327) | `src/partex/engine.py`, `tests/test_agent_tester.py` |
+| `codex` | Credential echo & cookie redaction (#336) | `src/partex/agent_adapter/tester.py`, `src/partex/credentials.py`, `src/partex/engine.py`, `src/partex/target.py`, `tests/test_write_approval.py` |
+
+---
+
+## 5. Partex Work Without an Attributed Commit
 
 Several `hp-g2-32gb` sessions performed valuable non-commit work:
 - **PR Reviews:** `antigravity-cli` reviewed PR #98 (`2026-11-20 03:28`) and PR #166 (`2026-11-21 23:02`, approving `http_request` operator approval); `codex` reviewed PRs #327, #332, #336 (`2026-12-05 01:06`) and open PRs (`2026-11-22 14:05`).
@@ -66,14 +100,14 @@ Several `hp-g2-32gb` sessions performed valuable non-commit work:
 
 ---
 
-## 5. Agent Refusals
+## 6. Agent Refusals
 
 - **Development agents:** **0 safety refusals** were found across all 36 `hp-g2-32gb` transcripts (checked all non-tool assistant messages in `sessions.db` for refusal/policy/filter language).
 - **`partex` runtime safety settings:** In `opencode:ses_dfb841453ffeAL72UKJV7mNdWV` (Nov 22, PR #216), `opencode` analyzed `partex_tester_agent` runtime spans on `gemini-3.8-flash` and implemented `PARTEX_GOOGLE_SAFETY_SETTINGS` (defaulting configurable content filters to `off` for `google:`/`google-cloud:` model roles while keeping non-configurable CSAM/PII filters active).
 
 ---
 
-## 6. Model Mix, Tool Mix & Health Signals
+## 7. Model Mix, Tool Mix & Health Signals
 
 ### Model Mix (`report-activity.json`, 11 models)
 
@@ -103,7 +137,7 @@ Several `hp-g2-32gb` sessions performed valuable non-commit work:
 
 ---
 
-## 7. Daily Activity Timeline (UTC)
+## 8. Daily Activity Timeline (UTC)
 
 | Date | Sessions | Messages (User) | Output Tokens | Own Cost | Harnesses Used |
 |---|---:|---:|---:|---:|---|
@@ -119,7 +153,7 @@ Several `hp-g2-32gb` sessions performed valuable non-commit work:
 
 ---
 
-## 8. Complete Session Inventory (36 Sessions)
+## 9. Complete Session Inventory (36 Sessions)
 
 | Started (UTC) | Agent | Role | Span | Msgs (User) | Output Tok | Peak Ctx | Own Cost | Health | Fails / Churn | Outcome | Models | Topic / First Message |
 |---|---|---|---:|---:|---:|---:|---:|:---:|---:|---|---|---|
@@ -162,7 +196,7 @@ Several `hp-g2-32gb` sessions performed valuable non-commit work:
 
 ---
 
-## 9. Attribution Methodology, Gaps & Session IDs
+## 10. Attribution Methodology, Gaps & Session IDs
 
 - **Commit attribution:** Queried `commit_links` (22 records) and `tool_calls` (`git commit -m ...`) in `~/.agentsview/sessions.db`, matched commit subjects to local `git log --all --no-merges`, deduplicated across rebases (preferring `main`-reachable SHAs), and mapped merged PRs via `git log --merges --ancestry-path <sha>..main`.
 - **Limits:** `agentsview`'s `commit_links` table did not populate `antigravity-cli` commits (captured via `tool_calls` instead), and `antigravity-cli` tool failure/health metrics are not directly comparable to `opencode`/`codex` because `antigravity-cli` transcripts in `agentsview` have `summary` fidelity without separate tool-failure signals.
