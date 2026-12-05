@@ -1,6 +1,17 @@
 # How `partex` uses the Pydantic AI stack
 
-`partex` pairs interactive LLM reasoning with deterministic, code-enforced security boundaries across the [Pydantic](https://github.com/pydantic/pydantic) ecosystem. Where a general coding assistant gives a model broad workspace and shell authority, `partex` inverts the defaults: **a deterministic Python engine owns authorization, sockets, scope, secret redaction, SQLite durability, and findings**, while **Pydantic AI, Pydantic AI Harness, Pax, Monty, and Logfire** provide typed contracts, capability isolation, sandboxed analysis, an operator-controlled terminal shell, and local-first observability.
+`partex` pairs interactive LLM reasoning with deterministic, code-enforced security boundaries across the [Pydantic](https://github.com/pydantic/pydantic) ecosystem. Authorized web and API testing handles untrusted target responses, strict scope rules, rate budgets, and live credentials—so prompt instructions alone can never be trusted to enforce safety.
+
+Where a general coding assistant gives a model broad workspace, filesystem, and shell authority, `partex` inverts the defaults and splits responsibilities into two clean halves:
+
+- **Deterministic Python engine (no model required):** Owns written authorization gates, outbound HTTP sockets (`ScopedHttpClient`), scope and DNS pinning, request and write budgets, credential substitution and capture-time redaction, SQLite durability, deterministic checks, and replay verification.
+- **Pydantic AI stack (interactive reasoning & isolation):**
+  - **Pydantic** enforces strict data contracts (`extra='forbid'`) across engagements, evidence, findings, and decision outputs.
+  - **Pydantic AI** isolates four dedicated agent roles (tester, reviewer, web search, and decision classifier), frames untrusted target bytes, and loads Markdown playbooks as inert deferred capabilities.
+  - **Pydantic AI Harness** provides `CodeMode`, loop detection (`DetectLoops`), tool-argument repair, and structured operator approval schemas.
+  - **Pax** runs the terminal UI with operator-only slash commands (`/scope`, `/method`, `/budget`, `/cred`, `/targets`, `/report`, `/secrets`) that never reach the model.
+  - **Monty** executes model-written Python (`run_code`) inside an in-process sandbox with zero OS authority—exposing only pure read tools and a read-only mount of the current run's downloads.
+  - **Logfire** records local-first `0600` JSONL traces by default (with opt-in remote export) while scrubbing credentials and keeping sensitive content out of spans.
 
 For background on Pydantic's terminal client, capability SDK, and execution-boundary design, see Pydantic's [Pax & Pydantic AI Harness beta announcement](https://pydantic.dev/articles/pax-harness-beta) and [Code Mode vs. Sandboxes](https://pydantic.dev/articles/code-mode-vs-sandboxes).
 
@@ -12,15 +23,15 @@ For background on Pydantic's terminal client, capability SDK, and execution-boun
 
 Every package below resolves from PyPI through hash-pinned [`uv.lock`](uv.lock) (with no `[tool.uv.sources]` path overrides, per [`pyproject.toml`](pyproject.toml)):
 
-| Component | Locked version | Role in `partex` | Primary modules |
-| --- | --- | --- | --- |
-| **Pydantic** (`pydantic`) | `2.14.3` | Strict data contracts (`extra='forbid'`), discriminated `Evidence` union, `TypeAdapter`, dynamic decision schemas | [`models.py`](src/partex/models.py), [`engagement.py`](src/partex/engagement.py), [`bundle.py`](src/partex/bundle.py), [`storage.py`](src/partex/storage.py), [`decide.py`](src/partex/agent_adapter/decide.py) |
-| **Pydantic AI** (`pydantic-ai-slim[google]`) | `2.76.0` | Four role-isolated `Agent`s, deferred `Capability` playbooks, untrusted-data framing, `WebSearch(local=None)`, `WrapperModel`, calibrated Decisions | [`agent_adapter/`](src/partex/agent_adapter/__init__.py), [`models_config.py`](src/partex/models_config.py) |
-| **Pydantic AI Harness** (`pydantic-ai-harness[repair-tool-arguments]`) | `0.76.0` | `CodeMode`, `CodeModeResourceLimits`, `DetectLoops`, `ask_user` schemas, tool-argument repair | [`tester.py`](src/partex/agent_adapter/tester.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
-| **Pax** (`pydantic-ai-pax`, formerly `pydantic-clai2`) | `0.76.0` | Capability-aware terminal `chat()` loop, `Settings`/`SettingsStore`, operator-only `Plugin`s, `TerminalAnswerer` picker | [`agent_adapter/__init__.py`](src/partex/agent_adapter/__init__.py), [`scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py), [`targets_plugin.py`](src/partex/agent_adapter/targets_plugin.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
-| **Monty** (`pydantic-monty`, `-client`, `-runtime`) | `1.7.0` | In-process restricted Python subset sandbox (`run_code`) + read-only `/artifacts` `MountDir` | [`tester.py`](src/partex/agent_adapter/tester.py), [`sandboxes.py`](src/partex/sandboxes.py) |
-| **Logfire** (`logfire`) | `6.0.1` | Local mode-`0600` JSONL span log by default, opt-in `--logfire` remote export, `instrument_pydantic_ai()`, manual metadata spans | [`telemetry.py`](src/partex/telemetry.py), [`target.py`](src/partex/target.py), [`search.py`](src/partex/agent_adapter/search.py), [`decide.py`](src/partex/agent_adapter/decide.py) |
-| **httpx2** (`httpx2`, via the Pydantic AI stack) | `2.16.2` | `ScopedHttpClient` pinned-resolver transport with `follow_redirects=False` | [`target.py`](src/partex/target.py) |
+| Component | Role in `partex` | Primary modules |
+| --- | --- | --- |
+| **Pydantic** (`pydantic`) | Strict data contracts (`extra='forbid'`), discriminated `Evidence` union, `TypeAdapter`, dynamic decision schemas | [`models.py`](src/partex/models.py), [`engagement.py`](src/partex/engagement.py), [`bundle.py`](src/partex/bundle.py), [`storage.py`](src/partex/storage.py), [`decide.py`](src/partex/agent_adapter/decide.py) |
+| **Pydantic AI** (`pydantic-ai-slim[google]`) | Four role-isolated `Agent`s, deferred `Capability` playbooks, untrusted-data framing, `WebSearch(local=None)`, `WrapperModel`, calibrated Decisions | [`agent_adapter/`](src/partex/agent_adapter/__init__.py), [`models_config.py`](src/partex/models_config.py) |
+| **Pydantic AI Harness** (`pydantic-ai-harness[repair-tool-arguments]`) | `CodeMode`, `CodeModeResourceLimits`, `DetectLoops`, `ask_user` schemas, tool-argument repair | [`tester.py`](src/partex/agent_adapter/tester.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
+| **Pax** (`pydantic-ai-pax`, formerly `pydantic-clai2`) | Capability-aware terminal `chat()` loop, `Settings`/`SettingsStore`, operator-only `Plugin`s, `TerminalAnswerer` picker | [`agent_adapter/__init__.py`](src/partex/agent_adapter/__init__.py), [`scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py), [`targets_plugin.py`](src/partex/agent_adapter/targets_plugin.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
+| **Monty** (`pydantic-monty`, `-client`, `-runtime`) | In-process restricted Python subset sandbox (`run_code`) + read-only `/artifacts` `MountDir` | [`tester.py`](src/partex/agent_adapter/tester.py), [`sandboxes.py`](src/partex/sandboxes.py) |
+| **Logfire** (`logfire`) | Local mode-`0600` JSONL span log by default, opt-in `--logfire` remote export, `instrument_pydantic_ai()`, manual metadata spans | [`telemetry.py`](src/partex/telemetry.py), [`target.py`](src/partex/target.py), [`search.py`](src/partex/agent_adapter/search.py), [`decide.py`](src/partex/agent_adapter/decide.py) |
+| **httpx2** (`httpx2`, via the Pydantic AI stack) | `ScopedHttpClient` pinned-resolver transport with `follow_redirects=False` | [`target.py`](src/partex/target.py) |
 
 ### Layer boundary
 
@@ -131,7 +142,7 @@ Rather than adopting Harness's full `Coder` preset, `partex` cherry-picks three 
 
 ### Open Harness roadmap items ([`RUNTIME.md`](RUNTIME.md))
 
-Two Harness enhancements are specified in [`RUNTIME.md`](RUNTIME.md#L19-L71) as open M5 items:
+Two Harness enhancements are specified in [`RUNTIME.md`](RUNTIME.md#planned-and-deferred) as open M5 items:
 1. Attaching `CodeMode(tools=['list_findings', 'get_finding', 'lookup_evidence'], eager=True, mount=None, os_access=None)` directly onto `partex_reviewer_agent` (`partex chat`) while keeping Pax's workspace `CodeMode` disabled.
 2. Benchmarking opt-in **speculative execution** (`CodeMode(..., speculate=['list_findings', 'get_finding', 'lookup_evidence'])`) directly on `partex_reviewer_agent`, avoiding Pax's stock `SpeculativeExecution` allowlist (`SPECULATIVE_TOOLS`, which hardcodes `FileSystem` and `ClaiDocs`).
 
@@ -204,7 +215,7 @@ Because Monty is not CPython, `TESTER_INSTRUCTIONS` explicitly teaches the model
 
 ### Sandbox detection & microVM deferral
 
-[`src/partex/sandboxes.py`](src/partex/sandboxes.py) implements `partex sandboxes`, checking Monty (`check_monty()`), `docker`, `podman`, and Linux `bubblewrap` via argument-list probes (never a shell). Because `partex` only runs short data-correlation snippets in `run_code`, Monty provides fast language-level isolation with zero external container daemon; full OS/CPython environments (containers or microVMs such as BoxLite or Smol) remain deferred in [`RUNTIME.md`](RUNTIME.md#L95-L100) until an offline analysis task genuinely requires packages or binaries unavailable in Monty.
+[`src/partex/sandboxes.py`](src/partex/sandboxes.py) implements `partex sandboxes`, checking Monty (`check_monty()`), `docker`, `podman`, and Linux `bubblewrap` via argument-list probes (never a shell). Because `partex` only runs short data-correlation snippets in `run_code`, Monty provides fast language-level isolation with zero external container daemon; full OS/CPython environments (containers or microVMs such as BoxLite or Smol) remain deferred in [`RUNTIME.md`](RUNTIME.md#planned-and-deferred) until an offline analysis task genuinely requires packages or binaries unavailable in Monty.
 
 ---
 

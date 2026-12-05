@@ -77,10 +77,10 @@ The [Pydantic](https://github.com/pydantic/pydantic) ecosystem provides the type
   - *Independent cost, latency, and filter tuning:* Reasoning effort, turn budgets, and provider safety-filter settings for security evidence can be tuned for the analyst independently from search, with token spend tracked per run.
   - *Hard egress and privilege isolation:* Web search runs in a separate zero-tool context with no access to engagement data, target clients, or the filesystem; outbound queries are validated to prevent secret or target leakage, and results return framed as untrusted data. See [USAGE.md](USAGE.md) and [RUNTIME.md](RUNTIME.md) for enforced limits and provider settings.
 
-| Role | Flag | Supported providers | Capabilities & access | Granular controls |
-| --- | --- | --- | --- | --- |
-| **Analyst / Reviewer** (`partex agent`, `partex chat`) | `--model` / `-m` (+ optional `--gateway-route` / `-r`) | Any Pydantic AI `provider:model` (`anthropic:`, `openai:`, `google:`, `google-cloud:`, `openrouter:`, …) or Pydantic AI Gateway route | Scoped live tools, Monty `run_code` sandbox, deferred skills, read-only DB views | `--thinking` / `-T`, `--request-limit` / `-L`, `PARTEX_GOOGLE_SAFETY_SETTINGS`, `DetectLoops`, `llm_usage` tracking |
-| **Web Search** (optional, off by default) | `--search-model` / `-S` | Native server-side search only: `anthropic:`, `google:`, `google-cloud:` (Vertex ADC), `openai:` (Responses API); never Gateway | Isolated one-shot `Agent` with `WebSearch(local=None)` only — zero tools, DB, target client, or filesystem | Query egress validation (no secrets/URLs/`ev_`/`fn_` IDs, 200-char max), 20 calls/session, 20 sources/query, Anthropic `direct`-only + `max_uses=3`, results persisted to `web_research` |
+| Role | Supported providers | Capabilities & access | Granular controls |
+| --- | --- | --- | --- |
+| **Analyst / Reviewer** (`partex agent`, `partex chat`) | Any Pydantic AI `provider:model` (`anthropic:`, `openai:`, `google:`, `google-cloud:`, `openrouter:`, …) or Pydantic AI Gateway route | Scoped live tools, Monty `run_code` sandbox, deferred skills, read-only DB views | `--thinking` / `-T`, `--request-limit` / `-L`, `PARTEX_GOOGLE_SAFETY_SETTINGS`, `DetectLoops`, `llm_usage` tracking |
+| **Web Search** (optional, off by default) | Native server-side search only: `anthropic:`, `google:`, `google-cloud:` (Vertex ADC), `openai:` (Responses API); never Gateway | Isolated one-shot `Agent` with `WebSearch(local=None)` only — zero tools, DB, target client, or filesystem | Query egress validation (no secrets/URLs/`ev_`/`fn_` IDs, 200-char max), 20 calls/session, 20 sources/query, Anthropic `direct`-only + `max_uses=3`, results persisted to `web_research` |
 
 See **[USAGE.md](USAGE.md)** for interactive AI sessions (`partex.sh`, OpenRouter, Pydantic AI Gateway, direct Gemini), `nmap -oX` and URL-list scoping (`-N`, `-u`), write-approval flags (`-M`, `-w`, `-W`), operator slash commands, CLI subcommands, and `PARTEX_STATE_DIR` management.
 
@@ -113,6 +113,7 @@ This split lets baseline coverage run completely deterministically and model-fre
 | Document | Purpose |
 | --- | --- |
 | [USAGE.md](USAGE.md) | Operator guide: installation, providers, `nmap`/URL scoping, write approvals, slash commands, tools, CLI reference, state cleanup |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Short map of the code as built: components, boundaries, run lifecycle, agent layer, and persistence |
 | [PLAN.md](PLAN.md) | Canonical architecture, data contracts, scope & approval rules, validation gates, and milestone status (§15) |
 | [RUNTIME.md](RUNTIME.md) | Execution boundaries, Monty Code Mode isolation, web search isolation, and planned M7 browser capture runtime |
 | [DEPS.md](DEPS.md) | Dependency policy, locked stack decisions, `tree-sitter`/`referencing`/`httpx2`, and browser automation strategy |
