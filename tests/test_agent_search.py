@@ -3,6 +3,7 @@
 No real model calls, no network, no real ``google.auth.default()`` or metadata-server calls.
 """
 
+import contextlib
 import importlib.util
 import json
 import subprocess
@@ -15,7 +16,7 @@ import logfire
 import pytest
 from google.auth.credentials import AnonymousCredentials
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from pydantic_ai import ModelProfile, RunContext, ToolFailed, WebSearchTool
+from pydantic_ai import Agent, ModelProfile, RunContext, ToolFailed, WebSearchTool
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.messages import (
     ModelMessage,
@@ -39,6 +40,7 @@ from partex.agent_adapter import TesterDeps, WebSearcher, build_search_agent, bu
 from partex.agent_adapter.search import (
     SEARCH_ANTHROPIC_MAX_USES,
     SEARCH_ANTHROPIC_SETTINGS,
+    SEARCH_MAX_OUTPUT_TOKENS,
     SEARCH_MAX_SOURCES,
     SEARCH_QUERY_MAX_CHARS,
     SEARCH_RESULT_MAX_CHARS,
@@ -61,7 +63,7 @@ from partex.models_config import (
 )
 from partex.operator_export import render_markdown_report
 from partex.storage import RunReader, RunStore, StoreError
-from partex.telemetry import JsonlSpanExporter
+from partex.telemetry import JsonlSpanExporter, configure_telemetry
 
 _TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
 
@@ -478,16 +480,22 @@ async def test_search_agent_carries_operator_google_safety_settings() -> None:
         {'google_safety_settings': [{'category': 'HARM_CATEGORY_DANGEROUS_CONTENT', 'threshold': 'OFF'}]},
     )
     agent = build_search_agent('test', provider='google', model_settings=safety)
-    assert agent.model_settings == safety
+    assert safety.items() <= cast('dict[str, Any]', agent.model_settings).items()
     fake = FakeNativeSearchModel(name='fake-google')
     agent = build_search_agent(fake, provider='google-cloud', model_settings=safety)
     await agent.run('nginx 1.24.0 cve')
     assert (fake.seen_settings[0] or {}).get('google_safety_settings') == cast('dict[str, Any]', safety)[
         'google_safety_settings'
     ]
-    # No opt-in → the per-provider default: none for Google providers.
-    assert build_search_agent('test', provider='google').model_settings is None
-    assert build_search_agent('test', provider='anthropic').model_settings == SEARCH_ANTHROPIC_SETTINGS
+    # No opt-in → only the output cap (and low thinking) for Google providers.
+    assert build_search_agent('test', provider='google').model_settings == {
+        'max_tokens': SEARCH_MAX_OUTPUT_TOKENS,
+        'thinking': 'low',
+    }
+    assert build_search_agent('test', provider='anthropic').model_settings == {
+        'max_tokens': SEARCH_MAX_OUTPUT_TOKENS,
+        **SEARCH_ANTHROPIC_SETTINGS,
+    }
 
 
 # ── Tester integration: disabled vs enabled, audit, usage, span, framing ──────
@@ -613,6 +621,12 @@ async def test_web_search_end_to_end_audit_usage_span_truncation_and_refusals(
     assert ws_spans[1]['attributes']['mode'] == 'adc'
     assert ws_spans[1]['attributes']['source_count'] == 1
     assert ws_spans[1]['attributes']['truncated'] is True
+    assert ws_spans[1]['attributes']['input_tokens'] == 42
+    assert ws_spans[1]['attributes']['output_tokens'] == 18
+    assert ws_spans[1]['attributes']['model_requests'] == 1
+    assert ws_spans[1]['attributes']['answer_chars'] == len(long_answer)
+    assert ws_spans[1]['attributes']['kept_ratio'] == round(SEARCH_RESULT_MAX_CHARS / len(long_answer), 3)
+    assert 'search_query' not in ws_spans[0]['attributes']  # a refused query never reaches the span
     assert secret_val not in log_path.read_text()
 
 
@@ -982,6 +996,47 @@ async def test_a_blocked_or_malformed_search_response_fails_without_leaking_the_
         assert message == 'web search failed: unreadable search response'
         assert audited == [{'error': 'unreadable search response'}]
     assert searcher.calls_used == 1  # the query left the machine
+
+
+@pytest.mark.parametrize('finish_reason', ['content_filter', None, 'stop'])
+async def test_search_telemetry_keeps_the_query_and_drops_response_bodies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finish_reason: Any
+) -> None:
+    marker = 'raw-provider-response-marker'
+    query = 'nginx auth_request session cookie bypass'  # words the default scrubber blanks (#345)
+
+    class MarkedSearchModel(FakeNativeSearchModel):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            if finish_reason is None:
+                raise UnexpectedModelBehavior('unreadable search response', body=marker)
+            parts = [TextPart(content=marker)] if finish_reason == 'stop' else []
+            return ModelResponse(
+                parts=parts, finish_reason=finish_reason, provider_details={'refusal': marker}, model_name='fake'
+            )
+
+    async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        pass
+
+    monkeypatch.setattr(Agent, '_instrument_default', Agent._instrument_default)  # restored after the test
+    log_path = tmp_path / 'search.jsonl'
+    configure_telemetry(log_path=log_path, remote=False, service_version='test')
+    searcher = _searcher_with_sources(0)
+    searcher.agent = build_search_agent(MarkedSearchModel(), provider='google')
+    with contextlib.suppress(ToolFailed):
+        await searcher.search(query, secrets=(), audit=audit)
+
+    spans = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert [s['name'] for s in spans] == ['partex.web_search']  # no Pydantic AI child spans (#334)
+    attributes = spans[0]['attributes']
+    assert attributes['search_query'] == query
+    assert marker not in log_path.read_text()
+    expected = {'content_filter': 'content-filter', None: 'unreadable search response', 'stop': None}
+    assert attributes.get('error') == expected[finish_reason]
 
 
 async def test_run_agent_gives_a_google_search_model_its_safety_settings(

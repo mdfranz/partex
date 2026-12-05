@@ -147,7 +147,13 @@ def scrub_target_path(path: str) -> str:
 
 
 def keep_target_path(match: ScrubMatch) -> Any:
-    """Relax Logfire's keyword scrubber for target-request ``target_path`` / ``target_query_keys`` only (#269).
+    """Relax Logfire's keyword scrubber for a few uniquely named partex attributes only (#269, #345).
+
+    ``search_query`` is set on ``partex.web_search`` spans after ``validate_search_query`` refused registered
+    secrets, and has left the machine already, so it is kept readable. A token learned at runtime is not
+    registered and is not caught here.
+
+    For target-request ``target_path`` / ``target_query_keys``:
 
     ``ScopedHttpClient._request_span`` already redacts registered secrets in the path and drops every query
     value, but tokens learned at runtime are not registered. So instead of blanking the whole path whenever a
@@ -160,7 +166,7 @@ def keep_target_path(match: ScrubMatch) -> Any:
         return None
     if path[1] == 'target_path' and isinstance(match.value, str) and match.value.startswith('/'):
         return scrub_target_path(match.value)
-    if path[0] == 'attributes' and path[1] == 'target_query_keys':
+    if path[0] == 'attributes' and path[1] in {'target_query_keys', 'search_query'}:
         return match.value
     return None
 
@@ -177,8 +183,8 @@ def configure_telemetry(*, log_path: Path | None, remote: bool, service_version:
     """Configure Logfire once for the process: the local JSONL log, and remote export only if *remote*.
 
     With *content*, model and tool content skips the default scrubber (see :data:`CONTENT_ATTRIBUTES`).
-    Target-request ``target_path`` keeps its route words and ``target_query_keys`` its names in all modes
-    (:func:`keep_target_path`, #269).
+    Target-request ``target_path`` keeps its route words, ``target_query_keys`` its names, and a web search's
+    ``search_query`` its text in all modes (:func:`keep_target_path`, #269, #345).
 
     Never ``instrument_httpx()``: the target client carries engagement credentials.
     """
