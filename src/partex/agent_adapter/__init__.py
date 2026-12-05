@@ -37,7 +37,7 @@ from ..models_config import (
 )
 from ..probes import plan_seed_probes, plan_summary, seed_lines
 from ..storage import RunReader, RunStore, run_artifact_dir
-from ..telemetry import bind_run_id
+from ..telemetry import run_span
 from .approval import WriteGate
 from .decide import ChoiceSpec, DecisionResult, DecisionRunner, frame_decision_excerpt
 from .reviewer import BRIEFING_PROMPT, build_reviewer_agent
@@ -145,7 +145,7 @@ async def run_chat(
     async with await RunReader.open(db_path) as reader:
         await reader.get_run(run_id)  # unknown run → StoreError(run-not-found) before any model call or UI
         deps = ReviewDeps(run_id=run_id, reader=reader)
-        with bind_run_id(run_id):
+        with run_span(run_id, 'chat'):
             summary = await brief(model, deps, console, model_settings=safety) if briefing else None
             await _pause_on(summary, console)
             agent = build_reviewer_agent(model, briefing=summary, skills=skills, model_settings=safety)

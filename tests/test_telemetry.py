@@ -20,7 +20,14 @@ from pydantic_ai.models.test import TestModel
 from partex.agent_adapter import TesterDeps, build_tester_agent
 from partex.engine import live_session
 from partex.storage import RunStore
-from partex.telemetry import JsonlSpanExporter, bind_run_id, configure_telemetry, resolve_log_path
+from partex.telemetry import (
+    JsonlSpanExporter,
+    announce_scrubbing,
+    bind_run_id,
+    configure_telemetry,
+    resolve_log_path,
+    run_span,
+)
 
 pytest_plugins = ['plugins.target_server']
 
@@ -248,3 +255,32 @@ def test_keep_target_path_only_relaxes_target_span_attributes() -> None:
     assert keep_target_path(match('attributes', 'query_keys', value='["token"]')) is None
     assert keep_target_path(match('attributes', 'target_path', value='/api/oauth/authorize')) == '/api/oauth/authorize'
     assert keep_target_path(match('attributes', 'target_query_keys', value='["token"]')) == '["token"]'
+
+
+def test_run_span_groups_a_session_in_one_trace(in_memory_span_exporter: InMemorySpanExporter) -> None:
+    with run_span('run_grouped', 'agent'):
+        with logfire.span('first turn'):
+            pass
+        with logfire.span('second turn'):
+            pass
+    spans = in_memory_span_exporter.get_finished_spans()
+    parent = next(sp for sp in spans if sp.name == 'partex.run')
+    assert parent.context is not None and parent.attributes is not None
+    assert parent.attributes['mode'] == 'agent' and parent.attributes['run_id'] == 'run_grouped'
+    for child in (sp for sp in spans if sp.name.endswith('turn')):
+        assert child.parent is not None and child.parent.span_id == parent.context.span_id
+
+
+def test_run_span_records_only_the_class_of_an_exception(in_memory_span_exporter: InMemorySpanExporter) -> None:
+    marker = 'response-body-marker'
+    with pytest.raises(RuntimeError), run_span('run_failed', 'chat'):
+        raise RuntimeError(marker)
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.attributes is not None and span.attributes['error_type'] == 'RuntimeError'
+    assert marker not in span.to_json()
+
+
+@pytest.mark.parametrize(('content', 'expected'), [(False, 'default'), (True, 'off for model and tool content')])
+def test_announce_scrubbing_names_the_mode(content: bool, expected: str, capsys: pytest.CaptureFixture[str]) -> None:
+    announce_scrubbing(content=content)
+    assert f'logfire content scrubbing: {expected}' in capsys.readouterr().err

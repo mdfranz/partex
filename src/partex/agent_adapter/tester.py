@@ -779,6 +779,7 @@ not CPython:
 - Nothing is preloaded, not even Path: start with the imports you use (import re, json; from pathlib import Path).
   Read a download with Path('/artifacts/<sha256>').read_text().
 - pathlib.Path is a subset: sort paths with key=str, and call read_text() with no arguments.
+- re.sub() takes only a string replacement, not a function; to transform matches, loop over re.finditer().
 - On an error, read it and fix the snippet; do not probe the sandbox.
 
 The engagement scope, rate limit, and request budget are enforced by partex before anything is

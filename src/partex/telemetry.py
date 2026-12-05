@@ -15,7 +15,7 @@ import os
 import re
 import sys
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -211,11 +211,43 @@ def bind_run_id(run_id: str) -> Generator[None]:
         yield
 
 
+@contextmanager
+def run_span(run_id: str, mode: str) -> Generator[None]:
+    """Bind *run_id* and put a whole chat/agent session under one ``partex.run`` span, so one trace (#347).
+
+    An exception leaving the session records its class name only: Logfire would otherwise record the raw
+    exception, which can carry URLs or response bodies.
+    """
+    import logfire
+
+    suppress_unconfigured_warning()
+    with bind_run_id(run_id), ExitStack() as stack:
+        span = stack.enter_context(logfire.span('partex.run', mode=mode))
+        try:
+            yield
+        except BaseException as exc:
+            span.set_attribute('error_type', type(exc).__name__)
+            stack.close()  # end the span without handing it the exception
+            raise
+
+
 def suppress_unconfigured_warning() -> None:
     """Silence ``LogfireNotConfiguredWarning`` when telemetry is intentionally disabled."""
     import logfire
 
     logfire.DEFAULT_LOGFIRE_INSTANCE.config.ignore_no_config = True
+
+
+def announce_scrubbing(*, content: bool) -> None:
+    """Tell the operator what a remote export keeps (stderr, once, #238)."""
+    if content:
+        line = 'off for model and tool content (--logfire-content); it can carry cleartext secrets'
+    else:
+        line = (
+            'default (tool arguments and results mentioning words like "auth" are blanked; --logfire-content or '
+            f'{LOGFIRE_CONTENT_ENV}=1 keeps them). Model message history is exported either way'
+        )
+    print(f'partex: logfire content scrubbing: {line}', file=sys.stderr)
 
 
 def announce(path: Path | None) -> None:

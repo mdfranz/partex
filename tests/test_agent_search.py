@@ -624,6 +624,7 @@ async def test_web_search_end_to_end_audit_usage_span_truncation_and_refusals(
     assert ws_spans[1]['attributes']['input_tokens'] == 42
     assert ws_spans[1]['attributes']['output_tokens'] == 18
     assert ws_spans[1]['attributes']['model_requests'] == 1
+    assert ws_spans[1]['attributes']['operation.cost'] > 0  # gemini-2.5-flash is priced (#346)
     assert ws_spans[1]['attributes']['answer_chars'] == len(long_answer)
     assert ws_spans[1]['attributes']['kept_ratio'] == round(SEARCH_RESULT_MAX_CHARS / len(long_answer), 3)
     assert 'search_query' not in ws_spans[0]['attributes']  # a refused query never reaches the span
@@ -1034,6 +1035,7 @@ async def test_search_telemetry_keeps_the_query_and_drops_response_bodies(
     assert [s['name'] for s in spans] == ['partex.web_search']  # no Pydantic AI child spans (#334)
     attributes = spans[0]['attributes']
     assert attributes['search_query'] == query
+    assert 'operation.cost' not in attributes  # the fake model has no known price
     assert marker not in log_path.read_text()
     expected = {'content_filter': 'content-filter', None: 'unreadable search response', 'stop': None}
     assert attributes.get('error') == expected[finish_reason]

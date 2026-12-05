@@ -216,6 +216,17 @@ def extract_source_urls(messages: Sequence[ModelMessage]) -> list[str]:
     return [source['url'] or '' for source in extract_sources(messages)]
 
 
+def _search_cost(messages: Sequence[ModelMessage]) -> float | None:
+    """The price of the search model's responses, or ``None`` when any of them has no known price."""
+    responses = [message for message in messages if isinstance(message, ModelResponse)]
+    if not responses:
+        return None
+    try:
+        return float(sum(response.cost().total_price for response in responses))
+    except LookupError, AssertionError:  # unknown model/provider, or no model name
+        return None
+
+
 def _search_settings(provider: SearchProvider) -> AnthropicModelSettings | OpenAIResponsesModelSettings | None:
     match provider:
         case 'anthropic':
@@ -339,6 +350,8 @@ class WebSearcher:
             span.set_attribute('model_requests', usage.requests)  # more than 1 means the model was asked again
             span.set_attribute('input_tokens', usage.input_tokens)
             span.set_attribute('output_tokens', usage.output_tokens)
+            if (cost := _search_cost(result.new_messages())) is not None:
+                span.set_attribute('operation.cost', cost)  # the agent is not instrumented (#334, #346)
 
             all_sources = extract_sources(result.new_messages())
             sources = all_sources[:SEARCH_MAX_SOURCES]
