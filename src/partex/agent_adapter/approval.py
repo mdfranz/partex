@@ -11,17 +11,16 @@ or non-TTY session) nothing is bound, and every state-changing request is denied
 """
 
 import hashlib
-import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic_ai_harness.ask_user import AskUserRequest, AskUserResponse, Question, QuestionOption
 from rich.text import Text
 
-from ..models import REDACTED
+from ..models import scrub_secrets as scrub_secrets  # noqa: PLC0414
+from ..models import scrub_secrets_counted as scrub_secrets_counted  # noqa: PLC0414
 
 APPROVE = 'Approve'
 APPROVE_SESSION = 'Approve for this session'
@@ -31,39 +30,6 @@ BODY_PREVIEW_CHARS = 300
 
 type Choice = Literal['approve', 'approve_session', 'deny']
 type DecisionSource = Literal['operator', 'session', 'unattended']
-
-
-def _char_pattern(char: str) -> str:
-    """Regex matching *char* written raw or percent-encoded (either hex case), or ``+`` for a space."""
-    encoded = ''.join('%' + ''.join(f'[{d}{d.lower()}]' for d in f'{byte:02X}') for byte in char.encode())
-    alternatives = [re.escape(char), encoded, *([r'\+'] if char == ' ' else [])]
-    return f'(?:{"|".join(alternatives)})'
-
-
-@lru_cache(maxsize=32)
-def _secrets_pattern(secrets: tuple[str, ...]) -> re.Pattern[str] | None:
-    """One pattern for every secret, longest first, each character raw or encoded independently."""
-    unique = sorted({s for s in secrets if s}, key=len, reverse=True)
-    if not unique:
-        return None
-    return re.compile('|'.join(''.join(_char_pattern(c) for c in secret) for secret in unique))
-
-
-def scrub_secrets_counted(text: str, secrets: Sequence[str]) -> tuple[str, int]:
-    """:func:`scrub_secrets`, also returning how many occurrences were replaced."""
-    pattern = _secrets_pattern(tuple(secrets))
-    if pattern is None:
-        return text, 0
-    return pattern.subn(REDACTED, text)
-
-
-def scrub_secrets(text: str, secrets: Sequence[str]) -> str:
-    """Replace every non-empty secret in *secrets* with ``<redacted>``, longest first.
-
-    A secret matches however its characters are written: raw, percent-encoded in either hex case, ``+`` for a
-    space, or any mix of them (httpx keeps ``/`` raw in a query while ``quote`` encodes it, for example).
-    """
-    return scrub_secrets_counted(text, secrets)[0]
 
 
 @dataclass(frozen=True, slots=True)

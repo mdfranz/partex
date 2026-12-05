@@ -7,9 +7,19 @@ Python 3.14 syntax throughout: PEP 695 `type` aliases, no `from __future__ impor
 
 import re
 from collections.abc import Sequence
+from functools import lru_cache
 from typing import Annotated, Any, Literal, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, TypeAdapter, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    PrivateAttr,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 
 Severity = Literal['info', 'low', 'medium', 'high', 'critical']
 
@@ -110,6 +120,8 @@ class HttpEvidence(BaseModel):
     source: str
     http: HttpExchange
     secret_fields: list[str] = Field(default_factory=list)
+    _redirect_base_url: str | None = PrivateAttr(default=None)
+    """Original URL for resolving redirects from a live capture. Excluded from stored evidence."""
     tls_verified: bool = Field(default=True, exclude_if=lambda verified: verified)
     """``False`` when the certificate was not verified for this exchange (operator-accepted invalid TLS, #71).
     Left out of dumps and exports while ``True`` (so strict runs are unchanged), and excluded from the evidence
@@ -409,6 +421,46 @@ class Engagement(BaseModel):
 # ── Secret paths and redaction ───────────────────────────────────────────────
 
 REDACTED = '<redacted>'
+
+
+def _char_pattern(char: str) -> str:
+    """Regex matching *char* written raw or percent-encoded (either hex case), or ``+`` for a space."""
+    encoded = ''.join('%' + ''.join(f'[{d}{d.lower()}]' for d in f'{byte:02X}') for byte in char.encode())
+    alternatives = [re.escape(char), encoded, *([r'\+'] if char == ' ' else [])]
+    return f'(?:{"|".join(alternatives)})'
+
+
+@lru_cache(maxsize=32)
+def _secrets_pattern(secrets: tuple[str, ...]) -> re.Pattern[str] | None:
+    """One pattern for every secret, longest first, each character raw or encoded independently."""
+    unique = sorted({s for s in secrets if s}, key=len, reverse=True)
+    if not unique:
+        return None
+    return re.compile('|'.join(''.join(_char_pattern(c) for c in secret) for secret in unique))
+
+
+def scrub_secrets_counted(text: str, secrets: Sequence[str]) -> tuple[str, int]:
+    """:func:`scrub_secrets`, also returning how many occurrences were replaced."""
+    pattern = _secrets_pattern(tuple(secrets))
+    if pattern is None:
+        return text, 0
+    return pattern.subn(REDACTED, text)
+
+
+def scrub_secrets(text: str, secrets: Sequence[str]) -> str:
+    """Replace every non-empty secret in *secrets* with ``<redacted>``, longest first.
+
+    A secret matches however its characters are written: raw, percent-encoded in either hex case, ``+`` for a
+    space, or any mix of them (httpx keeps ``/`` raw in a query while ``quote`` encodes it, for example).
+    """
+    return scrub_secrets_counted(text, secrets)[0]
+
+
+def carries_secret(text: str, secrets: Sequence[str]) -> bool:
+    """Return whether the credential matcher finds a secret in the text."""
+    pattern = _secrets_pattern(tuple(secrets))
+    return pattern is not None and pattern.search(text) is not None
+
 
 _PATH_TOKEN = re.compile(r'\.([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]')
 
