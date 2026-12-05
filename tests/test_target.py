@@ -155,13 +155,22 @@ async def test_dot_segment_escape_refused_before_send(target_server: FixtureServ
 
 def test_no_bypass_api() -> None:
     """The only send paths are request/follow_redirect — no escape hatch (set_scope only ever extends, #64;
-    set_method_policy is the one audited operator path that may amend the policy, #306)."""
+    set_method_policy and set_request_budget are the audited operator paths that amend the method policy and
+        max_requests, #306/#319)."""
     public = {
         name
         for name in dir(ScopedHttpClient)
         if not name.startswith('_') and callable(getattr(ScopedHttpClient, name, None))
     }
-    assert public == {'aclose', 'download_asset', 'follow_redirect', 'request', 'set_scope', 'set_method_policy'}
+    assert public == {
+        'aclose',
+        'download_asset',
+        'follow_redirect',
+        'request',
+        'set_scope',
+        'set_method_policy',
+        'set_request_budget',
+    }
 
 
 # ── Redirects: captured, never auto-followed, re-validated before follow ───────
@@ -816,3 +825,43 @@ async def test_cancelled_request_is_not_marked_as_an_error(
     assert span.attributes is not None and span.attributes['request_cancelled'] is True
     assert 'error_type' not in span.attributes
     assert span.status.status_code != StatusCode.ERROR
+
+
+async def test_request_budget_amendment_changes_only_max_requests_and_is_shared() -> None:
+    """#319: handles sharing one RequestBudget all see the new ceiling; nothing else may change with it."""
+
+    def ok(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, text='ok')
+
+    engagement = Engagement.model_validate(
+        {
+            'target': {'name': 'x', 'base_url': 'http://app.test/'},
+            'scope': {'hosts': ['app.test'], 'path_prefixes': ['/'], 'max_rps': 64, 'max_requests': 1},
+            'authorization': {'attestation': 'hermetic', 'operator': 'test'},
+        }
+    )
+    budget = RequestBudget(1, 64)
+    options: dict[str, Any] = {'resolver': lambda host: '127.0.0.1', 'budget': budget}
+    async with (
+        ScopedHttpClient(engagement, transport=httpx2.MockTransport(ok), **options) as primary,
+        ScopedHttpClient(engagement, transport=httpx2.MockTransport(ok), **options) as role,
+    ):
+        await primary.request('GET', 'http://app.test/')
+        with pytest.raises(BudgetExhausted):
+            await role.request('GET', 'http://app.test/')
+
+        scope = engagement.scope
+        for bad in (
+            scope,  # unchanged
+            scope.model_copy(update={'max_requests': 100_001}),
+            scope.model_copy(update={'max_requests': 5, 'max_rps': 8}),
+            scope.model_copy(update={'max_requests': 5, 'hosts': ['app.test', 'other.test']}),
+        ):
+            with pytest.raises(ScopeViolation):
+                primary.set_request_budget(bad)
+        assert budget.max_requests == 1
+
+        primary.set_request_budget(scope.model_copy(update={'max_requests': 2}))
+        await role.request('GET', 'http://app.test/')
+        with pytest.raises(BudgetExhausted):
+            await primary.request('GET', 'http://app.test/')

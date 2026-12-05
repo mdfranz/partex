@@ -67,6 +67,7 @@ from .target import (
     RequestBudget,
     ScopedHttpClient,
     check_method_policy,
+    check_request_budget,
     preview_request_headers,
     tls_unverified,
 )
@@ -1299,6 +1300,35 @@ class LiveSession:
                 f'could not record the scope change, so the scope is unchanged: {exc}', rule_code='scope-persist'
             ) from exc
         self.client.set_method_policy(after)
+        self.engagement = self.engagement.model_copy(update={'scope': after})
+        return before, after
+
+    async def amend_request_budget(self, max_requests: int, *, confirmed_by: str) -> tuple[Scope, Scope]:
+        """Apply an operator-confirmed ``max_requests`` amendment, ``0`` for unlimited; ``(before, after)`` (#319).
+
+        Only an operator-confirmed call may reach this (``/budget confirm``; never a model tool). Same ordering as
+        :meth:`amend_method_policy`: E3 is re-checked, then the scope snapshot and ``scope_amend`` audit row persist
+        together before the ceiling takes effect. Reserved slots are kept, never refunded.
+        """
+        before = self.engagement.scope
+        after = before.model_copy(update={'max_requests': max_requests})
+        check_request_budget(before, after)  # refuse before anything is persisted
+        try:
+            await self._store.amend_scope(
+                self.run_id,
+                after,
+                args={'action': 'request-budget', 'max_requests': max_requests, 'confirmed_by': confirmed_by},
+                result={
+                    'max_requests_before': before.max_requests,
+                    'max_requests_after': max_requests,
+                    'requests_spent': self.requests_spent,
+                },
+            )
+        except Exception as exc:
+            raise PartexError(
+                f'could not record the scope change, so the scope is unchanged: {exc}', rule_code='scope-persist'
+            ) from exc
+        self.client.set_request_budget(after)
         self.engagement = self.engagement.model_copy(update={'scope': after})
         return before, after
 

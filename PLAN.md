@@ -468,6 +468,15 @@ ceiling, or the 10 default when it is 0. Spent write slots are kept, never refun
 state-changing request still passes the per-action approval gate below, which re-checks
 `allowed_methods` before prompting — an amendment can never unlock what approval skips.
 
+**Live request budget amendment (operator only, #319).** `/budget N` / `/budget +N` /
+`/budget unlimited` (or `0`) stages a new `max_requests`; `/budget confirm` / `/budget cancel` follow
+the same state machine and persist-before-effect ordering. `LiveSession.amend_request_budget`
+re-runs E3, records a `scope_amend` row (`action: request-budget`) with the before/after ceiling, and
+updates `runs.scope_snapshot` before `ScopedHttpClient.set_request_budget` moves the shared
+`RequestBudget`. Slots already reserved (including failed or in-flight sends) are never refunded:
+remaining is `max(0, ceiling - reserved)`, or unlimited. `max_rps` cannot be changed live, and the
+model has no budget tool.
+
 **State-changing actions (operator approval, #119).** Safe HTTP methods (`GET`, `HEAD`, `OPTIONS`),
 listen-only websocket capture (#116), and read-only gRPC `ServerReflection` discovery (`grpc_list`,
 #117 — its HTTP/2 `POST` framing neither requires `POST` in `allowed_methods` nor consumes

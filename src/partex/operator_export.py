@@ -43,6 +43,8 @@ def _cell(value: object) -> str:
 
 def _amendment(args: dict[str, Any]) -> str:
     """One line for a ``scope_amend`` audit row: a single added spec, or a URL-list batch (count, not entries)."""
+    if args.get('action') == 'request-budget':
+        return f'request budget set to {args.get("max_requests") or "unlimited"}'
     if args.get('action') != 'import':
         return str(args.get('spec', '?'))
     count = len(args.get('specs') or [])
