@@ -41,6 +41,32 @@ core engine, CLI, network and storage 512; agent adapter 439; scripts, CI and de
 Claude Code also filed issues, reviewed PRs, resolved merge conflicts and debugged live runs. Codex watched
 repository activity and reviewed refactoring options and a PR.
 
+## Files changed by agent
+
+Paths are relative to the repository. Each row lists the files touched by the attributed commits.
+
+| Agent | Workstream | Files |
+| --- | --- | --- |
+| Claude Code | Dependencies (#14) | `.github/workflows/ci.yml`, `CLAUDE.md`, `DEPS.md`, `PLAN.md`, `README.md`, `RUNTIME.md`, `pyproject.toml`, `scripts/check-ssh-agent.sh`, `scripts/check_greenfield.py`, `uv.lock` |
+| Antigravity CLI | JavaScript analysis (#69) | `DEPS.md`, `PLAN.md`, `fixtures/js/sample.js`, `pyproject.toml`, `skills/js-analysis/SKILL.md`, `skills/js-analysis/reference/analysis-rules.md`, `src/partex/agent_adapter/tester.py`, `src/partex/agent_adapter/tools.py`, `src/partex/checks/builtin.py`, `src/partex/checks/js_analysis.py`, `src/partex/engine.py`, `src/partex/ids.py`, `src/partex/models.py`, `src/partex/storage.py`, `src/partex/target.py`, `tests/test_cli.py`, `tests/test_js_analysis.py`, `tests/test_target.py`, `uv.lock` |
+| Antigravity CLI | Sandboxes subcommand (#84) | `partex.sh`, `src/partex/cli.py` |
+| Antigravity CLI | Documentation lineage | `ARCHITECTURE.md`, `DEPS.md`, `PARTX_SKILL_PLAN.md`, `PLAN.md`, `README.md`, `RUNTIME.md`, `SKILLS.md`, `SOURCES.md`, `docs/lineage/ARCHITECTURE.md`, `docs/lineage/SKILLS.md`, `docs/lineage/SOURCES.md`, `docs/skills/README.md` |
+| Claude Code | Code Mode, `run_code` (#83) | `PLAN.md`, `README.md`, `RUNTIME.md`, `src/partex/agent_adapter/__init__.py`, `src/partex/agent_adapter/tester.py`, `src/partex/checks/js_analysis.py`, `src/partex/engine.py`, `src/partex/storage.py`, `tests/test_agent_tester.py`, `tests/test_js_analysis.py` |
+| Claude Code | Decision date lint (#282) | `src/partex/agent_adapter/decide.py`, `tests/test_decide.py` |
+| Claude Code | Resume write authority (#253) | `README.md`, `partex.sh`, `scripts/list_runs.py`, `scripts/resume_engagement.py`, `tests/test_partex_sh.py` |
+| Claude Code | JavaScript coverage hook (#272) | `src/partex/checks/js_analysis.py`, `tests/test_js_analysis.py` |
+| Claude Code | Privacy signals (#227) | `src/partex/checks/js_analysis.py`, `src/partex/checks/privacy_signals.py`, `tests/test_check_privacy_signals.py` |
+| Claude Code | HAR import (#239) | `src/partex/cli.py`, `src/partex/har_io.py`, `tests/test_har_io.py` |
+| Claude Code | Telemetry path scrubbing (#269) | `PLAN.md`, `PYDANTIC.md`, `src/partex/target.py`, `src/partex/telemetry.py`, `tests/test_target.py`, `tests/test_telemetry.py` |
+| Claude Code | HAR credential scan and method policy (#294, #306) | `partex.sh`, `src/partex/agent_adapter/scope_plugin.py`, `src/partex/agent_adapter/tester.py`, `src/partex/engine.py`, `src/partex/har_io.py`, `src/partex/target.py`, `tests/test_agent_tester.py`, `tests/test_har_io.py`, `tests/test_partex_sh.py` |
+| Codex | Shared artifact reader (#312) | `src/partex/artifacts.py`, `src/partex/checks/js_analysis.py`, `src/partex/checks/privacy_signals.py`, `tests/test_js_analysis.py` |
+| Claude Code | Artifact read refusals (#312) | `src/partex/artifacts.py`, `tests/test_artifacts.py` |
+| Claude Code | Budget display (#319) | `PLAN.md`, `USAGE.md`, `src/partex/agent_adapter/scope_plugin.py`, `src/partex/agent_adapter/tester.py`, `src/partex/engine.py`, `src/partex/target.py`, `tests/test_agent_tester.py` |
+| Claude Code | Documentation review | `ARCHITECTURE.md`, `PLAN.md`, `README.md`, `RUNTIME.md`, `USAGE.md`, `docs/skills/PLAN.md`, `docs/skills/README.md`, `docs/skills/privacy-review.md`, `skills/login-flow-discovery/SKILL.md` |
+| Antigravity CLI | Documentation review | `PYDANTIC.md`, `README.md`, `RUNTIME.md`, `TEST.md`, `src/partex/IMPL.md`, `src/partex/agent_adapter/IMPL.md`, `src/partex/checks/IMPL.md` |
+| Codex | Documentation review | `ARCHITECTURE.md`, `PYDANTIC.md`, `RUNTIME.md`, `TEST.md`, `src/partex/IMPL.md`, `src/partex/agent_adapter/IMPL.md`, `src/partex/checks/IMPL.md` |
+| Claude Code | Search and telemetry (PR #350) | `PLAN.md`, `PYDANTIC.md`, `src/partex/agent_adapter/IMPL.md`, `src/partex/agent_adapter/__init__.py`, `src/partex/agent_adapter/search.py`, `src/partex/agent_adapter/tester.py`, `src/partex/agent_adapter/tester_instructions.md`, `src/partex/cli.py`, `src/partex/engine.py`, `src/partex/telemetry.py`, `tests/test_agent_search.py`, `tests/test_telemetry.py` |
+
 ## Agent refusals
 
 **Development agents:** I found no safety refusal. Claude Code's recorded stop reasons were only `tool_use` and
