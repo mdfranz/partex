@@ -35,6 +35,7 @@ import anyio.to_thread
 import httpx2
 from pydantic import ValidationError
 
+from .artifacts import read_verified_artifact
 from .bundle import MAX_CONTENT_BYTES, load_bundle
 from .checks import HeaderInput, PassiveCheck
 from .engagement import MANIFEST_NAME, check_credentials_available, load_engagement
@@ -67,6 +68,7 @@ from .target import (
     RequestBudget,
     ScopedHttpClient,
     check_method_policy,
+    check_request_budget,
     preview_request_headers,
     tls_unverified,
 )
@@ -807,22 +809,8 @@ def _derive_openapi_from_artifact(item: ArtifactEvidence) -> ConfigEvidence | No
         return None
     if item.artifact.size_bytes <= 0 or item.artifact.size_bytes > MAX_CONTENT_BYTES:
         return None
-    if item.file_path is None:
-        return None
-    path = Path(item.file_path)
-    digest = item.artifact.sha256
-    in_artifacts = path.parent.name.endswith('.artifacts') or (
-        path.parent.parent.name.endswith('.artifacts') and path.parent.name.startswith('run_')
-    )
-    if path.name != digest or not in_artifacts:
-        return None
-    try:
-        if not path.is_file() or path.stat().st_size > MAX_CONTENT_BYTES:
-            return None
-        raw = path.read_bytes()
-    except OSError:
-        return None
-    if len(raw) > MAX_CONTENT_BYTES or hashlib.sha256(raw).hexdigest() != digest:
+    raw, _ = read_verified_artifact(item)
+    if raw is None or len(raw) > MAX_CONTENT_BYTES:
         return None
     try:
         text = raw.decode('utf-8')
@@ -1117,6 +1105,8 @@ class LiveSession:
         self._store = store
         self._discovery_cursor = 0
         self._discovery_lock = anyio.Lock()
+        # Serialize scope snapshots from validation through persistence and client update.
+        self._scope_amendment_lock = anyio.Lock()
         self.client = ScopedHttpClient(
             engagement,
             source=f'capture:{run_id}',
@@ -1173,33 +1163,34 @@ class LiveSession:
         audited as a ``scope_amend`` tool call on the run and the run's scope snapshot is updated. The audit
         row records, per added host, whether its TLS certificates will be verified (#101).
         """
-        before = self.engagement.scope
-        after = extend_scope(before, spec)
-        if after == before:
+        async with self._scope_amendment_lock:
+            before = self.engagement.scope
+            after = extend_scope(before, spec)
+            if after == before:
+                return before, after
+            added_hosts = [host for host in after.hosts if host not in before.hosts]
+            # Persist the snapshot and the audit row together *before* the scope takes effect: if the write fails
+            # the effective scope, the stored scope and the audit trail all still show the previous scope.
+            try:
+                await self._store.amend_scope(
+                    self.run_id,
+                    after,
+                    args={'spec': spec, 'confirmed_by': confirmed_by},
+                    result={
+                        'hosts_before': before.hosts,
+                        'hosts_after': after.hosts,
+                        'ports_before': before.ports,
+                        'ports_after': after.ports,
+                        'tls_verified': {host: not self.host_tls_unverified(host) for host in added_hosts},
+                    },
+                )
+            except Exception as exc:
+                raise PartexError(
+                    f'could not record the scope change, so the scope is unchanged: {exc}', rule_code='scope-persist'
+                ) from exc
+            self.client.set_scope(after)
+            self.engagement = self.engagement.model_copy(update={'scope': after})
             return before, after
-        added_hosts = [host for host in after.hosts if host not in before.hosts]
-        # Persist the snapshot and the audit row together *before* the scope takes effect: if the write fails
-        # the effective scope, the stored scope and the audit trail all still show the previous scope.
-        try:
-            await self._store.amend_scope(
-                self.run_id,
-                after,
-                args={'spec': spec, 'confirmed_by': confirmed_by},
-                result={
-                    'hosts_before': before.hosts,
-                    'hosts_after': after.hosts,
-                    'ports_before': before.ports,
-                    'ports_after': after.ports,
-                    'tls_verified': {host: not self.host_tls_unverified(host) for host in added_hosts},
-                },
-            )
-        except Exception as exc:
-            raise PartexError(
-                f'could not record the scope change, so the scope is unchanged: {exc}', rule_code='scope-persist'
-            ) from exc
-        self.client.set_scope(after)
-        self.engagement = self.engagement.model_copy(update={'scope': after})
-        return before, after
 
     async def import_urls(
         self, entries: Sequence[str], *, source: str, source_sha256: str | None, confirmed_by: str
@@ -1215,49 +1206,50 @@ class LiveSession:
         snapshot and the audit row commit together before the scope takes effect (the same
         ordering guarantee as :meth:`extend_scope`).
         """
-        before = self.engagement.scope
-        promoted_prefixes = {entry for entry in entries if entry.endswith('/*')}
-        merged: list[str] = []
-        for existing in before.urls:
-            candidate = as_prefix(existing) if as_prefix(existing) in promoted_prefixes else existing
-            if candidate not in merged:
-                merged.append(candidate)
-        for entry in entries:
-            if entry not in merged:
-                merged.append(entry)
-        after = apply_urls(before, merged)
-        problems = validate_scope(after)
-        if problems:
-            raise PartexError(f'imported scope is invalid: {"; ".join(problems)}', rule_code='scope-invalid')
-        added_hosts = [host for host in after.hosts if host not in before.hosts]
-        try:
-            await self._store.amend_scope(
-                self.run_id,
-                after,
-                args={
-                    'action': 'import',
-                    'specs': list(entries),
-                    'source': source,
-                    'source_sha256': source_sha256,
-                    'confirmed_by': confirmed_by,
-                },
-                result={
-                    'hosts_before': before.hosts,
-                    'hosts_after': after.hosts,
-                    'ports_before': before.ports,
-                    'ports_after': after.ports,
-                    'urls_before': len(before.urls),
-                    'urls_after': len(after.urls),
-                    'tls_verified': {host: not self.host_tls_unverified(host) for host in added_hosts},
-                },
-            )
-        except Exception as exc:
-            raise PartexError(
-                f'could not record the scope change, so the scope is unchanged: {exc}', rule_code='scope-persist'
-            ) from exc
-        self.client.set_scope(after)
-        self.engagement = self.engagement.model_copy(update={'scope': after})
-        return before, after
+        async with self._scope_amendment_lock:
+            before = self.engagement.scope
+            promoted_prefixes = {entry for entry in entries if entry.endswith('/*')}
+            merged: list[str] = []
+            for existing in before.urls:
+                candidate = as_prefix(existing) if as_prefix(existing) in promoted_prefixes else existing
+                if candidate not in merged:
+                    merged.append(candidate)
+            for entry in entries:
+                if entry not in merged:
+                    merged.append(entry)
+            after = apply_urls(before, merged)
+            problems = validate_scope(after)
+            if problems:
+                raise PartexError(f'imported scope is invalid: {"; ".join(problems)}', rule_code='scope-invalid')
+            added_hosts = [host for host in after.hosts if host not in before.hosts]
+            try:
+                await self._store.amend_scope(
+                    self.run_id,
+                    after,
+                    args={
+                        'action': 'import',
+                        'specs': list(entries),
+                        'source': source,
+                        'source_sha256': source_sha256,
+                        'confirmed_by': confirmed_by,
+                    },
+                    result={
+                        'hosts_before': before.hosts,
+                        'hosts_after': after.hosts,
+                        'ports_before': before.ports,
+                        'ports_after': after.ports,
+                        'urls_before': len(before.urls),
+                        'urls_after': len(after.urls),
+                        'tls_verified': {host: not self.host_tls_unverified(host) for host in added_hosts},
+                    },
+                )
+            except Exception as exc:
+                raise PartexError(
+                    f'could not record the scope change, so the scope is unchanged: {exc}', rule_code='scope-persist'
+                ) from exc
+            self.client.set_scope(after)
+            self.engagement = self.engagement.model_copy(update={'scope': after})
+            return before, after
 
     async def amend_method_policy(self, scope: Scope, *, confirmed_by: str) -> tuple[Scope, Scope]:
         """Apply an operator-confirmed **method policy** amendment; returns ``(before, after)`` (#306).
@@ -1273,34 +1265,66 @@ class LiveSession:
         audit trail all still show the previous policy. Spent write slots are kept, never refunded
         (``writes_remaining = max(0, ceiling - writes_spent)``).
         """
-        before = self.engagement.scope
-        after = scope
-        check_method_policy(before, after)  # refuse before anything is persisted (#307 review)
-        try:
-            await self._store.amend_scope(
-                self.run_id,
-                after,
-                args={
-                    'action': 'method-policy',
-                    'allowed_methods': list(after.allowed_methods),
-                    'max_write_requests': after.max_write_requests,
-                    'confirmed_by': confirmed_by,
-                },
-                result={
-                    'allowed_methods_before': list(before.allowed_methods),
-                    'allowed_methods_after': list(after.allowed_methods),
-                    'max_write_requests_before': before.max_write_requests,
-                    'max_write_requests_after': after.max_write_requests,
-                    'writes_spent': self.client.budget.writes_spent,
-                },
-            )
-        except Exception as exc:
-            raise PartexError(
-                f'could not record the scope change, so the scope is unchanged: {exc}', rule_code='scope-persist'
-            ) from exc
-        self.client.set_method_policy(after)
-        self.engagement = self.engagement.model_copy(update={'scope': after})
-        return before, after
+        async with self._scope_amendment_lock:
+            before = self.engagement.scope
+            after = scope
+            check_method_policy(before, after)  # refuse before anything is persisted (#307 review)
+            try:
+                await self._store.amend_scope(
+                    self.run_id,
+                    after,
+                    args={
+                        'action': 'method-policy',
+                        'allowed_methods': list(after.allowed_methods),
+                        'max_write_requests': after.max_write_requests,
+                        'confirmed_by': confirmed_by,
+                    },
+                    result={
+                        'allowed_methods_before': list(before.allowed_methods),
+                        'allowed_methods_after': list(after.allowed_methods),
+                        'max_write_requests_before': before.max_write_requests,
+                        'max_write_requests_after': after.max_write_requests,
+                        'writes_spent': self.client.budget.writes_spent,
+                    },
+                )
+            except Exception as exc:
+                raise PartexError(
+                    f'could not record the scope change, so the scope is unchanged: {exc}', rule_code='scope-persist'
+                ) from exc
+            self.client.set_method_policy(after)
+            self.engagement = self.engagement.model_copy(update={'scope': after})
+            return before, after
+
+    async def amend_request_budget(self, max_requests: int, *, confirmed_by: str) -> tuple[Scope, Scope]:
+        """Apply an operator-confirmed ``max_requests`` amendment, ``0`` for unlimited; ``(before, after)`` (#319).
+
+        Only an operator-confirmed call may reach this (``/budget confirm``; never a model tool). Same ordering as
+        :meth:`amend_method_policy`: E3 is re-checked, then the scope snapshot and ``scope_amend`` audit row persist
+        together before the ceiling takes effect. Reserved slots are kept, never refunded.
+        """
+        async with self._scope_amendment_lock:
+            before = self.engagement.scope
+            after = before.model_copy(update={'max_requests': max_requests})
+            check_request_budget(before, after)  # refuse before anything is persisted
+            try:
+                await self._store.amend_scope(
+                    self.run_id,
+                    after,
+                    args={'action': 'request-budget', 'max_requests': max_requests, 'confirmed_by': confirmed_by},
+                    result={
+                        'max_requests_before': before.max_requests,
+                        'max_requests_after': max_requests,
+                        'requests_spent': self.requests_spent,
+                        'requests_reserved': self.client.budget.requests_reserved,
+                    },
+                )
+            except Exception as exc:
+                raise PartexError(
+                    f'could not record the scope change, so the scope is unchanged: {exc}', rule_code='scope-persist'
+                ) from exc
+            self.client.set_request_budget(after)
+            self.engagement = self.engagement.model_copy(update={'scope': after})
+            return before, after
 
     async def refresh_discovery(self) -> DiscoveryUpdate | None:
         """Run the passive discovery checks when static sources arrived since the last call (#185).

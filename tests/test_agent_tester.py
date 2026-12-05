@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
 
+import anyio
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
@@ -29,11 +30,14 @@ from partex.agent_adapter.tester import (
     TESTER_INSTRUCTIONS,
     TESTER_TOOLS,
     _authorized_urls,
+    _requests_used,
 )
 from partex.agent_adapter.tools import REVIEWER_TOOLS
 from partex.engine import LiveSession, LiveSessionRefused, live_session
-from partex.errors import PartexError, ScopeViolation
+from partex.errors import BudgetExhausted, PartexError, ScopeViolation
+from partex.export import export_run_data
 from partex.models import REDACTED, Scope
+from partex.operator_export import render_markdown_report
 from partex.storage import MAX_REPORT_BYTES, RunStore, artifact_dir, run_reports_dir
 
 _TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
@@ -416,7 +420,6 @@ async def test_failing_check_is_a_tool_failure_not_a_session_failure(
 
 
 async def test_check_out_of_budget_is_a_tool_failure(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
-    from partex.errors import BudgetExhausted
 
     registry = {'hungry': _Check('hungry', raises=BudgetExhausted('spent'))}
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, registry=registry) as session:
@@ -615,6 +618,7 @@ def test_the_model_has_no_scope_tool() -> None:
     names = set(build_tester_agent('test')._function_toolset.tools)
     assert not {name for name in names if 'scope' in name}
     assert not {name for name in names if 'method' in name or 'policy' in name}  # /method is operator-only (#306)
+    assert not {name for name in names if 'budget' in name or 'max_requests' in name}  # /budget too (#319)
 
 
 def test_tester_carries_operator_google_safety_settings() -> None:
@@ -689,6 +693,10 @@ async def test_method_staging_changes_nothing_and_confirm_amends_policy_and_audi
         assert calls[0].args['confirmed_by'] == 'test'
         assert calls[0].result['allowed_methods_before'] == ['GET', 'HEAD', 'OPTIONS']
         assert calls[0].result['max_write_requests_after'] == 10
+        report = render_markdown_report(await export_run_data(tmp_store, session.run_id), session.run_id)
+        assert (
+            'Scope amended by the operator: method policy set to GET, HEAD, OPTIONS, POST, PUT, PATCH; write budget 10'
+        ) in report
 
 
 async def test_method_read_tightens_the_policy_and_the_gate_refuses_writes(
@@ -877,7 +885,6 @@ async def test_report_and_secrets_commands_write_private_files_and_never_echo_va
 
 
 def test_markdown_report_lists_coverage_outcomes() -> None:
-    from partex.operator_export import render_markdown_report
 
     payload: dict[str, Any] = {
         'run': {
@@ -934,7 +941,178 @@ async def test_plugin_registers_the_export_commands(tmp_store: RunStore, tmp_pat
             commands = ScopePlugin.__new__(ScopePlugin).get_commands()
         finally:
             current_control.reset(token)
-    assert {command.name for command in commands} == {'scope', 'method', 'report', 'secrets'}
+    assert {command.name for command in commands} == {'scope', 'method', 'budget', 'report', 'secrets'}
+
+
+# ── operator-only /budget: amend max_requests live (issue #319) ──────────────
+
+
+async def test_budget_staging_changes_nothing_until_confirm_then_audits_and_keeps_spent_slots(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    eng = engagement(tmp_path, target_app, max_requests=2)
+    async with live_session(eng, tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        url = session.engagement.target.base_url
+        budget = session.client.budget
+        while budget.requests_remaining:
+            await session.request('GET', url)
+        spent = session.requests_spent
+
+        staged = await control.handle_budget(['+3'])
+        assert 'max_requests 5' in staged and 'Not in effect yet' in staged
+        assert session.engagement.scope.max_requests == 2
+        with pytest.raises(BudgetExhausted):
+            await session.request('GET', url)  # staged is not in effect
+        assert 'Pending (not in effect): max_requests 5' in await control.handle_budget([])
+
+        confirmed = await control.handle_budget(['confirm'])
+        assert 'recorded on the run' in confirmed
+        assert session.engagement.scope.max_requests == 5
+        assert session.requests_spent == spent and budget.requests_remaining == 3  # spent slots are not refunded
+        await session.request('GET', url)
+        assert budget.requests_remaining == 2
+
+        stored = (await tmp_store.get_run(session.run_id)).scope_snapshot
+        assert stored is not None and stored.max_requests == 5
+        (call,) = [c for c in await tmp_store.tool_calls(session.run_id) if c.tool == 'scope_amend']
+        assert call.args == {'action': 'request-budget', 'max_requests': 5, 'confirmed_by': 'test'}
+        assert call.result == {
+            'max_requests_before': 2,
+            'max_requests_after': 5,
+            'requests_spent': spent,
+            'requests_reserved': spent,
+        }
+        report = render_markdown_report(await export_run_data(tmp_store, session.run_id), session.run_id)
+        assert 'Scope amended by the operator: request budget set to 5' in report
+
+        # Lowering below what is already reserved leaves nothing, never a negative count.
+        await control.handle_budget(['1'])
+        await control.handle_budget(['confirm'])
+        assert budget.requests_remaining == 0
+        assert _requests_used(session.requests_spent, 1).endswith('of 1 (ceiling lowered during the run)')
+        with pytest.raises(BudgetExhausted, match=r'max_requests budget \(1\)'):
+            await session.request('GET', url)
+
+        await control.handle_budget(['unlimited'])
+        await control.handle_budget(['confirm'])
+        assert session.engagement.scope.max_requests == 0 and budget.requests_remaining is None
+        await session.request('GET', url)
+
+        # Slots used while unlimited still count against a later ceiling.
+        used = session.requests_spent
+        await control.handle_budget([str(used + 1)])
+        await control.handle_budget(['confirm'])
+        assert budget.requests_remaining == 1
+
+
+async def test_budget_messages_count_used_slots_not_only_completed_sends(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        budget = session.client.budget
+        sent = budget.requests_spent
+        for _ in range(3):
+            await budget.acquire()  # reserved, never recorded as sent: a failed or in-flight send
+        used = sent + 3
+        assert f'requests sent: {sent}; slots used: {used}' in await control.handle_budget([])
+        staged = await control.handle_budget([str(used + 7)])
+        assert f'{used} request slots already used still count; 7 would remain' in staged
+        assert '0 would remain, so no further request could be sent' in await control.handle_budget([str(used)])
+
+
+async def test_budget_cancel_bad_input_and_one_staged_change_at_a_time(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        assert 'Nothing pending' in await control.handle_budget(['confirm'])
+        assert 'Already the active budget' in await control.handle_budget(['100'])
+        for bad in ('lots', '-1', '-0', '+0', '+-5', '100001', '+100000'):
+            assert 'Usage: /budget' in await control.handle_budget([bad]), bad
+        assert 'Usage: /budget' in await control.handle_budget(['1', '2'])
+
+        await control.handle_budget(['200'])
+        assert await control.handle_budget(['cancel']) == 'Pending budget change dropped.'
+        assert 'Nothing pending' in await control.handle_budget(['confirm'])
+        assert session.engagement.scope.max_requests == 100
+
+        await control.handle_budget(['200'])
+        assert 'replaces the staged /budget change' in await control.handle(['add', 'localhost'])
+        assert 'Nothing pending' in await control.handle_budget(['confirm'])
+        assert 'replaces /scope add localhost' in await control.handle_budget(['200'])
+        assert 'replaces the staged /budget change' in await control.handle_method(['write'])
+        assert 'replaces the staged /method policy' in await control.handle_budget(['200'])
+        assert not [c for c in await tmp_store.tool_calls(session.run_id) if c.tool == 'scope_amend']
+
+        await control.handle_budget(['unlimited'])
+        await control.handle_budget(['confirm'])
+        assert 'unlimited' in await control.handle_budget(['+5'])  # nothing to add to
+        assert session.engagement.scope.max_requests == 0
+
+
+async def test_budget_persist_failure_keeps_the_old_ceiling_and_the_change_staged(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        await control.handle_budget(['200'])
+
+        async def locked(*args: Any, **kwargs: Any) -> str:
+            raise OSError('disk full')
+
+        with monkeypatch.context() as patched:
+            patched.setattr(tmp_store, 'amend_scope', locked)
+            assert 'still staged' in await control.handle_budget(['confirm'])
+        assert session.engagement.scope.max_requests == 100 and session.client.budget.max_requests == 100
+        assert 'recorded on the run' in await control.handle_budget(['confirm'])
+        assert session.client.budget.max_requests == 200
+
+
+async def test_overlapping_policy_and_budget_amendments_keep_both_changes(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        policy = session.engagement.scope.model_copy(
+            update={'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'], 'max_write_requests': 10}
+        )
+        policy_persisting = anyio.Event()
+        release_policy = anyio.Event()
+        budget_started = anyio.Event()
+        amend_scope = tmp_store.amend_scope
+        actions: list[str] = []
+
+        async def pause_policy(run_id: str, scope: Scope, *, args: Any, result: Any) -> str:
+            actions.append(args['action'])
+            if args['action'] == 'method-policy':
+                policy_persisting.set()
+                await release_policy.wait()
+            return await amend_scope(run_id, scope, args=args, result=result)
+
+        async def amend_policy() -> None:
+            await session.amend_method_policy(policy, confirmed_by='test')
+
+        async def amend_budget() -> None:
+            budget_started.set()
+            await session.amend_request_budget(200, confirmed_by='test')
+
+        monkeypatch.setattr(tmp_store, 'amend_scope', pause_policy)
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(amend_policy)
+            await policy_persisting.wait()
+            tasks.start_soon(amend_budget)
+            await budget_started.wait()
+            assert actions == ['method-policy']
+            release_policy.set()
+
+        expected = policy.model_copy(update={'max_requests': 200})
+        assert session.engagement.scope == expected
+        assert session.client.budget.max_requests == 200
+        assert session.client.budget.max_write_requests == 10
+        assert (await tmp_store.get_run(session.run_id)).scope_snapshot == expected
+        calls = [call for call in await tmp_store.tool_calls(session.run_id) if call.tool == 'scope_amend']
+        assert [call.args['action'] for call in calls] == ['method-policy', 'request-budget']
 
 
 # ── Monty Code Mode (#83) ─────────────────────────────────────────────────────

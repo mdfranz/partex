@@ -102,3 +102,7 @@
   (`body_note == 'truncated'`), or if `tree-sitter` reports syntax errors on a malformed
   or partial bundle, `js-analysis` emits an `info` `js:parse-status` finding rather than
   crashing or reporting a clean result, while still surfacing any AST items recovered.
+- The finding states how many parser errors there are and how many bytes they cover.
+- Reserved words used as import/export names (`import {in as a}`) are a grammar gap, not lost
+  analysis. When those are the only errors and the body is complete, the finding is titled as a
+  parse gap and does not call the analysis partial.

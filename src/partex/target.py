@@ -66,7 +66,9 @@ from partex.models import (
     HttpResponse,
     Scope,
     TlsPolicy,
+    carries_secret,
     get_header,
+    scrub_secrets,
 )
 from partex.scope import check_url, normalize_host, parse_scoped_url, validate_scope
 from partex.telemetry import suppress_unconfigured_warning
@@ -192,6 +194,7 @@ class RequestBudget:
         self._remaining: int | None = max_requests or None  # None: unlimited (``max_requests == 0``)
         self._writes_remaining = max_write_requests
         self._writes_sent = 0
+        self._reserved = 0
         self._sent = 0
         self._lock = anyio.Lock()
         self._bucket = TokenBucket(float(max_rps))
@@ -200,6 +203,11 @@ class RequestBudget:
     def requests_spent(self) -> int:
         """Requests successfully sent under this budget."""
         return self._sent
+
+    @property
+    def requests_reserved(self) -> int:
+        """Request slots taken so far, including failed and in-flight sends; what a ceiling is measured against."""
+        return self._reserved
 
     @property
     def requests_remaining(self) -> int | None:
@@ -228,6 +236,17 @@ class RequestBudget:
         self.max_write_requests = ceiling
         self._writes_remaining = max(0, ceiling - self._writes_sent)
 
+    def set_request_ceiling(self, ceiling: int) -> None:
+        """Set a new ``max_requests`` ceiling, ``0`` for unlimited (#319); reserved slots are never refunded.
+
+        Remaining is recomputed from every slot reserved so far (including ones still in flight, ones whose send
+        failed, and ones taken while unlimited), so a ceiling at or below that count leaves ``0``.
+        """
+        if ceiling < 0:
+            raise ValueError('max_requests ceiling must be 0 or more')
+        self.max_requests = ceiling
+        self._remaining = max(0, ceiling - self._reserved) if ceiling else None
+
     def record_send(self) -> None:
         """Record one completed send (called by the client after the response lands)."""
         self._sent += 1
@@ -246,6 +265,7 @@ class RequestBudget:
                 raise BudgetExhausted(
                     f'max_write_requests budget ({self.max_write_requests}) exhausted; {self._writes_sent} were sent'
                 )
+            self._reserved += 1
             if self._remaining is not None:
                 self._remaining -= 1
             if write:
@@ -357,6 +377,13 @@ def check_method_policy(current: Scope, scope: Scope) -> None:
     )
     if not policy_changed or rest_changed or validate_scope(scope):
         raise ScopeViolation('only the method policy may be amended (E3 re-checked)', rule_code='scope-invalid')
+
+
+def check_request_budget(current: Scope, scope: Scope) -> None:
+    """Raise ``ScopeViolation`` unless *scope* is *current* with only a changed, E3-valid ``max_requests`` (#319)."""
+    rest_changed = scope.model_copy(update={'max_requests': current.max_requests}) != current
+    if scope.max_requests == current.max_requests or scope.max_requests < 0 or rest_changed or validate_scope(scope):
+        raise ScopeViolation('only max_requests may be amended (E3 re-checked)', rule_code='scope-invalid')
 
 
 class ScopedHttpClient:
@@ -474,6 +501,15 @@ class ScopedHttpClient:
         check_method_policy(self._engagement.scope, scope)
         self._engagement = self._engagement.model_copy(update={'scope': scope})
         self._budget.set_write_ceiling(scope.max_write_requests)
+
+    def set_request_budget(self, scope: Scope) -> None:
+        """Swap in an operator-amended ``max_requests`` (#319), up or down; everything else must be identical.
+
+        The ceiling moves on the shared :class:`RequestBudget`, so every handle bound to it sees it.
+        """
+        check_request_budget(self._engagement.scope, scope)
+        self._engagement = self._engagement.model_copy(update={'scope': scope})
+        self._budget.set_request_ceiling(scope.max_requests)
 
     async def __aenter__(self) -> Self:
         return self
@@ -657,7 +693,7 @@ class ScopedHttpClient:
                 if name.lower() == 'set-cookie'
             ]
             asset = ArtifactAsset(
-                url=requested_url,
+                url=scrub_secrets(requested_url, self._secrets),
                 status_code=response.status_code,
                 headers=resp_headers,
                 content_type=get_header(resp_headers, 'content-type'),
@@ -700,7 +736,7 @@ class ScopedHttpClient:
         location = get_header(response.headers, 'location')
         if location is None:
             raise PartexError('redirect response has no Location header')
-        absolute = urljoin(evidence.http.request.url, location)
+        absolute = urljoin(evidence._redirect_base_url or evidence.http.request.url, location)
         check_url(self._engagement.scope, absolute)  # re-validated rule-by-rule
         if response.status_code == 303:
             return await self.request(
@@ -724,7 +760,8 @@ class ScopedHttpClient:
         excluded = {'host', 'content-length', 'transfer-encoding', 'cookie'}
         if drop_body:
             excluded.add('content-type')
-        if not _same_origin(evidence.http.request.url, destination):
+        source_url = evidence._redirect_base_url or evidence.http.request.url
+        if not _same_origin(source_url, destination):
             excluded |= {'authorization', 'proxy-authorization'}
         return [(key, value) for key, value in evidence.http.request.headers if key.lower() not in excluded]
 
@@ -761,7 +798,7 @@ class ScopedHttpClient:
         """Build the ``ev_`` record for a sent exchange, mark secrets, commit via callback."""
         request_model = HttpRequest(
             method=request.method,
-            url=url,
+            url=scrub_secrets(url, self._secrets),
             headers=_header_pairs(request.headers),
             body=body,
         )
@@ -782,6 +819,8 @@ class ScopedHttpClient:
         evidence = evidence.model_copy(update={'id': evidence_id(evidence)})
         if self._on_capture is not None:
             await self._on_capture(evidence)
+        if 300 <= response_model.status_code < 400 and request_model.url != url:
+            evidence._redirect_base_url = url
         return evidence
 
     def _secret_fields(self, request: HttpRequest, body: str | None, response: HttpResponse) -> list[str]:
@@ -799,7 +838,7 @@ class ScopedHttpClient:
         return paths
 
     def _carries_secret(self, text: str) -> bool:
-        return any(secret in text for secret in self._secrets)
+        return carries_secret(text, self._secrets)
 
 
 def preview_request_headers(

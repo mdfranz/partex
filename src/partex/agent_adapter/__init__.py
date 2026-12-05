@@ -33,6 +33,7 @@ from ..models_config import (
     SearchModelConfig,
     google_safety_summary,
     resolve_google_safety_settings,
+    resolve_session_google_safety,
 )
 from ..probes import plan_seed_probes, plan_summary, seed_lines
 from ..storage import RunReader, RunStore, run_artifact_dir
@@ -203,10 +204,8 @@ async def run_agent(
     """
     console = console or Console()
     # Resolve before any run row or socket: a bad filter spec refuses startup (#218), fail closed.
-    safety = resolve_google_safety_settings(model)
-    _safety_warning(console, safety)
-    search_safety = resolve_google_safety_settings(search_model.model) if search_model is not None else None
-    _safety_warning(console, search_safety)
+    safety, search_safety = resolve_session_google_safety(model, search_model)
+    _safety_warning(console, safety or search_safety)
     seed_bundle = await anyio.to_thread.run_sync(_load_seed_bundle, bundle) if bundle is not None else None
     async with await RunStore.open(db_path) as store:
         if from_run is not None:

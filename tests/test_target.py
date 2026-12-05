@@ -20,9 +20,11 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from plugins.target_server import FixtureServer
 
+from partex import cli
 from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
-from partex.models import HttpEvidence, get_all, get_header, redact
+from partex.models import ArtifactEvidence, Evidence, HttpEvidence, get_all, get_header, redact
+from partex.storage import RunStore
 from partex.target import DEFAULT_SOURCE, RequestBudget, ScopedHttpClient, TokenBucket
 from partex.telemetry import configure_telemetry, resolve_log_path
 
@@ -155,13 +157,22 @@ async def test_dot_segment_escape_refused_before_send(target_server: FixtureServ
 
 def test_no_bypass_api() -> None:
     """The only send paths are request/follow_redirect — no escape hatch (set_scope only ever extends, #64;
-    set_method_policy is the one audited operator path that may amend the policy, #306)."""
+    set_method_policy and set_request_budget are the audited operator paths that amend the method policy and
+        max_requests, #306/#319)."""
     public = {
         name
         for name in dir(ScopedHttpClient)
         if not name.startswith('_') and callable(getattr(ScopedHttpClient, name, None))
     }
-    assert public == {'aclose', 'download_asset', 'follow_redirect', 'request', 'set_scope', 'set_method_policy'}
+    assert public == {
+        'aclose',
+        'download_asset',
+        'follow_redirect',
+        'request',
+        'set_scope',
+        'set_method_policy',
+        'set_request_budget',
+    }
 
 
 # ── Redirects: captured, never auto-followed, re-validated before follow ───────
@@ -438,6 +449,67 @@ async def test_secret_fields_marked_and_redacted(target_server: FixtureServer) -
     assert get_header(evidence.http.request.headers, 'Authorization') == 'Bearer sekrit-token'
 
 
+def test_capture_scrubs_url_credentials_before_storage_and_export(
+    target_server: FixtureServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    engagement = engagement_for(target_server, writes=5)
+    base_url = target_server.base_url
+    db = tmp_path / 'runs.db'
+    asset_dir = tmp_path / 'assets'
+    asset_dir.mkdir()
+    raw_secret = 'fixture-token'
+    encoded_secret = 'fixture part/tail'
+    wire_value = 'fixture%20part/tail'
+    clean_url = f'{base_url}/binary?token=<redacted>&keep=1'
+
+    async def capture() -> str:
+        async with await RunStore.open(db) as store:
+            run_id = await store.create_run(
+                input_kind='engagement',
+                input_ref='fixture',
+                input_sha256='0' * 64,
+                engine_version='test',
+                selected_checks=[],
+            )
+
+            async def persist(evidence: Evidence) -> None:
+                await store.add_evidence(run_id, evidence)
+
+            async with ScopedHttpClient(
+                engagement, secrets=(raw_secret, encoded_secret), on_capture=persist, on_artifact=persist
+            ) as client:
+                raw = await client.request('GET', f'{base_url}/binary?token={raw_secret}&keep=1')
+                encoded = await client.request(
+                    'POST',
+                    f'{base_url}/binary?token={wire_value}&keep=1',
+                    headers={'X-Fixture': wire_value},
+                    body=wire_value,
+                )
+                artifact = await client.download_asset(
+                    f'{base_url}/binary?token={wire_value}&keep=1', dest_dir=asset_dir
+                )
+
+            assert raw.http.request.url == encoded.http.request.url == artifact.artifact.url == clean_url
+            header_index = next(i for i, (name, _) in enumerate(encoded.http.request.headers) if name == 'X-Fixture')
+            assert encoded.secret_fields == [f'$.http.request.headers[{header_index}][1]', '$.http.request.body']
+            stored = await store.evidence(run_id)
+            assert {item.id for item in stored} == {raw.id, encoded.id, artifact.id}
+            for item in stored:
+                assert isinstance(item, (HttpEvidence, ArtifactEvidence))
+                url = item.http.request.url if isinstance(item, HttpEvidence) else item.artifact.url
+                assert url == clean_url
+            return run_id
+
+    run_id = anyio.run(capture)
+    assert [request['path'] for request in target_server.requests] == [
+        f'/binary?token={value}&keep=1' for value in (raw_secret, wire_value, wire_value)
+    ]
+    assert cli.main(['show', run_id, '--db', str(db), '--format', 'json']) == cli.EXIT_OK
+    output = capsys.readouterr().out
+    assert output.count(clean_url) == 3
+    assert all(secret not in output for secret in (raw_secret, encoded_secret, wire_value))
+
+
 # ── #37: capped capture, body notes, target-issued secrets ────────────────────
 
 
@@ -464,6 +536,26 @@ def _stub_client(
 
 def _url(target_server: FixtureServer, path: str = '/api/x') -> str:
     return f'http://fixture.test:{target_server.port}{path}'
+
+
+async def test_live_redirect_resolves_relative_to_original_url(target_server: FixtureServer) -> None:
+    secret = 'fixture-token'
+    paths: list[str] = []
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.path)
+        if len(paths) == 1:
+            return httpx2.Response(302, headers={'Location': 'next'})
+        return httpx2.Response(200)
+
+    async with _stub_client(target_server, reply, secrets=(secret,)) as client:
+        redirect = await client.request('GET', _url(target_server, f'/{secret}/start'))
+        followed = await client.follow_redirect(redirect)
+
+    assert paths == [f'/{secret}/start', f'/{secret}/next']
+    assert redirect.http.request.url == _url(target_server, '/<redacted>/start')
+    assert followed.http.request.url == _url(target_server, '/<redacted>/next')
+    assert secret not in redirect.model_dump_json()
 
 
 async def test_target_spans_use_default_local_log_without_sensitive_request_data(
@@ -816,6 +908,46 @@ async def test_cancelled_request_is_not_marked_as_an_error(
     assert span.attributes is not None and span.attributes['request_cancelled'] is True
     assert 'error_type' not in span.attributes
     assert span.status.status_code != StatusCode.ERROR
+
+
+async def test_request_budget_amendment_changes_only_max_requests_and_is_shared() -> None:
+    """#319: handles sharing one RequestBudget all see the new ceiling; nothing else may change with it."""
+
+    def ok(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, text='ok')
+
+    engagement = Engagement.model_validate(
+        {
+            'target': {'name': 'x', 'base_url': 'http://app.test/'},
+            'scope': {'hosts': ['app.test'], 'path_prefixes': ['/'], 'max_rps': 64, 'max_requests': 1},
+            'authorization': {'attestation': 'hermetic', 'operator': 'test'},
+        }
+    )
+    budget = RequestBudget(1, 64)
+    options: dict[str, Any] = {'resolver': lambda host: '127.0.0.1', 'budget': budget}
+    async with (
+        ScopedHttpClient(engagement, transport=httpx2.MockTransport(ok), **options) as primary,
+        ScopedHttpClient(engagement, transport=httpx2.MockTransport(ok), **options) as role,
+    ):
+        await primary.request('GET', 'http://app.test/')
+        with pytest.raises(BudgetExhausted):
+            await role.request('GET', 'http://app.test/')
+
+        scope = engagement.scope
+        for bad in (
+            scope,  # unchanged
+            scope.model_copy(update={'max_requests': 100_001}),
+            scope.model_copy(update={'max_requests': 5, 'max_rps': 8}),
+            scope.model_copy(update={'max_requests': 5, 'hosts': ['app.test', 'other.test']}),
+        ):
+            with pytest.raises(ScopeViolation):
+                primary.set_request_budget(bad)
+        assert budget.max_requests == 1
+
+        primary.set_request_budget(scope.model_copy(update={'max_requests': 2}))
+        await role.request('GET', 'http://app.test/')
+        with pytest.raises(BudgetExhausted):
+            await primary.request('GET', 'http://app.test/')
 
 
 async def test_cookies_stay_with_the_hostname_that_set_them_despite_dns_pinning() -> None:
