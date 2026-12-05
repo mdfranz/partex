@@ -210,10 +210,10 @@ async def http_request(
             await _audit(ctx, 'http_request', args, {'refused': 'body-size'})
             raise ToolFailed(f'the request body is over the {MAX_REQUEST_BODY_CHARS}-character limit; nothing was sent')
     try:
-        uses = (
+        uses, revisions = (
             preview_credentials(session.client, url, headers=headers, body=body)
             if _has_placeholder(url, headers, body)
-            else ()
+            else ((), {})
         )
     except PartexError as exc:
         await _audit(ctx, 'http_request', args, {'refused': 'credential', 'reason': str(exc)})
@@ -221,7 +221,9 @@ async def http_request(
     if verb not in SAFE_METHODS or uses:
         await _approve_write(ctx, verb, url, headers, body, args, secrets, credentials=uses)
     try:
-        evidence = await session.request(verb, url, headers=headers, body=body, substitute=bool(uses))
+        evidence = await session.request(
+            verb, url, headers=headers, body=body, substitute=bool(uses), credential_revisions=revisions
+        )
     except ScopeViolation as exc:
         reason = scrub_secrets(str(exc), secrets)
         await _audit(ctx, 'http_request', args, {'refused': 'scope', 'reason': reason})

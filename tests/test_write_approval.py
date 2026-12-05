@@ -638,6 +638,46 @@ async def test_a_credential_request_that_is_not_approved_sends_nothing(
     assert message in str(result.content) and _SECRET not in str(result.content)
 
 
+@pytest.mark.parametrize('change', ['replace', 'clear'])
+async def test_credential_changes_during_approval_require_a_new_request(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    monkeypatch.setenv('PARTEX_CRED_PW', _SECRET)
+    async with live_session(_cred_dir(tmp_path, target_server), tmp_store, authorized=True) as session:
+
+        async def approve_after_change(action: WriteAction) -> Decision:
+            assert action.credentials == ('PARTEX_CRED_PW (query)',)
+            if change == 'replace':
+                session.client.credentials.set('PARTEX_CRED_PW', 'replacement-fixture-password')
+            else:
+                session.client.credentials.clear('PARTEX_CRED_PW')
+            return Decision('approve', 'operator')
+
+        sent = len(target_server.requests)
+        (result,) = await _drive(session, tmp_store, WriteGate(ask=approve_after_change), [READ_WITH_TOKEN])
+        assert 'credential changed while approval was pending' in str(result.content)
+        assert len(target_server.requests) == sent
+
+
+async def test_stored_response_echoes_redact_short_credentials_and_cookies(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('PARTEX_CRED_PW', 'q7z')
+    async with live_session(_cred_dir(tmp_path, target_server), tmp_store, authorized=True) as session:
+        base = target_server.base_url
+        query = '{{cred:PARTEX_CRED_PW}}'
+        cookie = await session.request('GET', f'{base}/set-cookie?value={query}', substitute=True)
+        body = await session.request('GET', f'{base}/api/x?t={query}', substitute=True)
+        stored_cookie = await tmp_store.get_evidence(session.run_id, cookie.id)
+        stored_body = await tmp_store.get_evidence(session.run_id, body.id)
+
+    assert stored_cookie is not None and stored_body is not None
+    assert 'role_marker=<redacted>' in stored_cookie.model_dump_json()
+    assert 't=<redacted>' in stored_body.model_dump_json()
+    assert all('q7z' not in item.model_dump_json() for item in (stored_cookie, stored_body))
+    assert target_server.requests[-1]['cookie_header'] == 'role_marker=q7z'
+
+
 def test_the_picker_offers_no_session_approval_for_a_credential() -> None:
     action = WriteAction.build('GET', 'https://app.test/me', [], None, [], credentials=['PARTEX_CRED_PW (header X)'])
     (question,) = approval_request(action, 'id').questions

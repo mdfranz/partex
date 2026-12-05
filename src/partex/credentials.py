@@ -8,7 +8,7 @@ Nothing here is written to disk, logged, or put in an error message.
 import json
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 from .engagement import ENV_VAR_PATTERN
 from .errors import PartexError
@@ -24,6 +24,7 @@ class CredentialStore:
 
     def __init__(self, values: Mapping[str, str] | None = None) -> None:
         self._values = {name: value for name, value in (values or {}).items() if value}
+        self._revisions = {name: object() for name in self._values}
         self._retired: set[str] = set()
 
     @classmethod
@@ -53,13 +54,27 @@ class CredentialStore:
             )
         self.clear(name)
         self._values[name] = value
+        self._revisions[name] = object()
 
     def clear(self, name: str) -> bool:
         """Remove *name* so it can no longer be sent; its value stays on the redaction list."""
         value = self._values.pop(name, None)
         if value is not None:
+            del self._revisions[name]
             self._retired.add(value)
         return value is not None
+
+    def revisions(self, names: Iterable[str]) -> dict[str, object]:
+        """Snapshot opaque identities for the validated names a request will use."""
+        return {name: self._revisions[name] for name in names}
+
+    def check_revisions(self, approved: Mapping[str, object]) -> None:
+        """Refuse approval for a credential that was replaced or cleared."""
+        if any(self._revisions.get(name) is not revision for name, revision in approved.items()):
+            raise PartexError(
+                'a credential changed while approval was pending; request approval again; nothing was sent',
+                rule_code='credential-changed',
+            )
 
     def secrets(self) -> tuple[str, ...]:
         """Every value to redact: current and retired, as written and as a JSON string would escape it."""

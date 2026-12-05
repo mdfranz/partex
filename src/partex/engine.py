@@ -1145,12 +1145,15 @@ class LiveSession:
         headers: HeaderInput | None = None,
         body: str | None = None,
         substitute: bool = False,
+        credential_revisions: Mapping[str, object] | None = None,
     ) -> HttpEvidence:
         """Send one request through the scope gate (raises ``ScopeViolation`` / ``BudgetExhausted`` / ``PartexError``).
 
         *substitute* sends ``{{cred:NAME}}`` values (#183); pass it only for a request the operator approved.
         """
-        return await self.client.request(method, url, headers=headers, body=body, substitute=substitute)
+        return await self.client.request(
+            method, url, headers=headers, body=body, substitute=substitute, credential_revisions=credential_revisions
+        )
 
     async def download_asset(
         self, url: str, *, headers: HeaderInput | None = None, max_bytes: int = DEFAULT_MAX_ASSET_BYTES

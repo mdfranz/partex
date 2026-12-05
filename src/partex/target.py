@@ -53,7 +53,7 @@ from opentelemetry.trace import Status, StatusCode
 
 from partex.bundle import MAX_CONTENT_BYTES
 from partex.checks import HeaderInput
-from partex.credentials import MIN_VALUE_CHARS, PLACEHOLDER, CredentialStore
+from partex.credentials import PLACEHOLDER, CredentialStore
 from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.ids import evidence_id
@@ -558,6 +558,7 @@ class ScopedHttpClient:
         headers: HeaderInput | None = None,
         body: str | None = None,
         substitute: bool = False,
+        credential_revisions: Mapping[str, object] | None = None,
     ) -> HttpEvidence:
         """Send one request through the scope gate and return captured evidence.
 
@@ -583,6 +584,8 @@ class ScopedHttpClient:
         header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
         wire_url, wire_headers, wire_body = url, header_list, body
         if substitute:  # before the budget and DNS: a refused placeholder sends and spends nothing
+            if credential_revisions is not None:
+                self.credentials.check_revisions(credential_revisions)
             wire_url, wire_headers, wire_body = self._substitute(url, header_list, body)
         await self._budget.acquire(write=verb not in SAFE_METHODS)  # rule 5, plus the write budget
         await self._pin_host(url)  # rule 2: resolve once per run
@@ -726,7 +729,8 @@ class ScopedHttpClient:
             os.replace(tmp_path, final_path)
             os.chmod(final_path, 0o600)
 
-            resp_headers = _header_pairs(response.headers)
+            secrets = self._secrets
+            resp_headers = [(name, scrub_secrets(value, secrets)) for name, value in _header_pairs(response.headers)]
             secret_fields = [
                 f'$.artifact.headers[{index}][1]'
                 for index, (name, _) in enumerate(resp_headers)
@@ -828,23 +832,24 @@ class ScopedHttpClient:
         templates: Mapping[str, str],
     ) -> HttpEvidence:
         """Build the ``ev_`` record for a sent exchange, mark secrets, commit via callback."""
+        credential_values = self.credentials.secrets()
         request_model = HttpRequest(
             method=request.method,
             url=scrub_url(url, self._secrets),
-            headers=[(name, templates.get(value, value)) for name, value in _header_pairs(request.headers)],
+            headers=[
+                (name, scrub_secrets(templates.get(value, value), credential_values))
+                for name, value in _header_pairs(request.headers)
+            ],
             body=body,
         )
         response_body, body_note = _decode_body(content, truncated=truncated)
         # A target can echo a credential back; the stored response never holds one.
-        echoed = tuple(secret for secret in self._secrets if len(secret) >= MIN_VALUE_CHARS)
+        echoed = self._secrets
         if response_body is not None:
             response_body = scrub_secrets(response_body, echoed)
         response_model = HttpResponse(
             status_code=response.status_code,
-            headers=[
-                (name, value if name.lower() == 'set-cookie' else scrub_secrets(value, echoed))
-                for name, value in _header_pairs(response.headers)
-            ],
+            headers=[(name, scrub_secrets(value, echoed)) for name, value in _header_pairs(response.headers)],
             body=response_body,
             body_note=body_note,
         )
@@ -882,13 +887,15 @@ class ScopedHttpClient:
 
 def preview_credentials(
     client: ScopedHttpClient, url: str, *, headers: HeaderInput | None = None, body: str | None = None
-) -> tuple[str, ...]:
-    """What a substituting send would use, as ``NAME (place)``; raises as that send would, without any I/O."""
+) -> tuple[tuple[str, ...], dict[str, object]]:
+    """Return credential labels and opaque revisions for approval after validating substitution without I/O."""
     header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
     client._substitute(url, header_list, body)
     places = [('query', url.partition('?')[2]), ('body', body or '')]
     places += [(f'header {name}', value) for name, value in header_list]
-    return tuple(sorted({f'{name} ({place})' for place, text in places for name in PLACEHOLDER.findall(text)}))
+    uses = {(name, place) for place, text in places for name in PLACEHOLDER.findall(text)}
+    labels = tuple(sorted(f'{name} ({place})' for name, place in uses))
+    return labels, client.credentials.revisions(name for name, _ in uses)
 
 
 def preview_request_headers(
