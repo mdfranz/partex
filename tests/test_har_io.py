@@ -567,7 +567,8 @@ def test_import_reconstructs_post_data_params_and_marks_secret_body(tmp_path: Pa
     upload_ev = by_url['https://app.example.test/upload']
     assert upload_ev.http.request.body is not None
     assert 'name="api_key"\r\n\r\nfixture-api-key' in upload_ev.http.request.body
-    assert 'filename="avatar.png"' in upload_ev.http.request.body
+    assert 'name="avatar"' not in upload_ev.http.request.body
+    assert upload_ev.http.request.body_note == 'reconstructed'
     assert '$.http.request.body' in upload_ev.secret_fields
 
     assert by_url['https://app.example.test/avatar'].http.request.body is None
@@ -579,6 +580,30 @@ def test_import_reconstructs_post_data_params_and_marks_secret_body(tmp_path: Pa
     big_ev = by_url['https://app.example.test/big-form']
     assert big_ev.http.request.body is not None
     assert len(big_ev.http.request.body.encode()) == MAX_CONTENT_BYTES
+    assert big_ev.http.request.body_note == 'truncated'
+
+
+def test_import_caps_multipart_values_before_closing_boundary(tmp_path: Path) -> None:
+    entry = har_entry('https://app.example.test/upload', method='POST')
+    entry['request']['postData'] = {
+        'mimeType': 'multipart/form-data; boundary=TestBoundary',
+        'params': [
+            {'name': 'description', 'value': 'é' * MAX_CONTENT_BYTES},
+            {'name': 'second', 'value': 'another value'},
+        ],
+    }
+    har = write_har(tmp_path / 'multipart.har', [entry])
+    out = tmp_path / 'bundle'
+    assert import_har(har, out).evidence_count == 1
+
+    evidence = load_bundle(out).evidence[0]
+    assert isinstance(evidence, HttpEvidence)
+    request = evidence.http.request
+    assert request.body_note == 'truncated'
+    assert request.body is not None
+    assert request.body.startswith('--TestBoundary\r\nContent-Disposition: form-data; name="description"\r\n\r\né')
+    assert request.body.endswith('\r\n--TestBoundary--\r\n')
+    assert len(request.body.encode()) <= MAX_CONTENT_BYTES
 
 
 def test_import_marks_credential_bodies_in_raw_shapes(tmp_path: Path) -> None:
