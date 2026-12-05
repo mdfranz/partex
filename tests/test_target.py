@@ -820,16 +820,23 @@ async def test_cancelled_request_is_not_marked_as_an_error(
 
 async def test_cookies_stay_with_the_hostname_that_set_them_despite_dns_pinning() -> None:
     """#329: the cookie jar sees the requested hostname, never the pinned address two hosts may share."""
-    wire: list[tuple[str, str, str | None]] = []
+    wire: list[tuple[str, str, str | None, str | None]] = []
 
     def respond(request: httpx2.Request) -> httpx2.Response:
-        wire.append((request.url.host, request.headers['host'], request.headers.get('cookie')))
+        wire.append(
+            (
+                request.url.host,
+                request.headers['host'],
+                request.extensions.get('sni_hostname'),
+                request.headers.get('cookie'),
+            )
+        )
         headers = {'Set-Cookie': 'sid=abc; Path=/'} if request.url.path == '/login' else {}
         return httpx2.Response(200, headers=headers, text='ok')
 
     engagement = Engagement.model_validate(
         {
-            'target': {'name': 'x', 'base_url': 'http://app.test/'},
+            'target': {'name': 'x', 'base_url': 'https://app.test/'},
             'scope': {'hosts': ['app.test', 'other.test'], 'path_prefixes': ['/'], 'max_rps': 64, 'max_requests': 9},
             'authorization': {'attestation': 'hermetic', 'operator': 'test'},
         }
@@ -837,16 +844,77 @@ async def test_cookies_stay_with_the_hostname_that_set_them_despite_dns_pinning(
     async with ScopedHttpClient(
         engagement, resolver=lambda host: '127.0.0.1', transport=httpx2.MockTransport(respond)
     ) as client:
-        await client.request('GET', 'http://app.test/login')
-        replayed = await client.request('GET', 'http://app.test/me')
-        await client.request('GET', 'http://other.test/me')
+        await client.request('GET', 'https://app.test/login')
+        replayed = await client.request('GET', 'https://app.test/me')
+        await client.request('GET', 'https://other.test/me')
 
     assert wire == [
-        ('127.0.0.1', 'app.test', None),
-        ('127.0.0.1', 'app.test', 'sid=abc'),
-        ('127.0.0.1', 'other.test', None),
+        ('127.0.0.1', 'app.test', 'app.test', None),
+        ('127.0.0.1', 'app.test', 'app.test', 'sid=abc'),
+        ('127.0.0.1', 'other.test', 'other.test', None),
     ]
-    assert replayed.http.request.url == 'http://app.test/me'
+    assert replayed.http.request.url == 'https://app.test/me'
     redacted = redact(replayed)
     assert isinstance(redacted, HttpEvidence)
     assert get_header(redacted.http.request.headers, 'cookie') == 'sid=<redacted>'
+
+
+async def test_follow_redirect_uses_rotated_jar_cookies_and_strips_cross_origin_credentials() -> None:
+    """Redirect follow lets the jar supply updated/domain-scoped cookies and strips cross-origin Authorization."""
+    wire: list[tuple[str, str, str | None, str | None, str | None]] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        wire.append(
+            (
+                request.headers['host'],
+                request.url.path,
+                request.headers.get('cookie'),
+                request.headers.get('authorization'),
+                request.headers.get('content-type'),
+            )
+        )
+        match request.url.path:
+            case '/pre':
+                return httpx2.Response(200, headers={'Set-Cookie': 'sid=preauth; Path=/'}, text='ok')
+            case '/login':
+                return httpx2.Response(303, headers={'Location': '/me', 'Set-Cookie': 'sid=authed; Path=/'}, text='')
+            case '/jump':
+                return httpx2.Response(302, headers={'Location': 'http://other.test/land'}, text='')
+            case _:
+                return httpx2.Response(200, text='ok')
+
+    engagement = Engagement.model_validate(
+        {
+            'target': {'name': 'x', 'base_url': 'http://app.test/'},
+            'scope': {
+                'hosts': ['app.test', 'other.test'],
+                'path_prefixes': ['/'],
+                'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'],
+                'max_write_requests': 3,
+                'max_rps': 64,
+                'max_requests': 10,
+            },
+            'authorization': {'attestation': 'hermetic', 'operator': 'test'},
+        }
+    )
+    async with ScopedHttpClient(
+        engagement, resolver=lambda host: '127.0.0.1', transport=httpx2.MockTransport(respond)
+    ) as client:
+        await client.request('GET', 'http://app.test/pre')
+        login = await client.request(
+            'POST',
+            'http://app.test/login',
+            headers={'Authorization': 'Bearer role-a', 'Content-Type': 'application/json'},
+            body='{}',
+        )
+        await client.follow_redirect(login)
+        jump = await client.request('GET', 'http://app.test/jump', headers={'Authorization': 'Bearer role-a'})
+        await client.follow_redirect(jump)
+
+    assert wire == [
+        ('app.test', '/pre', None, None, None),
+        ('app.test', '/login', 'sid=preauth', 'Bearer role-a', 'application/json'),
+        ('app.test', '/me', 'sid=authed', 'Bearer role-a', None),
+        ('app.test', '/jump', 'sid=authed', 'Bearer role-a', None),
+        ('other.test', '/land', None, None, None),
+    ]
