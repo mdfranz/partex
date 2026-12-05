@@ -37,12 +37,12 @@ from ..models_config import (
 )
 from ..probes import plan_seed_probes, plan_summary, seed_lines
 from ..storage import RunReader, RunStore, run_artifact_dir
-from ..telemetry import bind_run_id
+from ..telemetry import run_span
 from .approval import WriteGate
 from .decide import ChoiceSpec, DecisionResult, DecisionRunner, frame_decision_excerpt
 from .reviewer import BRIEFING_PROMPT, build_reviewer_agent
 from .scope_plugin import SCOPE_PLUGIN_FACTORY, SCOPE_PLUGIN_ID, ScopeControl, current_control
-from .search import WebSearcher, build_search_agent
+from .search import WebSearcher, build_search_agent, verify_search_model
 from .targets_plugin import TARGETS_PLUGIN_FACTORY, TARGETS_PLUGIN_ID, TargetsControl, current_targets
 from .tester import TesterDeps, build_tester_agent
 from .tools import ReviewDeps
@@ -145,7 +145,7 @@ async def run_chat(
     async with await RunReader.open(db_path) as reader:
         await reader.get_run(run_id)  # unknown run → StoreError(run-not-found) before any model call or UI
         deps = ReviewDeps(run_id=run_id, reader=reader)
-        with bind_run_id(run_id):
+        with run_span(run_id, 'chat'):
             summary = await brief(model, deps, console, model_settings=safety) if briefing else None
             await _pause_on(summary, console)
             agent = build_reviewer_agent(model, briefing=summary, skills=skills, model_settings=safety)
@@ -207,6 +207,14 @@ async def run_agent(
     safety, search_safety = resolve_session_google_safety(model, search_model)
     _safety_warning(console, safety or search_safety)
     seed_bundle = await anyio.to_thread.run_sync(_load_seed_bundle, bundle) if bundle is not None else None
+    probe_usage = None
+    if search_model is not None:  # before any run row or socket to the target
+        console.print(f'[dim]checking web search ({search_model.spec}) with one test query …[/]')
+        probe_usage = await verify_search_model(
+            build_search_agent(search_model.model, provider=search_model.provider, model_settings=search_safety),
+            spec=search_model.spec,
+        )
+        console.print('[dim]web search is working[/]')
     async with await RunStore.open(db_path) as store:
         if from_run is not None:
             await store.get_run(from_run)  # unknown run → StoreError(run-not-found) before any socket
@@ -242,6 +250,13 @@ async def run_agent(
             searcher: WebSearcher | None = None
             if search_model is not None:
                 console.print(f'[dim]web search: {search_model.startup_summary()}[/]')
+                if probe_usage is not None:
+                    await store.record_model_usage(
+                        session.run_id,
+                        input_tokens=probe_usage.input_tokens,
+                        output_tokens=probe_usage.output_tokens,
+                        calls=probe_usage.requests,
+                    )
                 recorded_search = UsageRecordingModel(
                     search_model.model, store=store, run_id=session.run_id, role='search'
                 )

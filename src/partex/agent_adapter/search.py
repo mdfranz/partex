@@ -15,15 +15,18 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
+import anyio
 import logfire
 from pydantic_ai import Agent, ToolFailed, WebSearchTool
 from pydantic_ai.capabilities import WebSearch
-from pydantic_ai.exceptions import AgentRunError, ContentFilterError, UnexpectedModelBehavior
+from pydantic_ai.exceptions import AgentRunError, ContentFilterError, ModelHTTPError, UnexpectedModelBehavior, UserError
 from pydantic_ai.messages import ModelMessage, ModelResponse, NativeToolCallPart, NativeToolReturnPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModelSettings
+from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.models.openai import OpenAIResponsesModelSettings
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai.usage import RunUsage
 
 from ..errors import PartexError
 from ..models import REDACTED
@@ -39,6 +42,19 @@ SEARCH_MAX_CALLS_PER_SESSION = 20
 
 SEARCH_RESULT_MAX_CHARS = 4_000
 """Maximum characters of search answer text returned to the tester model."""
+
+SEARCH_MAX_OUTPUT_TOKENS = 4_096
+"""Output-token cap on one search model request (#271).
+
+Only :data:`SEARCH_RESULT_MAX_CHARS` of an answer is kept, so generating much more is paid-for latency. The cap
+includes the model's thinking tokens, hence well above the size of the kept text.
+"""
+
+SEARCH_PROBE_QUERY = 'latest stable nginx release version'
+"""Fixed query sent once at session start to prove the search model works. It names nothing about the target."""
+
+SEARCH_PROBE_TIMEOUT = 60.0
+"""Seconds the startup search may take before the model counts as unavailable."""
 
 SEARCH_MAX_SOURCES = 20
 """Maximum sources kept per search, in first-seen order, for the tester, the audit row and the research row.
@@ -106,7 +122,9 @@ _URL_RE = re.compile(r'[a-zA-Z][a-zA-Z0-9+.-]*://\S+')
 
 SEARCH_AGENT_INSTRUCTIONS = """\
 Answer the user's security-research query concisely using only web search results.
-Cite the source URLs you relied on.
+Cite a direct page URL only if you know the exact address; otherwise name the source.
+Never include vertexaisearch.cloud.google.com redirect links.
+Keep the whole answer under 3,500 characters, most useful findings first: anything longer is cut off.
 
 The goal is not just to find CVEs and vendor advisories but to help enumerate information to discover more about the technology stack to enable additional tests.
 
@@ -217,16 +235,33 @@ def _search_settings(provider: SearchProvider) -> AnthropicModelSettings | OpenA
             return None
 
 
+def _capped_search_settings(provider: SearchProvider, model_settings: ModelSettings | None) -> ModelSettings:
+    """Per-provider defaults, the output cap, then the operator's *model_settings* on top.
+
+    Google models also get low thinking: thinking tokens count against the cap and would otherwise crowd out
+    the answer.
+    """
+    settings: ModelSettings = {'max_tokens': SEARCH_MAX_OUTPUT_TOKENS}
+    if provider in {'google', 'google-cloud'}:
+        settings['thinking'] = 'low'
+    merged = {**settings, **(_search_settings(provider) or {}), **(model_settings or {})}
+    return cast('ModelSettings', merged)
+
+
 def build_search_agent(
     model: Model | str, *, provider: SearchProvider, model_settings: ModelSettings | None = None
 ) -> Agent[None, str]:
     """Build the isolated one-shot search agent: native ``WebSearchTool`` only, no function tools or deps.
 
-    *model_settings* (the operator's Gemini content-filter opt-in, #218) overrides the per-provider
-    default for Google providers, where ``_search_settings`` has none to contribute.
+    *model_settings* (the operator's Gemini content-filter opt-in, #218) is merged over the per-provider
+    defaults and the output cap (#271).
+
+    The agent uses metadata-only instrumentation (#334): Pydantic AI spans keep usage, latency,
+    finish reason, and cost while omitting prompts, provider response bodies, and search results.
+    :meth:`WebSearcher.search` emits the curated ``partex.web_search`` span.
     """
     anthropic = provider == 'anthropic'
-    return Agent(
+    agent = Agent(
         model,
         name='partex_search_agent',
         deps_type=None,
@@ -234,8 +269,37 @@ def build_search_agent(
         instructions=SEARCH_AGENT_INSTRUCTIONS,
         tools=(),
         capabilities=[WebSearch(local=None, max_uses=SEARCH_ANTHROPIC_MAX_USES if anthropic else None)],
-        model_settings=model_settings if model_settings is not None else _search_settings(provider),
+        model_settings=_capped_search_settings(provider, model_settings),
         defer_model_check=True,
+    )
+    agent.instrument = InstrumentationSettings(
+        include_content=False,
+        include_binary_content=False,
+        include_model_request_parameters=False,
+    )
+    return agent
+
+
+async def verify_search_model(agent: Agent[None, str], *, spec: str) -> RunUsage:
+    """Run one search before the session opens, so a wrong model ID or key fails loudly, not mid-session.
+
+    Returns the probe's :class:`RunUsage` so the caller can include it in run totals once the store opens.
+    Raises :class:`PartexError` (``search-unavailable``). The message never carries the provider's response body.
+    """
+    try:
+        with anyio.fail_after(SEARCH_PROBE_TIMEOUT):
+            result = await agent.run(SEARCH_PROBE_QUERY)
+    except ModelHTTPError as exc:
+        reason = f'the provider returned HTTP {exc.status_code}; check the model ID and its API key'
+    except TimeoutError:
+        reason = f'no answer within {SEARCH_PROBE_TIMEOUT:.0f}s'
+    except (AgentRunError, UserError, PartexError, OSError) as exc:  # str(exc) can carry the response body
+        reason = type(exc).__name__
+    else:
+        return result.usage
+    raise PartexError(
+        f'web search model {spec} is not working: {reason}. Fix --search-model or omit it.',
+        rule_code='search-unavailable',
     )
 
 
@@ -282,7 +346,7 @@ class WebSearcher:
                 span.set_attribute('refused', exc.reason)
                 raise ToolFailed(str(exc)) from exc
 
-            span.set_attribute('query', cleaned)
+            span.set_attribute('search_query', cleaned)  # see telemetry.keep_target_path
             if self.calls_used >= self.max_calls:
                 await audit('web_search', self._base_audit_args(cleaned), {'refused': 'cap'})
                 span.set_attribute('refused', 'cap')
@@ -300,10 +364,27 @@ class WebSearcher:
             except UnexpectedModelBehavior as exc:
                 # ``str(exc)`` appends the response body; ``message`` does not.
                 await audit('web_search', self._base_audit_args(cleaned), {'error': exc.message})
+                span.set_attribute('error', exc.message)
                 raise ToolFailed(f'web search failed: {exc.message}') from None
+            except ModelHTTPError as exc:
+                await audit(
+                    'web_search',
+                    self._base_audit_args(cleaned),
+                    {'error': f'HTTP {exc.status_code}', 'status_code': exc.status_code},
+                )
+                span.set_attribute('error', type(exc).__name__)
+                span.set_attribute('status_code', exc.status_code)
+                raise ToolFailed(f'web search failed: HTTP {exc.status_code}') from None
             except (AgentRunError, PartexError) as exc:
                 await audit('web_search', self._base_audit_args(cleaned), {'error': str(exc)})
+                span.set_attribute('error', type(exc).__name__)  # str(exc) can carry the response body
                 raise ToolFailed(f'web search failed: {exc}') from exc
+
+            usage = result.usage
+            span.set_attribute('model', self.config.spec)
+            span.set_attribute('model_requests', usage.requests)  # more than 1 means the model was asked again
+            span.set_attribute('input_tokens', usage.input_tokens)
+            span.set_attribute('output_tokens', usage.output_tokens)
 
             all_sources = extract_sources(result.new_messages())
             sources = all_sources[:SEARCH_MAX_SOURCES]
@@ -360,4 +441,6 @@ class WebSearcher:
             span.set_attribute('source_count', len(sources))
             span.set_attribute('sources_total', len(all_sources))
             span.set_attribute('truncated', truncated)
+            span.set_attribute('answer_chars', len(answer))
+            span.set_attribute('kept_ratio', round(len(bounded_answer) / len(answer), 3) if answer else 1.0)
             return frame_untrusted('web_search', payload)
