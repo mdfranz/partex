@@ -26,7 +26,7 @@ from ..scope import ScopeViolation, check_url
 
 CHECK_ID = 'js-analysis'
 JS_ANALYSIS_RISK = CHECK_ID
-CHECK_VERSION = '0.4'
+CHECK_VERSION = '0.5'
 CHECK_TITLE = 'JavaScript Bundle Analysis'
 CHECK_DESCRIPTION = (
     'Analyze downloaded or captured JavaScript offline with tree-sitter for API endpoints, '
@@ -103,6 +103,11 @@ class JsAnalysisResult:
     sinks: tuple[tuple[str, int], ...]  # (sink_name, line)
     import_urls: tuple[str, ...]
     has_syntax_errors: bool
+    syntax_errors: int = 0
+    """Outermost parser error and missing-token nodes."""
+    syntax_error_bytes: int = 0
+    only_specifier_gaps: bool = False
+    """Every error is a reserved word used as an import/export name, so nothing else was lost (#275)."""
     secret_values: tuple[tuple[str, int, str], ...] = field(default=(), repr=False)
     """(key_or_kind, line, value) for the operator-only ``/secrets`` export. Never put these in a finding,
     a log or a model-visible result."""
@@ -300,6 +305,32 @@ def _walk_nodes(root: tree_sitter.Node) -> list[tree_sitter.Node]:
     return nodes
 
 
+_SPECIFIER_CLAUSES = frozenset({'named_imports', 'export_clause'})
+_SPECIFIER_GAP_RE = re.compile(rb'[A-Za-z_$][\w$]*\s+as|as\s+[A-Za-z_$][\w$]*')
+
+
+def _parse_errors(root: tree_sitter.Node, source: bytes) -> tuple[int, int, bool]:
+    """``(count, bytes, only_specifier_gaps)`` over the outermost error and missing nodes of one tree.
+
+    The grammar rejects some valid reserved-word names (``import {in as a}``). It recovers from those with a tiny
+    ``in as`` / ``as do`` error inside the specifier list; any other shape counts as real loss.
+    """
+    count = size = 0
+    only_gaps = True
+    stack = [(root, False)]  # (node, inside a specifier list)
+    while stack:
+        node, in_clause = stack.pop()
+        if node.is_error or node.is_missing:
+            count += 1
+            size += node.end_byte - node.start_byte
+            text = source[node.start_byte : node.end_byte]
+            only_gaps = only_gaps and in_clause and _SPECIFIER_GAP_RE.fullmatch(text) is not None
+        elif node.has_error:
+            in_clause = in_clause or node.type in _SPECIFIER_CLAUSES
+            stack.extend((child, in_clause) for child in node.children)
+    return count, size, only_gaps and count > 0
+
+
 @lru_cache(maxsize=16)
 def _analyze_cached(digest: str, source: bytes) -> JsAnalysisResult:
     return _analyze(source)
@@ -432,6 +463,7 @@ def _analyze(source: bytes) -> JsAnalysisResult:
             if _SECRET_VALUE_RE.match(val):
                 add_secret('token-literal', line, val)
 
+    error_count, error_bytes, only_gaps = _parse_errors(tree.root_node, source)
     return JsAnalysisResult(
         endpoints=tuple(sorted(endpoints)),
         secrets=tuple(sorted(secrets)),
@@ -440,6 +472,9 @@ def _analyze(source: bytes) -> JsAnalysisResult:
         sinks=tuple(sorted(sinks)),
         import_urls=tuple(dict.fromkeys(import_urls)),
         has_syntax_errors=tree.root_node.has_error,
+        syntax_errors=error_count,
+        syntax_error_bytes=error_bytes,
+        only_specifier_gaps=only_gaps,
         secret_values=tuple(sorted(secret_values)),
     )
 
@@ -1054,25 +1089,40 @@ class JsAnalysisCheck:
             result = analyze_js_bytes(group.data)
 
             if all_truncated or result.has_syntax_errors:
-                reasons: list[str] = []
-                if all_truncated:
-                    reasons.append('captured body was truncated at the inline cap')
-                if result.has_syntax_errors:
-                    reasons.append('tree-sitter reported syntax errors')
                 target = _safe_name(urls[0]) if len(urls) == 1 else f'{len(urls)} identical assets ({_listed(urls)})'
+                extent = (
+                    f'{result.syntax_errors} parser error(s) covering {result.syntax_error_bytes} of '
+                    f'{len(group.data)} bytes'
+                )
+                if result.only_specifier_gaps and not all_truncated:
+                    title = 'JavaScript parse gap in import/export names'
+                    description = (
+                        f'{target} has {extent}, each a reserved word used as an import or export name, which the '
+                        'parser does not accept. The rest of the file was analyzed.'
+                    )
+                    remediation = 'No action needed.'
+                else:
+                    reasons: list[str] = []
+                    if all_truncated:
+                        reasons.append('captured body was truncated at the inline cap')
+                    if result.has_syntax_errors:
+                        reasons.append(f'tree-sitter reported syntax errors ({extent})')
+                    title = 'JavaScript analysis partial (truncated or syntax errors)'
+                    description = (
+                        f'Analysis of {target} is partial because {" and ".join(reasons)}. '
+                        'Results below reflect only the recovered AST.'
+                    )
+                    remediation = 'Download the full JavaScript asset with download_asset for complete analysis.'
                 drafts.append(
                     FindingDraft(
                         check_id=CHECK_ID,
                         check_version=CHECK_VERSION,
                         severity='info',
                         subject='js:parse-status',
-                        title='JavaScript analysis partial (truncated or syntax errors)',
-                        description=(
-                            f'Analysis of {target} is partial because {" and ".join(reasons)}. '
-                            'Results below reflect only the recovered AST.'
-                        ),
+                        title=title,
+                        description=description,
                         evidence_ids=list(evidence_ids),
-                        remediation='Download the full JavaScript asset with download_asset for complete analysis.',
+                        remediation=remediation,
                     )
                 )
 
