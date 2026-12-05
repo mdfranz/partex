@@ -42,7 +42,7 @@ from .approval import WriteGate
 from .decide import ChoiceSpec, DecisionResult, DecisionRunner, frame_decision_excerpt
 from .reviewer import BRIEFING_PROMPT, build_reviewer_agent
 from .scope_plugin import SCOPE_PLUGIN_FACTORY, SCOPE_PLUGIN_ID, ScopeControl, current_control
-from .search import WebSearcher, build_search_agent
+from .search import WebSearcher, build_search_agent, verify_search_model
 from .targets_plugin import TARGETS_PLUGIN_FACTORY, TARGETS_PLUGIN_ID, TargetsControl, current_targets
 from .tester import TesterDeps, build_tester_agent
 from .tools import ReviewDeps
@@ -207,6 +207,13 @@ async def run_agent(
     safety, search_safety = resolve_session_google_safety(model, search_model)
     _safety_warning(console, safety or search_safety)
     seed_bundle = await anyio.to_thread.run_sync(_load_seed_bundle, bundle) if bundle is not None else None
+    if search_model is not None:  # before any run row or socket to the target
+        console.print(f'[dim]checking web search ({search_model.spec}) with one test query …[/]')
+        await verify_search_model(
+            build_search_agent(search_model.model, provider=search_model.provider, model_settings=search_safety),
+            spec=search_model.spec,
+        )
+        console.print('[dim]web search is working[/]')
     async with await RunStore.open(db_path) as store:
         if from_run is not None:
             await store.get_run(from_run)  # unknown run → StoreError(run-not-found) before any socket

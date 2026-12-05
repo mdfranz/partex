@@ -17,7 +17,7 @@ import pytest
 from google.auth.credentials import AnonymousCredentials
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from pydantic_ai import Agent, ModelProfile, RunContext, ToolFailed, WebSearchTool
-from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -47,12 +47,14 @@ from partex.agent_adapter.search import (
     QueryRefused,
     extract_source_urls,
     validate_search_query,
+    verify_search_model,
 )
 from partex.agent_adapter.tester import WEB_SEARCH_UNAVAILABLE_LINE
 from partex.agent_adapter.tester import web_search as web_search_tool
 from partex.agent_adapter.tools import ReviewDeps, list_research, lookup_research
 from partex.agent_adapter.usage import UsageRecordingModel
 from partex.engine import live_session
+from partex.errors import PartexError
 from partex.export import export_run_data
 from partex.models import REDACTED
 from partex.models_config import (
@@ -1063,6 +1065,11 @@ async def test_run_agent_gives_a_google_search_model_its_safety_settings(
 
     monkeypatch.setattr(agent_adapter, 'build_search_agent', spy_search)
     monkeypatch.setattr(agent_adapter, 'build_tester_agent', spy_tester)
+
+    async def skip_check(agent: Any, *, spec: str) -> None:  # these are real models with fake keys
+        del agent, spec
+
+    monkeypatch.setattr(agent_adapter, 'verify_search_model', skip_check)
     monkeypatch.setattr(agent_adapter, 'chat', fake_chat)
 
     eng = _engagement(tmp_path, target_app)
@@ -1147,3 +1154,51 @@ async def test_run_agent_gives_a_google_search_model_its_safety_settings(
             console=Console(record=True),
         )
     assert not bad_db.exists() and len(target_app.requests) == before_requests
+
+
+# ── Startup search check ──────────────────────────────────────────────────────
+
+
+async def test_startup_check_passes_with_a_working_search_model() -> None:
+    fake = FakeNativeSearchModel()
+    await verify_search_model(build_search_agent(fake, provider='google'), spec='google:fake')
+    assert len(fake.calls) == 1
+
+
+async def test_a_broken_search_model_stops_the_session_before_the_target_is_touched(
+    tmp_path: Path, target_app: Any
+) -> None:
+    marker = 'raw-provider-response-marker'
+
+    class MissingModel(FakeNativeSearchModel):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            raise ModelHTTPError(status_code=404, model_name='no-such-model', body=marker)
+
+    config = SearchModelConfig(
+        spec='anthropic:no-such-model',
+        provider='anthropic',
+        model_name='no-such-model',
+        auth_mode='api_key',
+        model=MissingModel(),
+    )
+    db = tmp_path / 'never-opened.db'
+    before = len(target_app.requests)
+    with pytest.raises(PartexError, match='anthropic:no-such-model is not working.*HTTP 404') as failed:
+        await run_agent(
+            _engagement(tmp_path, target_app),
+            db,
+            'test',
+            authorized=True,
+            checks=(),
+            briefing=False,
+            search_model=config,
+            console=Console(record=True),
+        )
+    assert failed.value.rule_code == 'search-unavailable'
+    assert marker not in str(failed.value)
+    assert not db.exists() and len(target_app.requests) == before

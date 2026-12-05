@@ -15,10 +15,11 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
+import anyio
 import logfire
 from pydantic_ai import Agent, ToolFailed, WebSearchTool
 from pydantic_ai.capabilities import WebSearch
-from pydantic_ai.exceptions import AgentRunError, ContentFilterError, UnexpectedModelBehavior
+from pydantic_ai.exceptions import AgentRunError, ContentFilterError, ModelHTTPError, UnexpectedModelBehavior, UserError
 from pydantic_ai.messages import ModelMessage, ModelResponse, NativeToolCallPart, NativeToolReturnPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModelSettings
@@ -46,6 +47,12 @@ SEARCH_MAX_OUTPUT_TOKENS = 4_096
 Only :data:`SEARCH_RESULT_MAX_CHARS` of an answer is kept, so generating much more is paid-for latency. The cap
 includes the model's thinking tokens, hence well above the size of the kept text.
 """
+
+SEARCH_PROBE_QUERY = 'latest stable nginx release version'
+"""Fixed query sent once at session start to prove the search model works. It names nothing about the target."""
+
+SEARCH_PROBE_TIMEOUT = 60.0
+"""Seconds the startup search may take before the model counts as unavailable."""
 
 SEARCH_MAX_SOURCES = 20
 """Maximum sources kept per search, in first-seen order, for the tester, the audit row and the research row.
@@ -275,6 +282,28 @@ def build_search_agent(
     )
     agent.instrument = False
     return agent
+
+
+async def verify_search_model(agent: Agent[None, str], *, spec: str) -> None:
+    """Run one search before the session opens, so a wrong model ID or key fails loudly, not mid-session.
+
+    Raises :class:`PartexError` (``search-unavailable``). The message never carries the provider's response body.
+    """
+    try:
+        with anyio.fail_after(SEARCH_PROBE_TIMEOUT):
+            await agent.run(SEARCH_PROBE_QUERY)
+    except ModelHTTPError as exc:
+        reason = f'the provider returned HTTP {exc.status_code}; check the model ID and its API key'
+    except TimeoutError:
+        reason = f'no answer within {SEARCH_PROBE_TIMEOUT:.0f}s'
+    except (AgentRunError, UserError, PartexError, OSError) as exc:  # str(exc) can carry the response body
+        reason = type(exc).__name__
+    else:
+        return
+    raise PartexError(
+        f'web search model {spec} is not working: {reason}. Fix --search-model or omit it.',
+        rule_code='search-unavailable',
+    )
 
 
 @dataclass(slots=True)
