@@ -61,7 +61,7 @@ See [USAGE.md](USAGE.md) for flags and operator behaviour.
 | Command line | `cli.py`, `__main__.py` | Argument parsing, exit codes, text or JSON output |
 | Contracts | `models.py`, `ids.py`, `errors.py` | Pydantic models, redaction, canonical JSON, content-hash IDs, error taxonomy |
 | Inputs | `engagement.py`, `bundle.py`, `har_io.py`, `nmap.py`, `probes.py` | Load and validate engagements and bundles; HAR and nmap conversion; probe candidates from a bundle |
-| Authorization | `scope.py`, `target.py`, `roles.py` | URL matching, the send-time gate, budgets, per-role clients |
+| Authorization | `scope.py`, `target.py`, `roles.py`, `credentials.py` | URL matching, the send-time gate, budgets, per-role clients, in-memory credentials |
 | Execution | `engine.py`, `verify.py` | Run lifecycle, check ordering, commits, replay verdicts |
 | Analysis | `checks/`, `registry.py`, `openapi_resolver.py`, `artifacts.py` | Checks, check and skill discovery, OpenAPI resolution, verified reads of downloaded files |
 | Persistence and output | `storage.py`, `export.py`, `operator_export.py`, `report.py`, `targets.py` | SQLite store, JSON export, Markdown reports, cross-run rollups |
@@ -79,8 +79,9 @@ These are the rules a change must not break.
   validation.
 - **Authorization is enforced in code.** Live runs need an engagement with an attestation and the `--authorized` flag.
   Prompts and skills grant nothing.
-- **Only the operator widens authority.** `/scope`, `/method` and `/budget` are terminal commands the model cannot call.
-  State-changing requests wait for the operator's approval, and are denied when there is no terminal.
+- **Only the operator widens authority.** `/scope`, `/method`, `/budget` and `/cred` are terminal commands the model cannot call.
+  State-changing requests, and any request that sends a credential, wait for the operator's approval, and are denied when there is no
+  terminal.
 - **Checks are code, skills are data.** Checks load only from installed packages through the `partex.checks` entry
   point. Skills under `skills/` are Markdown that is read, never imported or executed.
 - **All writes go through `RunStore`.** The engine and verification record runs, evidence and results. The agent layer
@@ -100,7 +101,8 @@ Every request passes these in `target.py` before anything leaves the machine (ru
 5. **Budgets:** the request rate (`max_rps`), total requests (`max_requests`) and writes (`max_write_requests`).
 
 Redirects are never followed automatically; a follow is validated like a new request. Role clients share one request
-budget and one DNS pin table.
+budget and one DNS pin table. Each client keeps the cookies the target sets and sends them on later requests, so a
+request after a login is not anonymous.
 
 ## Runs and evidence
 
@@ -148,14 +150,17 @@ call, so scope, budget, approval and audit always apply.
 
 ## Secrets
 
-Engagements name credential environment variables, never values. The database holds captured traffic **in cleartext**,
-because replay needs it, so treat it as sensitive. At capture, credential headers, `Set-Cookie` values and matched
-credentials are listed in `secret_fields`; exports and model-facing tool results redact them by default.
+Engagements name credential environment variables, never values. Values are held in memory, seeded from those
+variables or typed with `/cred set`. The model sees only names: it writes `{{cred:NAME}}`, `target.py` substitutes the
+value as the request is sent, and every such request needs the operator's approval.
 
-Matching a credential's value depends on the client having been given it. On `main`, role clients are; the primary
-client used by `test`, `agent` and `verify` is not yet, so a primary credential outside a recognised credential header
-may be stored and shown unredacted. PR [#336](https://github.com/mdfranz/partex/pull/336) addresses this; update this
-section when it merges.
+Every client redacts the engagement's credentials as it captures: from URLs (scheme, host and port stay as written),
+response headers and response bodies. Other sensitive values, such as credential request headers and `Set-Cookie`,
+are listed in `secret_fields`, which exports and model-facing tool results redact by default.
+
+**Treat the database as sensitive.** It still holds secrets in cleartext, including session cookies and tokens the
+target issues. Matching covers a credential as written, percent-encoded or JSON-escaped, not other transformations,
+and downloaded file contents are not altered. A token returned in a response body is visible to the model.
 
 ## Persistence
 

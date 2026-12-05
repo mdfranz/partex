@@ -655,7 +655,9 @@ Contract rules:
 - `ReviewSummary.finding_ids` must be a subset of the saved run's finding IDs; duplicates
   rejected; empty list with a non-empty run rejected.
 - **Secrets**: at capture time the target client marks fields sourced from engagement
-  credentials (matched header names and body tokens) in `secret_fields`. Storage holds
+  credentials (matched header names and body tokens) in `secret_fields`. Credential values are
+  replaced with `<redacted>` at capture in URLs and in response headers and bodies (#288, #183).
+  Otherwise storage holds
   cleartext (single-operator machine, deterministic `verify` replay needs it), while **both
   the export boundary and the model/telemetry boundary enforce redaction**: exports redact
   `secret_fields` to `<redacted>` by default (`--include-secrets` emits them and prints a
