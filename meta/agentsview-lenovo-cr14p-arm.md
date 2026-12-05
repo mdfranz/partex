@@ -30,6 +30,8 @@ This host has **19 completed `partex` sessions**: 10 Claude Code (9 interactive,
 
 The existing `~/.agentsview` database on this host could not be migrated by v0.50.0 (`migrating model_pricing to microdollars: ... no such column: NEW.cwd`). It held March to August sessions and no `partex` rows. All figures here come from a **fresh archive** built from the on-disk transcripts in a temporary data directory.
 
+The database was repaired after the report was first written (added the missing `sessions.cwd` and `sessions.git_branch` columns, then `source sync --full`; all earlier sessions preserved). The 19 sessions here match the repaired database on message, user-message, tool-call and output-token counts. Cost and activity figures were not recomputed.
+
 ### On-disk vs. archive audit
 
 | Source | On disk | Archived as `partex` | Note |
