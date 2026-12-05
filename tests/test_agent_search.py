@@ -988,27 +988,105 @@ async def test_run_agent_gives_a_google_search_model_its_safety_settings(
     tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv('GOOGLE_API_KEY', 'fake-key')
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'fake-anth-key')
     monkeypatch.delenv('PARTEX_GOOGLE_SAFETY_SETTINGS', raising=False)
-    seen: list[ModelSettings | None] = []
+    seen_search: list[ModelSettings | None] = []
+    seen_tester: list[ModelSettings | None] = []
 
-    def spy(model: Any, *, provider: Any, model_settings: ModelSettings | None = None) -> Any:
-        seen.append(model_settings)
+    def spy_search(model: Any, *, provider: Any, model_settings: ModelSettings | None = None) -> Any:
+        seen_search.append(model_settings)
         return build_search_agent(model, provider=provider, model_settings=model_settings)
+
+    def spy_tester(model: Any, **kwargs: Any) -> Any:
+        seen_tester.append(kwargs.get('model_settings'))
+        return build_tester_agent(model, **kwargs)
 
     async def fake_chat(agent: Any, **kwargs: Any) -> None:
         del agent, kwargs
 
-    monkeypatch.setattr(agent_adapter, 'build_search_agent', spy)
+    monkeypatch.setattr(agent_adapter, 'build_search_agent', spy_search)
+    monkeypatch.setattr(agent_adapter, 'build_tester_agent', spy_tester)
     monkeypatch.setattr(agent_adapter, 'chat', fake_chat)
+
+    eng = _engagement(tmp_path, target_app)
+    google_search = resolve_search_model('google:gemini-2.5-flash', env={'GOOGLE_API_KEY': 'fake-key'})
+    anth_search = resolve_search_model('anthropic:claude-haiku-4-5', env={'ANTHROPIC_API_KEY': 'fake-anth-key'})
+
+    # 1. Default unset env: non-Google analyst + Google search gets default 'off' preset on search only.
     await run_agent(
-        _engagement(tmp_path, target_app),
-        tmp_path / 'runs.db',
+        eng,
+        tmp_path / 'runs1.db',
         'test',
         authorized=True,
         checks=(),
         briefing=False,
-        search_model=resolve_search_model('google:gemini-2.5-flash', env={'GOOGLE_API_KEY': 'fake-key'}),
+        search_model=google_search,
         console=Console(record=True),
     )
-    assert seen == [resolve_google_safety_settings('google:gemini-2.5-flash', env={})]
-    assert seen[0] is not None
+    default_off = resolve_google_safety_settings('google:gemini-2.5-flash', env={})
+    assert default_off is not None
+    assert seen_tester[-1] is None and seen_search[-1] == default_off
+
+    # 2. Explicit PARTEX_GOOGLE_SAFETY_SETTINGS in mixed sessions applies only to the Google role, without failing.
+    monkeypatch.setenv('PARTEX_GOOGLE_SAFETY_SETTINGS', 'high')
+    high = resolve_google_safety_settings('google:gemini-2.5-flash', env={'PARTEX_GOOGLE_SAFETY_SETTINGS': 'high'})
+    assert high is not None
+
+    console_non_google_analyst = Console(record=True)
+    await run_agent(
+        eng,
+        tmp_path / 'runs2.db',
+        'test',
+        authorized=True,
+        checks=(),
+        briefing=False,
+        search_model=google_search,
+        console=console_non_google_analyst,
+    )
+    assert seen_tester[-1] is None and seen_search[-1] == high
+    assert console_non_google_analyst.export_text().count('Gemini configurable content filters:') == 1
+
+    console_google_analyst = Console(record=True)
+    await run_agent(
+        eng,
+        tmp_path / 'runs3.db',
+        'google:gemini-2.5-pro',
+        authorized=True,
+        checks=(),
+        briefing=False,
+        search_model=anth_search,
+        console=console_google_analyst,
+    )
+    assert seen_tester[-1] == high and seen_search[-1] is None
+    assert console_google_analyst.export_text().count('Gemini configurable content filters:') == 1
+
+    # 3. Dual-Google session prints the startup safety warning once, not twice.
+    console_both_google = Console(record=True)
+    await run_agent(
+        eng,
+        tmp_path / 'runs4.db',
+        'google:gemini-2.5-pro',
+        authorized=True,
+        checks=(),
+        briefing=False,
+        search_model=google_search,
+        console=console_both_google,
+    )
+    assert seen_tester[-1] == high and seen_search[-1] == high
+    assert console_both_google.export_text().count('Gemini configurable content filters:') == 1
+
+    # 4. Neither role is Google: fails closed before opening a store or socket.
+    before_requests = len(target_app.requests)
+    bad_db = tmp_path / 'never-opened.db'
+    with pytest.raises(ModelConfigError, match='neither --model nor --search-model is a google:/google-cloud:'):
+        await run_agent(
+            eng,
+            bad_db,
+            'test',
+            authorized=True,
+            checks=(),
+            briefing=False,
+            search_model=anth_search,
+            console=Console(record=True),
+        )
+    assert not bad_db.exists() and len(target_app.requests) == before_requests
