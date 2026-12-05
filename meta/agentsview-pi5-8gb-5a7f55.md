@@ -46,34 +46,39 @@ By hand-classified intent, the 17 non-merge commits comprise **9 fixes or harden
 
 ## 3. What Agents Shipped or Submitted for Review
 
-| Commit date (UTC) | Agent | Workstream | Intent | Change | Commit IDs (`main` SHA if rebased) | PR |
-|---|---|---|---|---|---|---|
-| Nov 22 | `pi` | Test-suite typing, #160 | Tooling / Tests | Enforced `pyright` strict over `tests/` via `tests/pyrightconfig.json` in CI (404 errors -> 0 across 13 test files). | `79c62d5` | [#197](https://github.com/mdfranz/partex/pull/197) |
-| Nov 22 | `pi` | Replay verification, #176 | Fix / Hardening | Handed all HTTP replays—not only the first—to check matchers so multi-leg role-pair findings verify accurately. | `7e1dcab` | [#198](https://github.com/mdfranz/partex/pull/198) |
-| Nov 22 | `pi` | Research sandbox isolation, #179 | Tests | Added hermetic tests covering sandboxed research reads and per-run isolation in `tester.py`. | `3c23d54` | [#202](https://github.com/mdfranz/partex/pull/202) |
-| Nov 22 | `pi` | CORS skill severity, #201 | Fix | Aligned `skills/header-review/SKILL.md` permissive-CORS severity (`high` -> `medium`) with the deterministic check. | `0d664e6` | [#203](https://github.com/mdfranz/partex/pull/203) |
-| Nov 22 | `pi` | Bundle outcome fixtures, #178 | Tests / Fixtures | Added saved passive-check outcome fixture bundles (`clean-headers`, `clean-openapi`, `js-inert`, `server-error`) and CLI e2e tests. | `816f531` | [#207](https://github.com/mdfranz/partex/pull/207) |
-| Nov 22 | `pi` | Privacy-signals ordering, #228 | Fix | Made `privacy-signals` finding output order deterministic across runs. | `a20fb4a` (`a22b55b`) | [#229](https://github.com/mdfranz/partex/pull/229) |
-| Nov 22 | `pi` | Regression-verify skill, #187 | Skill / Docs | Added P2.1 data-only `skills/regression-verify/` workflow skill (`SKILL.md`, `drift-classes.md`, `prioritization.md`). | `2e8a5b1` | [#230](https://github.com/mdfranz/partex/pull/230) |
-| Nov 22 | `pi` | GraphQL security playbook, #192 | Skill / Docs | Added `skills/graphql/` playbook (introspection, per-field authz, batching, deep queries) and cross-linked existing skills. | `7322ef9` | [#231](https://github.com/mdfranz/partex/pull/231) |
-| Nov 22 | `pi` | Check ID hint on `run_check`, #232 | Feature | Hinted the paired deterministic check ID when an agent passes a skill name to `run_check`. | `d66da61` | [#233](https://github.com/mdfranz/partex/pull/233) |
-| Nov 22 | `pi` | Source-map analysis, #193 | Feature | Fetched and parsed exposed `.js.map` source maps in `js-analysis`, extracting entropy secrets and router/webpack endpoints. | `b4cc2f4` | [#234](https://github.com/mdfranz/partex/pull/234) |
-| Nov 28 | `antigravity-cli` | URL secret scrubbing, #260 | Hardening | Scrubbed raw and URL-encoded engagement/session secrets from `WriteAction` displays, approval prompts, and SQLite audit rows. | `3a1afe6` | [#284](https://github.com/mdfranz/partex/pull/284) |
-| Nov 28 | `antigravity-cli` | Decision question lint, #282 | Hardening | Extended `decide.py` question lint to reject date/time and arithmetic predicates *(followed up on `acer-cr516g` in `244400a`)*. | `c1f1549` | [#285](https://github.com/mdfranz/partex/pull/285) |
-| Nov 29 | `antigravity-cli` | JS script coverage gaps, #272 | Fix | Recorded a coverage gap in `js-analysis` when HTML `<script src>` references first-party scripts never downloaded *(followed up on `acer-cr516g` in `fb9e537`)*. | `737eb8b` | [#286](https://github.com/mdfranz/partex/pull/286) |
-| Nov 29 | `antigravity-cli` | Target telemetry spans, #269 | Feature | Added `scheme`/`port`/`query_keys` and `ERROR` status on `target.py` spans and propagated `run_id` baggage *(followed up on `acer-cr516g` in `61e732a`)*. | `2e17f96` | [#290](https://github.com/mdfranz/partex/pull/290) |
-| Nov 30 | `antigravity-cli` | Per-host OpenAPI scoping, #298 | Fix / Hardening | Scoped `api-contract-conformance` contracts per host and ignored non-API CDN/HTML edge responses. | `e2c4659` (`4ddd6d8`) | [#316](https://github.com/mdfranz/partex/pull/316) |
-| Dec 5 | `antigravity-cli` | Mixed-provider safety settings, #322 | Fix | Resolved `PARTEX_GOOGLE_SAFETY_SETTINGS` per generative role so mixed-provider `--model` / `--search-model` runs succeed (review fixup on PR #326). | `bca0b09` | [#326](https://github.com/mdfranz/partex/pull/326) |
-| Dec 5 | `antigravity-cli` | DNS-pinned redirect cookies, #329 | Fix / Hardening | Let `httpx` cookie jar match logical hostnames across DNS-pinned redirects, stripped cross-origin `Authorization`, and merged `origin/main` (`9b1cdc5`). | `a1755c1`, `9b1cdc5` | [#330](https://github.com/mdfranz/partex/pull/330) |
+| Commit date (UTC) | Agent | Model | Workstream | Intent | Change | Commit IDs (`main` SHA if rebased) | PR |
+|---|---|---|---|---|---|---|---|
+| Nov 22 | `pi` | `z-ai/glm-5.3` | Test-suite typing, #160 | Tooling / Tests | Enforced `pyright` strict over `tests/` via `tests/pyrightconfig.json` in CI (404 errors -> 0 across 13 test files). | `79c62d5` | [#197](https://github.com/mdfranz/partex/pull/197) |
+| Nov 22 | `pi` | `z-ai/glm-5.3` | Replay verification, #176 | Fix / Hardening | Handed all HTTP replays—not only the first—to check matchers so multi-leg role-pair findings verify accurately. | `7e1dcab` | [#198](https://github.com/mdfranz/partex/pull/198) |
+| Nov 22 | `pi` | `z-ai/glm-5.3` | Research sandbox isolation, #179 | Tests | Added hermetic tests covering sandboxed research reads and per-run isolation in `tester.py`. | `3c23d54` | [#202](https://github.com/mdfranz/partex/pull/202) |
+| Nov 22 | `pi` | `z-ai/glm-5.3` | CORS skill severity, #201 | Fix | Aligned `skills/header-review/SKILL.md` permissive-CORS severity (`high` -> `medium`) with the deterministic check. | `0d664e6` | [#203](https://github.com/mdfranz/partex/pull/203) |
+| Nov 22 | `pi` | `z-ai/glm-5.3` | Bundle outcome fixtures, #178 | Tests / Fixtures | Added saved passive-check outcome fixture bundles (`clean-headers`, `clean-openapi`, `js-inert`, `server-error`) and CLI e2e tests. | `816f531` | [#207](https://github.com/mdfranz/partex/pull/207) |
+| Nov 22 | `pi` | `z-ai/glm-5.3` | Privacy-signals ordering, #228 | Fix | Made `privacy-signals` finding output order deterministic across runs. | `a20fb4a` (`a22b55b`) | [#229](https://github.com/mdfranz/partex/pull/229) |
+| Nov 22 | `pi` | `z-ai/glm-5.3` | Regression-verify skill, #187 | Skill / Docs | Added P2.1 data-only `skills/regression-verify/` workflow skill (`SKILL.md`, `drift-classes.md`, `prioritization.md`). | `2e8a5b1` | [#230](https://github.com/mdfranz/partex/pull/230) |
+| Nov 22 | `pi` | `z-ai/glm-5.3` | GraphQL security playbook, #192 | Skill / Docs | Added `skills/graphql/` playbook (introspection, per-field authz, batching, deep queries) and cross-linked existing skills. | `7322ef9` | [#231](https://github.com/mdfranz/partex/pull/231) |
+| Nov 22 | `pi` | `deepseek/deepseek-v4-pro-0813` | Check ID hint on `run_check`, #232 | Feature | Hinted the paired deterministic check ID when an agent passes a skill name to `run_check`. | `d66da61` | [#233](https://github.com/mdfranz/partex/pull/233) |
+| Nov 22 | `pi` | `deepseek/deepseek-v4-pro-0813` | Source-map analysis, #193 | Feature | Fetched and parsed exposed `.js.map` source maps in `js-analysis`, extracting entropy secrets and router/webpack endpoints. | `b4cc2f4` | [#234](https://github.com/mdfranz/partex/pull/234) |
+| Nov 28 | `antigravity-cli` | `gemini-4-neon` | URL secret scrubbing, #260 | Hardening | Scrubbed raw and URL-encoded engagement/session secrets from `WriteAction` displays, approval prompts, and SQLite audit rows. | `3a1afe6` | [#284](https://github.com/mdfranz/partex/pull/284) |
+| Nov 28 | `antigravity-cli` | `gemini-4-neon` | Decision question lint, #282 | Hardening | Extended `decide.py` question lint to reject date/time and arithmetic predicates *(followed up on `acer-cr516g` in `244400a`)*. | `c1f1549` | [#285](https://github.com/mdfranz/partex/pull/285) |
+| Nov 29 | `antigravity-cli` | `gemini-4-neon` | JS script coverage gaps, #272 | Fix | Recorded a coverage gap in `js-analysis` when HTML `<script src>` references first-party scripts never downloaded *(followed up on `acer-cr516g` in `fb9e537`)*. | `737eb8b` | [#286](https://github.com/mdfranz/partex/pull/286) |
+| Nov 29 | `antigravity-cli` | `gemini-4-neon` | Target telemetry spans, #269 | Feature | Added `scheme`/`port`/`query_keys` and `ERROR` status on `target.py` spans and propagated `run_id` baggage *(followed up on `acer-cr516g` in `61e732a`)*. | `2e17f96` | [#290](https://github.com/mdfranz/partex/pull/290) |
+| Nov 30 | `antigravity-cli` | `gemini-4-carbon` | Per-host OpenAPI scoping, #298 | Fix / Hardening | Scoped `api-contract-conformance` contracts per host and ignored non-API CDN/HTML edge responses. | `e2c4659` (`4ddd6d8`) | [#316](https://github.com/mdfranz/partex/pull/316) |
+| Dec 5 | `antigravity-cli` | `gemini-4-carbon` | Mixed-provider safety settings, #322 | Fix | Resolved `PARTEX_GOOGLE_SAFETY_SETTINGS` per generative role so mixed-provider `--model` / `--search-model` runs succeed (review fixup on PR #326). | `bca0b09` | [#326](https://github.com/mdfranz/partex/pull/326) |
+| Dec 5 | `antigravity-cli` | `gemini-4-carbon` | DNS-pinned redirect cookies, #329 | Fix / Hardening | Let `httpx` cookie jar match logical hostnames across DNS-pinned redirects, stripped cross-origin `Authorization`, and merged `origin/main` (`9b1cdc5`). | `a1755c1`, `9b1cdc5` | [#330](https://github.com/mdfranz/partex/pull/330) |
 
-### Subsystem Churn (17 non-merge commits: `+3,980 / -482` LOC)
-- **`tests/` (14/17 commits, 82%):** 22 unique files, `+1,758 / -81` LOC (44.2% of all added lines)
-- **`src/partex/checks/` (5 commits):** 6 unique files, `+1,088 / -249` LOC
-- **`skills/` & `docs/skills/` (4 commits):** 12 unique files, `+532 / -8` LOC
-- **`src/partex/agent_adapter/` (5 commits):** 4 unique files, `+227 / -74` LOC
-- **`fixtures/` (2 commits):** 11 unique files, `+207 / -0` LOC
-- **`src/partex/` core (`target`, `verify`, `telemetry`, `engine`, `models_config`) (4 commits):** 5 unique files, `+167 / -70` LOC
-- **`.github/workflows/` (1 commit):** 1 file (`ci.yml`), `+1 / -0` LOC
+### Changed Lines by Code Area & Agent (17 non-merge commits: `+3,980 / -482` LOC)
+
+| Code Area | `pi` (`+ins/-del`) | `antigravity-cli` (`+ins/-del`) | Total (`+ins/-del`) | Total Churn |
+|---|---:|---:|---:|---:|
+| `tests/` & `fixtures/` | `+732 / -50` | `+1,233 / -31` | `+1,965 / -81` | 2,046 |
+| `src/partex/checks/` | `+310 / -32` | `+778 / -217` | `+1,088 / -249` | 1,337 |
+| `skills/` & `docs/skills/` | `+532 / -8` | `0` | `+532 / -8` | 540 |
+| `src/partex/agent_adapter/` | `+29 / -1` | `+198 / -73` | `+227 / -74` | 301 |
+| `src/partex/` core (`target`, `verify`, `telemetry`, `engine`, `models_config`) | `+16 / -7` | `+151 / -63` | `+167 / -70` | 237 |
+| `.github/workflows/` | `+1 / -0` | `0` | `+1 / -0` | 1 |
+| **Total** | **`+1,620 / -98`** | **`+2,360 / -384`** | **`+3,980 / -482`** | **4,462** |
+
+`pi` authored 100% of `skills/` & `docs/skills/` changes and the CI `pyright` gate, whereas `antigravity-cli` authored 74% of `checks/` churn, 90% of `agent_adapter/` churn, and 90% of `src/partex/` core churn; 14 of 17 commits (82%) bundled hermetic `pytest` tests.
 
 ---
 
@@ -143,6 +148,16 @@ Paths are relative to the repository root across the 17 non-merge commits.
 - **Velocity:** Turn cycle p50 `0.2s`, p90 `4.7s`, mean `1.46s` (`124.6` messages/active hour); first response p50 `0.7s`, p90 `2.4s`, mean `0.88s`.
 - **Archetypes (human):** `2` quick, `7` standard, `0` deep, `0` marathon (`primary`: `standard`).
 
+#### Semantic Tool-Call Breakdown (unpacking `Bash` by command intent)
+
+| Agent | Total | Explore | Edit `src/` | Edit `tests/` & `fixtures/` | Edit `skills/` & docs | Edit via shell | Verify (`pytest`/`ruff`/`pyright`) | `git` | `gh` PR/issue | Other / Plan |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `antigravity-cli` | 464 | 222 | 61 | 31 | 1 | 0 | 36 | 40 | 39 | 34 |
+| `pi` | 447 | 210 | 23 | 33 | 16 | 3 | 85 | 31 | 46 | 0 |
+| `codex` | 28 | 10 | 0 | 0 | 0 | 3 | 1 | 7 | 6 | 1 |
+
+Unpacking `pi`'s 342 `Bash` calls shows `85` verification runs (`pytest`/`ruff`/`pyright`), `177` shell-based read/search commands (`210` total explore), `46` GitHub CLI actions, `31` git commands, and only `3` shell-based file edits.
+
 ### Health & Friction Signals
 - **`antigravity-cli`** (`transcript_fidelity: "full"` under `agentsview v0.50.0`): `8` tool failures (`5` in the 3-PR review/conflict session `0d9b95ba` -> `B/85`), `0` retries, `0` edit churn, `0` compactions, max peak context `413,504`.
 - **`pi`**: `9` tool failures, `0` retries, `4` edit churn, `2` context compactions (`1` each in the two 5-PR marathon sweeps `01a202b0` `C/71` and `01a20554` `B/89`), max peak context `175,893`.
@@ -186,7 +201,9 @@ Paths are relative to the repository root across the 17 non-merge commits.
 ## 10. Attribution Methodology, Limits & Session IDs
 
 - **Commit attribution:** Both `commit_links` and `commit_trailers` in `~/.agentsview/sessions.db` are empty on `pi5-8gb-5a7f55` (`agentsview git-hook` is not installed in `.git/hooks`). Every local commit recorded in `git reflog` (`18` commits total since clone creation on Nov 22) was matched deterministically to `tool_calls` (`git commit`) in `agentsview session messages`, capturing the exact turn ordinal and active model, then verified against `origin/main` (`5af744d`) and GitHub PR state.
-- **Limits:**
+- **Limits & attribution gotchas:**
+  - Local `.git/config` on `pi5-8gb-5a7f55` sets `user.name = pi agent` across all harnesses (including `antigravity-cli`), so git author identity cannot distinguish which harness authored a commit.
+  - `pi` running `z-ai/glm-5.3` / `deepseek/deepseek-v4-pro-0813` emitted misleading `Co-Authored-By: Claude Sonnet` trailers on PRs `#229`–`#234` (just as `z-ai/glm-5.3-prime` signed issues `#192`–`#196` as `Agent Name: Claude`), underscoring why local session records must outrank git trailers and self-reported headers.
   - Two commits (`a20fb4a` on `#228` and `e2c4659` on `#298`) were rebased onto `main` from another machine before merge (`a22b55b` and `4ddd6d8`); diffstats above reflect the commits authored on this host.
   - `agentsview v0.50.0` records `transcript_fidelity: "full"` for `antigravity-cli` on this machine, whereas `pi` and `codex` omit `transcript_fidelity` metadata and use provider-specific tool wrappers (`codex` batches shell invocations inside `exec_command` JS promises, undercounting individual shell commands relative to `pi`).
 - **Sessions behind the commit inventory** (accepted by `agentsview session get`):
