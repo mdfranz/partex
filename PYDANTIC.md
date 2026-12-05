@@ -1,6 +1,17 @@
 # How `partex` uses the Pydantic AI stack
 
-`partex` pairs interactive LLM reasoning with deterministic, code-enforced security boundaries across the [Pydantic](https://github.com/pydantic/pydantic) ecosystem. Where a general coding assistant gives a model broad workspace and shell authority, `partex` inverts the defaults: **a deterministic Python engine owns authorization, sockets, scope, secret redaction, SQLite durability, and findings**, while **Pydantic AI, Pydantic AI Harness, Pax, Monty, and Logfire** provide typed contracts, capability isolation, sandboxed analysis, an operator-controlled terminal shell, and local-first observability.
+`partex` pairs interactive LLM reasoning with deterministic, code-enforced security boundaries across the [Pydantic](https://github.com/pydantic/pydantic) ecosystem. Authorized web and API testing handles untrusted target responses, strict scope rules, rate budgets, and live credentials—so prompt instructions alone can never be trusted to enforce safety.
+
+Where a general coding assistant gives a model broad workspace, filesystem, and shell authority, `partex` inverts the defaults and splits responsibilities into two clean halves:
+
+- **Deterministic Python engine (no model required):** Owns written authorization gates, outbound HTTP sockets (`ScopedHttpClient`), scope and DNS pinning, request and write budgets, credential substitution and capture-time redaction, SQLite durability, deterministic checks, and replay verification.
+- **Pydantic AI stack (interactive reasoning & isolation):**
+  - **Pydantic** enforces strict data contracts (`extra='forbid'`) across engagements, evidence, findings, and decision outputs.
+  - **Pydantic AI** isolates four dedicated agent roles (tester, reviewer, web search, and decision classifier), frames untrusted target bytes, and loads Markdown playbooks as inert deferred capabilities.
+  - **Pydantic AI Harness** provides `CodeMode`, loop detection (`DetectLoops`), tool-argument repair, and structured operator approval schemas.
+  - **Pax** runs the terminal UI with operator-only slash commands (`/scope`, `/method`, `/budget`, `/cred`, `/targets`, `/report`, `/secrets`) that never reach the model.
+  - **Monty** executes model-written Python (`run_code`) inside an in-process sandbox with zero OS authority—exposing only pure read tools and a read-only mount of the current run's downloads.
+  - **Logfire** records local-first `0600` JSONL traces by default (with opt-in remote export) while scrubbing credentials and keeping sensitive content out of spans.
 
 For background on Pydantic's terminal client, capability SDK, and execution-boundary design, see Pydantic's [Pax & Pydantic AI Harness beta announcement](https://pydantic.dev/articles/pax-harness-beta) and [Code Mode vs. Sandboxes](https://pydantic.dev/articles/code-mode-vs-sandboxes).
 

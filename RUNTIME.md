@@ -1,117 +1,85 @@
-# Partex runtime decisions
+# Runtime
 
-[PLAN.md](PLAN.md) owns milestone sequencing and validation gates. This document defines what
-each execution environment can access, how long its state lives, and how failures are handled.
+What each execution environment in `partex` can access, how long its state lives, and how failures are handled, as built on this branch. Unbuilt and deferred designs sit at the bottom under [Planned and deferred](#planned-and-deferred).
 
-## Deterministic passive checks
+[PLAN.md](PLAN.md) owns milestone sequencing and validation gates; [ARCHITECTURE.md](ARCHITECTURE.md) covers the component map, send-time gate, secret redaction, and persistence; [DEPS.md](DEPS.md) covers library choices and browser engine options.
 
-Run installed Python checks through the passive engine. Check packages are trusted code.
-Checks receive validated evidence and return findings candidates. The engine validates
-evidence references and owns persistence. Markdown skills remain guidance. The passive
-pipeline can complete without model calls or a model-code runtime.
+## Environments at a glance
 
-## M5 read-only reviewer and live agent
+| Environment | Access (`network / fs / DB / creds`) | State lifetime | On failure |
+| --- | --- | --- | --- |
+| **Passive checks** (`review`, post-capture in `test` / `agent`) | No network; no direct fs (verified artifact reads via engine); no DB handle; no creds | Stateless per run | In `review`, marks run `checks_failed` and publishes nothing; in live runs, earlier evidence and findings stay committed |
+| **Active checks & `verify`** (`test`, `verify`, `run_check`) | Outbound HTTP only via `ScopedHttpClient` (or per-role clients); no DB handle; no direct cred reads | Per-run / per-replay | Evidence commits at capture time and findings per check, preserving captured work on crash or budget exhaustion; `verify` records `inconclusive` on transport/budget error without deleting findings |
+| **Saved-run reviewer** (`partex chat <run-id>`, `partex_reviewer_agent`) | Model provider network only; read-only DB (`RunReader`); no target HTTP client, write tools, Monty mount, or creds | Session-scoped; conversation & history persisted in `<db>.clai2/` | Failed startup briefing prints a warning and still opens chat |
+| **Live agent** (`partex agent <engagement>`, `partex_tester_agent`) | Model provider + scoped target HTTP via direct tools; `RunStore` writes via tools; `save_report` writes to `<db>.reports/<run_id>/`; sees credential names only (`{{cred:NAME}}`) | Session-scoped (`created` until exit, then finalized); ephemeral Pax config dir | Tool errors return to the model and are audited; aborted sessions keep committed evidence and findings |
+| **Monty `run_code` sandbox** (inside `partex agent`) | Zero OS authority (`os_access=None`: no network, shell, env, clock); read-only `/artifacts` mount for current run only; 10 redacted read tools only; no creds | Fresh per session; discarded on exit | Exceeding time (`10 s`), memory (`256 MiB`), or tool-call (`50`) limits aborts the snippet without mutating stored state |
+| **Web search agent** (`--search-model`, `partex_search_agent`) | Provider-native search only (`WebSearch(local=None)`, no host socket); zero host tools, deps, DB, target client, or fs | Stateless one-shot per call (`20` calls/session cap) | Content-filter blocks return a short message and audit `content-filter`; refused or failed queries are audited and never saved to `web_research` |
+| **Decision model** (`--decision-model`, `partex_decision_agent`) | Provider API only (bounded redacted excerpts); zero tools, deps, DB, target client, or fs | Stateless one-shot per call (`100` calls/session cap) | Never raises; returns a typed `DecisionResult` (`answered \| handoff \| refused \| timeout \| error`) |
 
-`partex chat <run-id>` (read-only reviewer) and `partex agent <engagement>` (live session) are implemented over Pax.
-Both load only partex's own operator plugins, from a settings store of their own, with Pax's `run.code_mode` and
-`run.speculative_code_mode` off: `/targets` in both, and in `agent` also `/scope`, `/method`, `/budget`, `/cred`,
-`/report` and `/secrets`. Slash commands never reach the model. Host sandbox detection (`partex sandboxes`, #84) and
-live-session Monty Code Mode (#83, below) are implemented.
+## Deterministic checks and verification
 
-**Reviewer Code Mode (planned, not built).** The reviewer calls its read tools directly today. The intended design
-attaches `CodeMode(tools=['list_findings', 'get_finding', 'lookup_evidence'], eager=True, ..., mount=None,
-os_access=None)` directly to `partex_reviewer_agent`, so generated Python can group findings, compare captured headers
-and correlate records. Host tools enforce the current run ID and redact results before returning them to the snippet.
-The sandbox gets no filesystem mounts, credentials, shell, network access or store handles.
+Installed Python checks loaded through `partex.checks` entry points are trusted code; Markdown playbooks under `skills/` are inert guidance data and are never imported or executed.
 
-**Live session (`partex agent`, #83).** `partex_tester_agent` carries `CodeMode(tools=[...read tools...],
-eager=True, mount=MountDir('/artifacts', <db>.artifacts/<run_id>, 'read-only'), os_access=None,
-max_tool_calls=50, resource_limits=...)`, with limits of 10 seconds and 256 MiB. The model gets one `run_code` tool whose Python runs in Monty
-with no network, shell, env, clock, or filesystem beyond the read-only `/artifacts` mount; `import socket`
-and `import subprocess` fail and a write to the mount raises `PermissionError`. Only the pure read tools
-(`list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `lookup_evidence`, `list_research`,
-`lookup_research`, `list_reports`, `read_report`) are wrapped, so they are callable *only* from `run_code`.
-`http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, and
-(when `--search-model` is set) `web_search` stay direct tool calls: scope, rate limit, budget, egress rules, and
-audit apply exactly as before, and a snippet that names one gets an undefined-name error. When `--search-model` is
-configured (`anthropic:`, `google:` API key, `google-cloud:` ADC, or `openai:`; never Gateway), `web_search` runs in a
-separate one-shot agent with `WebSearch(local=None)` (provider-native search only — partex opens no host socket)
-and zero function tools, deps, or filesystem/DB access. On Anthropic it sends `allowed_callers=['direct']`, so the
-model calls search itself and never from a server-side code-execution sandbox (which would also drop source
-citations). On OpenAI it uses the Responses API and asks for each search's source URLs
-(`openai_include_web_search_sources`). A search blocked by the provider's content filter fails with a short message
-and is audited as `content-filter`. Downloads are stored per run (`<db>.artifacts/<run_id>/`) and only the
-current run's directory is mounted, so earlier runs' files (possibly from other targets) stay invisible. Wrapped calls still write their `tool_calls` audit rows. Pax's
-`run.code_mode` stays off and `coder` stays unloaded. State is fresh per session.
+- **Passive checks** are pure functions over validated evidence that return finding drafts. The engine validates evidence references and owns persistence, so the passive pipeline completes without model calls or a model-code runtime.
+- **Active checks and `verify`** receive `ScopedHttpClient` (or per-role clients when `role_aware`), never build their own HTTP stack, and never write to SQLite directly. Capture-time evidence commits and per-check finding commits preserve already paid-for work if a run crashes or exhausts its budget.
+- **`verify`** replays a finding's recipe inside the scope snapshot recorded on its run and records `confirmed`, `not_reproduced`, or `inconclusive` without deleting the finding.
 
-**Approval and credentials (#65, #183).** A state-changing request waits for the operator's answer in the terminal.
-Credential values are held in memory only, seeded from the engagement's variables or typed with `/cred set`. The model
-sees names and writes `{{cred:NAME}}`; `target.py` substitutes the value at send time. Every request that sends a
-credential needs its own approval, safe methods included, with no approve-for-session. With no terminal to ask,
-anything that needs approval is denied and nothing is sent.
+## Interactive terminal sessions (Pax)
 
-**Decision model (`--decision-model` / `-D`, #256).** Optional and off by default (`google-decisions:`,
-`openai-decisions:`, or degraded uncalibrated `anthropic:` via `NativeOutput`; never Gateway or
-Vertex ADC). Each decision call runs in a stateless, one-shot `partex_decision_agent`
-(`DecisionRunner` in `agent_adapter/decide.py`) with zero tools, deps, DB handles, target-client
-access, or filesystem mounts. Inputs are bounded, secret-redacted, and framed in
-`<partex_untrusted_data>` via `frame_decision_excerpt` alongside explicit untrusted-data
-instructions. Calls enforce per-call timeouts and a session cap, return a typed `DecisionResult`
-(`answered | handoff | refused | timeout | error`, with `calibrated=False` and `top_p=None` for
-uncalibrated `anthropic:`, never faking `p=1.0`) without raising on failure, emit metadata-only
-spans by default (`include_content=False`, #238), and carry the same egress class as the analyst
-(bounded redacted evidence excerpts sent to the configured provider).
+`partex chat <run-id>` and `partex agent <engagement>` run over Pax with `CHAT_SETTINGS` (`model=None`, `code_mode=False`, `speculative_code_mode=False`, `session_namer=False`). Pax's workspace Code Mode, `coder`, and saved or drop-in user plugins stay disabled, and both commands enforce a per-prompt turn cap (`DEFAULT_REQUEST_LIMIT = 200`, overridable via `--request-limit`).
 
-Start with fresh sandbox state for each review invocation. State may live across turns within
-that invocation and is discarded on exit, including when conversation history is retained.
-Enforce time, memory, output, and tool-call limits. Cancel pending work when a turn is
-cancelled, and discard the sandbox session after a terminal time or memory limit. The
-operator can retry the review without changing stored evidence or findings.
+Operator-only slash commands are handled by the terminal shell and never reach the model:
 
-## M5 speculative reads
+- **`partex chat <run-id>`** opens SQLite read-only (`RunReader`), loads only `partex_targets` (`/targets`) from `<db>.clai2/config.db`, and calls its 10 read tools directly (no Code Mode yet).
+- **`partex agent <engagement>`** loads only `partex_targets` and `partex_scope` (`/targets`, `/scope`, `/method`, `/budget`, `/cred`, `/report`, `/secrets`) from an ephemeral temporary settings directory, and attaches `DetectLoops`.
 
-Not built yet; it depends on reviewer Code Mode. Keep speculation opt-in. Eager Code Mode runs complete statements as they stream. Speculation
-can start independent reads before execution reaches their statement. Two lookups whose IDs
-are already known are candidates. A lookup that needs an ID from an earlier result must wait.
+## Monty Code Mode (`run_code` in `partex agent`)
 
-Pax's stock `SpeculativeExecution` allowlist hardcodes `FileSystem`, `PaxDocs`, and the legacy `ClaiDocs` tools (`SPECULATIVE_TOOLS`) and overrides `read_only` metadata. Attaching `CodeMode(..., speculate=['list_findings', 'get_finding', 'lookup_evidence'])` directly on `partex_reviewer_agent` restricts speculation to the reviewer's run-scoped reads without modifying Pax, and counts speculative calls against concurrency and tool-call limits from launch, including calls that are discarded. Cancel unused work where possible.
+`partex_tester_agent` attaches `CodeMode` directly with `eager=True`, `mount=MountDir('/artifacts', <db>.artifacts/<run_id>, 'read-only')`, `os_access=None`, `max_tool_calls=50`, and resource limits of **10 seconds** and **256 MiB**.
 
-Compare direct calls, eager Code Mode, and eager Code Mode with speculation on the same
-offline fixtures. Record answer accuracy, time to answer, and calls started, reused, or
-discarded. Verify redaction, run isolation, and cancellation in each mode. Consider enabling
-speculation by default only if the observed latency improvement justifies the added work.
+- **Sandbox isolation:** `run_code` has no network, shell, environment variables, clock, or host filesystem access outside `/artifacts`. `import socket` and `import subprocess` fail, and writes to `/artifacts` raise `PermissionError`. Because only the current run's directory is mounted, downloads from earlier runs (potentially other targets) remain invisible.
+- **Session lifetime:** Sandbox state starts fresh per session and is discarded on exit; snippet errors or resource-limit terminations never alter stored evidence or findings.
+- **Packaging and host detection:** `pydantic-monty`, its client, and its worker runtime ship as exact-pinned PyPI wheels in `uv.lock` (Pax depends on `pydantic-monty` even when Code Mode is off). [scripts/check_greenfield.py](scripts/check_greenfield.py) verifies version resolution and worker startup in a fresh environment, and `partex sandboxes` probes Monty, Docker, Podman, and Linux `bubblewrap` via argument-list calls (`5 s` timeout, never a shell).
 
-## M7 browser capture harness
+| Callable only inside `run_code` (Monty) | Direct agent tools only (outside Monty) |
+| --- | --- |
+| `list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `lookup_evidence`, `list_research`, `lookup_research`, `list_reports`, `read_report` | `http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, and (when `--search-model` is set) `web_search` |
 
-Not built yet. The harness is an evidence producer and an active probe surface, never a check runtime:
-deterministic checks and the verification runner keep the scoped client. Primary mode
-attaches over CDP to an operator-launched Chromium, so partex never manages browser binaries
-or touches the operator's credentials — the browser holds the session. Managed Chromium is
-used only for the credential-free mock-stub discovery mode and CI fixtures against localhost.
+Wrapped read calls still write their `tool_calls` audit rows. Naming a direct tool inside a `run_code` snippet raises a `NameError`, so scope checks, rate limits, request budgets, egress validation, write approvals, and audit rules always apply outside the sandbox.
 
-Scope is enforced at the automation-layer route hook, not prompts: out-of-scope navigations
-and requests are aborted before send and recorded on the run, and harness requests share
-the engagement's `max_rps` / `max_requests` budgets. Browser contexts map one-to-one onto
-`engagement.roles` with isolated storage state, discarded at session end. Every exchange
-commits at capture time (source `capture:browser:<seq>`), so a browser crash or cancelled
-session leaves all committed evidence readable; `Cookie`/`Authorization` headers from
-browser captures are blanket-marked `secret_fields`, and `Set-Cookie` is marked value-only
-so cookie attributes stay visible to policy checks and redacted round-trips; both are
-redacted at the export and model-facing boundaries like any other secret. Commands that
-touch the harness pin anyio's
-asyncio backend (Playwright's async API is asyncio-native) and fail loudly on trio. The
-M7 gate is [PLAN.md](PLAN.md) §13.6; engine options and the raw-CDP fallback are recorded
-in [DEPS.md](DEPS.md).
+## Operator approval and credentials
 
-## Full Python and native tools
+See [ARCHITECTURE.md#secrets](ARCHITECTURE.md#secrets) for capture-time redaction and `secret_fields` rules. At runtime:
 
-Defer a second runtime until an offline analysis task needs packages or binaries unavailable
-in Monty. Evaluate a local microVM such as BoxLite or Smol with networking disabled, a copy
-of the required inputs, no host credentials, and a disposable guest. Treat outputs as
-untrusted data. A full Python kernel under the host user's account has that user's authority.
+- **Write approval (`WriteGate`):** State-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) wait on the operator's terminal picker to approve once, approve for this session (keyed by method, scheme, host, port, and exact path; never a wildcard), or deny.
+- **In-memory credentials:** Credential values stay in memory only, seeded from engagement environment variable names or entered via `/cred set`. The model sees only names and writes `{{cred:NAME}}`; `target.py` substitutes the value at send time.
+- **Per-send credential gate:** Every request that sends a credential requires its own approval—safe methods included—with no approve-for-session.
+- **Unattended sessions:** Without a terminal (headless or non-TTY), anything requiring approval is denied and nothing is sent.
 
-## M0 local dependencies
+## Isolated model roles
 
-Pax depends on `pydantic-monty` even when Code Mode is disabled. Install the metapackage, client,
-and worker runtime as the locked PyPI wheels (exact-pinned together). Verify version resolution
-and worker startup in a fresh environment, as `scripts/check_greenfield.py` does.
+### Web search (`--search-model`)
+
+Optional and off by default. Accepts `anthropic:`, `google:` (API key), `google-cloud:` (Vertex ADC), or `openai:` (Responses API), and never Pydantic AI Gateway.
+
+- **Isolation:** Runs in a separate one-shot `partex_search_agent` with `WebSearch(local=None)` (provider-native search only—`partex` opens no host socket) and zero function tools, deps, DB handles, target clients, or filesystem access.
+- **Provider controls:** Anthropic sets `anthropic_web_tools_allowed_callers=['direct']` and `max_uses=3` (disabling server-side code-execution dynamic filtering and preserving citations). OpenAI sets `openai_include_web_search_sources=True`.
+- **Egress validation and bounds:** Queries are collapsed, capped at `200` characters, and refused before send if empty or containing registered secrets, `ev_`/`fn_` IDs, or URLs with embedded credentials or query strings. Sessions are capped at `20` calls, `20` sources per query, and `4,000` answer characters. Successful results persist to `web_research` and return framed in `<partex_untrusted_data>`.
+- **Failure handling:** Provider content-filter blocks return a short message and audit `content-filter` without leaking provider response bodies. Refused or failed queries are audited but never saved to `web_research`.
+
+### Decision model (`--decision-model` / `-D`)
+
+Optional and off by default. Accepts `google-decisions:`, `openai-decisions:` (calibrated single-pass prefill), or degraded uncalibrated `anthropic:` via `NativeOutput` (`calibrated=False`, `top_p=None`, never faking `p=1.0`); never Gateway or Vertex ADC.
+
+- **Isolation:** Runs in a stateless one-shot `partex_decision_agent` (`DecisionRunner` in `agent_adapter/decide.py`) with zero tools, deps, DB handles, target-client access, or filesystem mounts.
+- **Framing and linting:** Inputs are secret-redacted, bounded (`4,000` characters default), and framed in `<partex_untrusted_data>` via `frame_decision_excerpt` alongside untrusted-data instructions. Write-time lint rejects empty, negated, date/time, and arithmetic predicates.
+- **Limits and failure handling:** Enforces a per-call timeout (`10 s` default) and session call cap (`100` calls default), emits metadata-only spans by default (`include_content=False`), and carries the same egress class as the analyst (bounded redacted evidence excerpts sent to the configured provider). Calls never raise on failure—they always return a typed `DecisionResult` (`answered | handoff | refused | timeout | error`).
+
+## Planned and deferred
+
+None of the items below are built on `main`.
+
+- **Reviewer Code Mode (`partex chat`).** Intended design attaches `CodeMode(tools=['list_findings', 'get_finding', 'lookup_evidence'], eager=True, mount=None, os_access=None)` directly to `partex_reviewer_agent` (keeping Pax's workspace Code Mode off) so generated Python can group findings, compare headers, and correlate records. Host tools enforce the current run ID and redact results before returning them; the sandbox gets no filesystem mounts, credentials, shell, network access, or store handles. State starts fresh per review invocation, may live across turns within that invocation, and is discarded on exit (even if conversation history is retained) or after a terminal time or memory limit; turn cancellation cancels pending work, and retrying never alters stored evidence or findings.
+- **Speculative reads (depends on Reviewer Code Mode).** Opt-in only. Eager Code Mode runs complete statements as they stream; speculation starts independent reads whose IDs are already known while dependent reads wait. Attaching `CodeMode(..., speculate=['list_findings', 'get_finding', 'lookup_evidence'])` directly on `partex_reviewer_agent` avoids Pax's stock `SpeculativeExecution` allowlist (`SPECULATIVE_TOOLS`, which hardcodes `FileSystem`, `PaxDocs`, and `ClaiDocs` and overrides `read_only` metadata) without modifying Pax. Speculative calls count against concurrency and tool-call limits from launch (including discarded calls), and unused work is cancelled where possible. Enable by default only if offline fixture benchmarks comparing direct calls, eager Code Mode, and eager + speculation (answer accuracy, latency, calls started/reused/discarded, redaction, run isolation, cancellation) show the latency gain justifies the added work.
+- **Browser capture harness (M7).** Evidence producer and active probe surface only, never a check runtime (deterministic checks and `verify` keep `ScopedHttpClient`). Primary mode attaches over CDP to an operator-launched Chromium so `partex` manages no browser binaries and never touches operator credentials (the browser holds the session); managed Chromium is used only for credential-free mock-stub discovery and localhost CI fixtures. Scope is enforced at the automation-layer route hook (out-of-scope navigations and requests aborted before send and recorded on the run), sharing the engagement's `max_rps` / `max_requests` budgets. Browser contexts map 1:1 to `engagement.roles` with isolated storage state discarded at session end. Every exchange commits at capture time (`capture:browser:<seq>`), so crashes or cancellations leave committed evidence readable. `Cookie` and `Authorization` headers are blanket-marked `secret_fields`; `Set-Cookie` is marked value-only so cookie attributes stay visible to policy checks and redacted round-trips. Harness commands pin anyio's `asyncio` backend and fail loudly on `trio`. See [PLAN.md](PLAN.md) §13.6 and [DEPS.md](DEPS.md).
+- **Full Python and native tools (deferred).** Defer a second runtime until an offline analysis task needs packages or binaries unavailable in Monty. Evaluate a local microVM (such as BoxLite or Smol) with networking disabled, a copy of required inputs, no host credentials, and a disposable guest, treating outputs as untrusted data (a full Python kernel under the host user's account carries that user's authority).
