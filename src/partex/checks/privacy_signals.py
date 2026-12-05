@@ -18,6 +18,7 @@ A finding needs at least one *strong* marker; *weak* markers only corroborate.  
 copied into a finding (it can contain a project key); only the marker's label is.
 """
 
+import codecs
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -26,10 +27,10 @@ from urllib.parse import urlsplit
 
 from ..artifacts import read_verified_artifact
 from ..models import ArtifactEvidence, Evidence, FindingDraft, HttpEvidence, Severity, get_header
-from .js_analysis import iter_js_sources
+from .js_analysis import _is_js_evidence, iter_js_sources
 
 CHECK_ID = 'privacy-signals'
-CHECK_VERSION = '1.1'
+CHECK_VERSION = '1.2'
 CHECK_TITLE = 'Privacy Signals: Trackers and Consent'
 CHECK_DESCRIPTION = (
     'Flag third-party tracker, analytics, session-replay, error-monitoring, advertising, support-chat and CAPTCHA '
@@ -288,28 +289,54 @@ _TEXT_MEDIA_TYPES = frozenset(
 )
 
 
-def _is_text_media_type(content_type: str) -> bool:
-    media_type = content_type.split(';', 1)[0].strip().lower()
+_GENERIC_MEDIA_TYPES = frozenset({'', 'application/octet-stream', 'binary/octet-stream'})
+"""Declared types that say nothing about the content, so the URL extension decides (#292)."""
+_SNIFF_BYTES = 1024
+
+
+def _media_type(item: ArtifactEvidence) -> str:
+    content_type = item.artifact.content_type or get_header(item.artifact.headers, 'content-type') or ''
+    return content_type.split(';', 1)[0].strip().lower()
+
+
+def _is_text_media_type(media_type: str) -> bool:
     return media_type in _TEXT_MEDIA_TYPES or media_type.endswith('+json')
 
 
 def _is_scannable_artifact(item: ArtifactEvidence) -> bool:
-    """Whether a 2xx downloaded artifact has a text/JSON/HTML/XML/JS media type or, untyped, a text extension."""
+    """Whether a 2xx artifact has a text/JSON/HTML/XML/JS media type, or a generic one and a text extension."""
     if not 200 <= item.artifact.status_code < 300:
         return False
-    content_type = item.artifact.content_type or get_header(item.artifact.headers, 'content-type') or ''
-    if content_type:
-        return _is_text_media_type(content_type)
-    return urlsplit(item.artifact.url).path.lower().endswith(_TEXT_EXTENSIONS)
+    media_type = _media_type(item)
+    if media_type in _GENERIC_MEDIA_TYPES:
+        return urlsplit(item.artifact.url).path.lower().endswith(_TEXT_EXTENSIONS)
+    return _is_text_media_type(media_type)
+
+
+def _looks_like_text(data: bytes) -> bool:
+    """Whether the first bytes are UTF-8 without NULs (a character cut off at the end of the prefix is fine)."""
+    head = data[:_SNIFF_BYTES]
+    if b'\0' in head:
+        return False
+    try:
+        codecs.getincrementaldecoder('utf-8')().decode(head, final=len(data) <= _SNIFF_BYTES)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _scan_text(data: bytes) -> str:
+    """The first :data:`MAX_SCAN_CHARS` characters, without decoding the rest (UTF-8 uses at most 4 bytes each)."""
+    return data[: MAX_SCAN_CHARS * 4].decode('utf-8', 'replace')[:MAX_SCAN_CHARS]
 
 
 def _sources(evidence: Sequence[Evidence]) -> Iterator[_Source]:
     """Every readable body worth scanning: JS sources, 2xx text/JSON/HTML/XML artifacts, and 2xx HTTP bodies."""
-    seen: set[str] = set()
+    # JavaScript belongs to iter_js_sources whether or not it could be read, so no file is tried twice.
+    seen = {item.id for item in evidence if _is_js_evidence(item)}
     for evidence_id, url, data in iter_js_sources(evidence):
-        seen.add(evidence_id)
         if data:
-            yield _Source(evidence_id, url, data.decode('utf-8', 'replace')[:MAX_SCAN_CHARS])
+            yield _Source(evidence_id, url, _scan_text(data))
     for item in evidence:
         if item.id in seen:
             continue
@@ -317,9 +344,9 @@ def _sources(evidence: Sequence[Evidence]) -> Iterator[_Source]:
             if not _is_scannable_artifact(item):
                 continue
             data, _ = read_verified_artifact(item)
-            if data:
+            if data and (_media_type(item) not in _GENERIC_MEDIA_TYPES or _looks_like_text(data)):
                 seen.add(item.id)
-                yield _Source(item.id, item.artifact.url, data.decode('utf-8', 'replace')[:MAX_SCAN_CHARS])
+                yield _Source(item.id, item.artifact.url, _scan_text(data))
             continue
         if not isinstance(item, HttpEvidence):
             continue
@@ -331,6 +358,11 @@ def _sources(evidence: Sequence[Evidence]) -> Iterator[_Source]:
             continue
         seen.add(item.id)
         yield _Source(item.id, item.http.request.url, response.body[:MAX_SCAN_CHARS])
+
+
+def _evidence_key(evidence: Sequence[Evidence]) -> tuple[tuple[str, str | None], ...]:
+    """Identifies one evidence set; ``file_path`` is included because evidence IDs leave it out."""
+    return tuple((item.id, item.file_path if isinstance(item, ArtifactEvidence) else None) for item in evidence)
 
 
 def _origin(url: str) -> str:
@@ -351,14 +383,24 @@ class PrivacySignalsCheck:
     title = CHECK_TITLE
     description = CHECK_DESCRIPTION
 
+    def __init__(self) -> None:
+        self._pending: tuple[tuple[tuple[str, str | None], ...], list[_Source]] | None = None
+
     def applies_to(self, evidence: Sequence[Evidence]) -> bool:
-        """Applies when some captured response carries a body that could reference a tracker."""
-        return any(True for _ in _sources(evidence))
+        """Applies when some captured response carries a body that could reference a tracker.
+
+        The sources read here are held for the :meth:`review` that follows, so each file is read once (#291).
+        """
+        sources = list(_sources(evidence))
+        self._pending = (_evidence_key(evidence), sources) if sources else None
+        return bool(sources)
 
     def review(self, evidence: Sequence[Evidence]) -> Sequence[FindingDraft]:
         found: dict[str, tuple[Tracker, list[str], set[str], set[str]]] = {}
         consent_seen = False
-        for source in _sources(evidence):
+        pending, self._pending = self._pending, None  # one use: the next pass reads the files again
+        sources = pending[1] if pending is not None and pending[0] == _evidence_key(evidence) else _sources(evidence)
+        for source in sources:
             if not consent_seen and any(marker.pattern.search(source.text) for marker in CONSENT_MARKERS):
                 consent_seen = True
             for tracker in TRACKERS:

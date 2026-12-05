@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from partex.artifacts import read_verified_artifact
+from partex.checks import js_analysis, privacy_signals
 from partex.checks.privacy_signals import CONSENT_MARKERS, TRACKERS, PrivacySignalsCheck
 from partex.ids import evidence_id
 from partex.models import (
@@ -364,3 +366,68 @@ def test_artifact_text_media_types_with_parameters_or_json_suffix_are_scanned(
     payload = b'Sentry.init({}); posthog.init("phc_' + b'A' * 24 + b'");'
     artifact = _stored_artifact(tmp_path, payload, url='https://app.test/config', content_type=content_type)
     assert check.applies_to([artifact]) is True
+
+
+@pytest.mark.parametrize('content_type', ['application/octet-stream', 'Binary/Octet-Stream; charset=binary', None])
+def test_generic_content_type_falls_back_to_the_url_extension(tmp_path: Path, content_type: str | None) -> None:
+    """#292: static hosting often serves runtime config as a generic binary type."""
+    config = _stored_artifact(
+        tmp_path,
+        b'{"posthogApiKey":"x","note":"' + 'é'.encode() * 1000 + b'"}',  # a character straddles the sniffed prefix
+        url='https://app.test/runtime-config.json?v=1',
+        content_type=content_type,
+    )
+    assert check.applies_to([config]) is True
+    assert 'tracker:posthog' in _subjects([config])
+
+
+def test_binary_content_and_non_text_types_stay_unscanned_despite_a_text_extension(tmp_path: Path) -> None:
+    marker = b'posthog.init("x")'
+    rejected = [
+        _stored_artifact(tmp_path, b'\x00' + marker, url='https://app.test/a.json', content_type=None),
+        _stored_artifact(
+            tmp_path, b'\xff\xfe' + marker, url='https://app.test/b.json', content_type='application/octet-stream'
+        ),
+        _stored_artifact(tmp_path, marker, url='https://app.test/c.json', content_type='image/png'),
+        _stored_artifact(tmp_path, marker + b' ', url='https://app.test/d.json', content_type='image/svg+xml'),
+    ]
+    assert check.applies_to(rejected) is False
+    assert check.review(rejected) == []
+
+
+def test_each_artifact_is_read_once_per_pass_and_scanned_only_to_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#291: applies_to and review share one read, including for a JavaScript file that cannot be read."""
+    reads: list[str] = []
+
+    def counting(item: ArtifactEvidence) -> tuple[bytes | None, str | None]:
+        reads.append(item.artifact.url)
+        return read_verified_artifact(item)
+
+    monkeypatch.setattr(js_analysis, 'read_verified_artifact', counting)
+    monkeypatch.setattr(privacy_signals, 'read_verified_artifact', counting)
+    monkeypatch.setattr(privacy_signals, 'MAX_SCAN_CHARS', 100)
+
+    page = _stored_artifact(
+        tmp_path,
+        'é'.encode() * 60 + b' Sentry.init( ' + b' ' * 1000 + b'posthog.init(',
+        url='https://app.test/big.html',
+        content_type='text/html',
+    )
+    script = _stored_artifact(tmp_path, b'mixpanel.init(', url='https://app.test/main.js')
+    gone = _stored_artifact(tmp_path, b'// gone', url='https://app.test/gone.js')
+    assert gone.file_path is not None
+    Path(gone.file_path).unlink()
+    evidence = [page, script, gone]
+
+    assert check.applies_to(evidence) is True
+    subjects = {draft.subject for draft in check.review(evidence)}
+    assert {'tracker:sentry', 'tracker:mixpanel'} <= subjects
+    assert 'tracker:posthog' not in subjects  # past the limit
+    assert sorted(reads) == sorted(item.artifact.url for item in evidence)
+
+    # The cache is for one pass only: a later review reads again, and so sees a file that has since gone.
+    assert page.file_path is not None
+    Path(page.file_path).unlink()
+    assert 'tracker:sentry' not in _subjects(evidence)
