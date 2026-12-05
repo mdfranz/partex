@@ -39,6 +39,10 @@ class CredentialStore:
     def names(self) -> tuple[str, ...]:
         return tuple(sorted(self._values))
 
+    def lengths(self) -> tuple[tuple[str, int], ...]:
+        """``(name, number of characters)`` for the operator's listing; never a value."""
+        return tuple((name, len(self._values[name])) for name in self.names())
+
     def set(self, name: str, value: str) -> None:
         """Add or replace one credential.  A replaced value is still redacted afterwards."""
         if not ENV_VAR_PATTERN.fullmatch(name):

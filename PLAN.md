@@ -468,6 +468,14 @@ ceiling, or the 10 default when it is 0. Spent write slots are kept, never refun
 state-changing request still passes the per-action approval gate below, which re-checks
 `allowed_methods` before prompting — an amendment can never unlock what approval skips.
 
+**Credentials the agent can use but not see (#183).** `engagement.credentials` and `roles` values, plus
+any the operator types at `/cred set NAME`'s hidden prompt, are held in memory by `PARTEX_*` name and never
+written to disk. In `http_request` the model writes `{{cred:NAME}}` in the query, a header value or the body;
+`target.py` substitutes the value at send time and evidence, audit rows, prompts and model-visible results keep
+the placeholder or `<redacted>`. **Every request that sends a credential, safe methods included, needs its own
+operator approval**; there is no approve-for-session, and with no terminal it is denied. Batches, downloads,
+checks and replays never substitute.
+
 **State-changing actions (operator approval, #119).** Safe HTTP methods (`GET`, `HEAD`, `OPTIONS`),
 listen-only websocket capture (#116), and read-only gRPC `ServerReflection` discovery (`grpc_list`,
 #117 — its HTTP/2 `POST` framing neither requires `POST` in `allowed_methods` nor consumes

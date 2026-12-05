@@ -229,6 +229,7 @@ Slash commands are intercepted by the Pax terminal host and never exposed to the
 | `/scope` | `agent` | Shows the current scope and engagement limits. |
 | `/scope add <host[:port]\|url>` | `agent` | Stages a scope extension (and announces `-k` insecure TLS status if active); takes effect only after `/scope confirm`. |
 | `/scope nmap <scan.xml>` | `agent` | Stages an `nmap -oX` import batch; `/scope confirm` applies it atomically and records the scan path and SHA-256 hash. |
+| `/cred [set NAME \| list \| clear NAME]` | `agent` | Holds a credential in memory, typed at a hidden prompt. The agent uses it as `{{cred:NAME}}`; every such request waits for approval. `partex.sh` also loads exported `PARTEX_CRED_*` variables. |
 | `/report [path]` | `agent` | Writes a secret-redacted Markdown report of the active run to disk. |
 | `/secrets [path]` | `agent` | Writes captured secret values to a mode-`0600` file on disk without echoing them to chat. |
 

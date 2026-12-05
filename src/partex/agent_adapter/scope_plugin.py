@@ -21,6 +21,7 @@ from typing import Any
 import anyio
 from pydantic_ai_pax.commands import Command
 from pydantic_ai_pax.plugins import NoSettings, Plugin
+from pydantic_ai_pax.ui.prompt import line_input
 
 from ..engine import LiveSession
 from ..errors import PartexError
@@ -29,6 +30,7 @@ from ..nmap import convert_nmap, ensure_base_url_entry, urls_cover
 from ..operator_export import exports_dir, write_report, write_secrets
 from ..scope import as_prefix, extend_scope, parse_urls_file, validate_scope
 from .approval import WriteGate, terminal_asker
+from .cred_command import CRED_SUBCOMMANDS, SecretReader, handle_cred
 
 SCOPE_PLUGIN_ID = 'partex_scope'
 SCOPE_PLUGIN_FACTORY = 'partex.agent_adapter.scope_plugin:ScopePlugin'
@@ -116,6 +118,8 @@ class ScopeControl:
     pending_import: PendingImport | None = field(default=None)
     pending_policy: Scope | None = field(default=None)
     """A staged method-policy amendment (#306); nothing changes until ``/method confirm`` applies it."""
+    read_secret: SecretReader | None = field(default=None)
+    """The terminal's hidden prompt for ``/cred set``; the plugin binds it when there is a terminal."""
     write_gate: WriteGate | None = field(default=None)
     """The session's write-approval gate (#65); the plugin binds the terminal picker to it."""
 
@@ -443,6 +447,10 @@ class ScopeControl:
         self.pending_policy = None
         return 'Pending policy change dropped.' if was is not None else 'Nothing pending.'
 
+    async def handle_cred(self, args: list[str]) -> str:
+        """/cred: operator-only credential entry (#183). Never reaches the model."""
+        return await handle_cred(self.session.client.credentials, args, self.read_secret)
+
     async def handle(self, args: list[str]) -> str:
         match args:
             case []:
@@ -507,6 +515,8 @@ class ScopePlugin(Plugin[NoSettings]):
         # stays unbound and every state-changing request is denied.
         if control is not None and control.write_gate is not None and self.host.console.is_terminal:
             control.write_gate.ask = terminal_asker(self.host)
+        if control is not None and self.host.console.is_terminal:
+            control.read_secret = partial(line_input.read_line, console=self.host.console, hidden=True)
         return ()
 
     def get_commands(self) -> Sequence[Command]:
@@ -541,5 +551,11 @@ class ScopePlugin(Plugin[NoSettings]):
                 ),
                 handler=control.handle_method,
                 complete=lambda args: METHOD_SUBCOMMANDS if len(args) <= 1 else (),
+            ),
+            Command(
+                name='cred',
+                description='Enter or clear credentials the agent can use by name (operator only): /cred set NAME',
+                handler=control.handle_cred,
+                complete=lambda args: CRED_SUBCOMMANDS if len(args) <= 1 else (),
             ),
         )

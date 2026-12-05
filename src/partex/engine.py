@@ -1135,10 +1135,19 @@ class LiveSession:
         return self.client.requests_spent
 
     async def request(
-        self, method: str, url: str, *, headers: HeaderInput | None = None, body: str | None = None
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: HeaderInput | None = None,
+        body: str | None = None,
+        substitute: bool = False,
     ) -> HttpEvidence:
-        """Send one request through the scope gate (raises ``ScopeViolation`` / ``BudgetExhausted`` / ``PartexError``)."""
-        return await self.client.request(method, url, headers=headers, body=body)
+        """Send one request through the scope gate (raises ``ScopeViolation`` / ``BudgetExhausted`` / ``PartexError``).
+
+        *substitute* sends ``{{cred:NAME}}`` values (#183); pass it only for a request the operator approved.
+        """
+        return await self.client.request(method, url, headers=headers, body=body, substitute=substitute)
 
     async def download_asset(
         self, url: str, *, headers: HeaderInput | None = None, max_bytes: int = DEFAULT_MAX_ASSET_BYTES

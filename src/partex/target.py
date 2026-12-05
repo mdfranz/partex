@@ -852,6 +852,17 @@ class ScopedHttpClient:
         return carries_secret(text, self._secrets)
 
 
+def preview_credentials(
+    client: ScopedHttpClient, url: str, *, headers: HeaderInput | None = None, body: str | None = None
+) -> tuple[str, ...]:
+    """What a substituting send would use, as ``NAME (place)``; raises as that send would, without any I/O."""
+    header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
+    client._substitute(url, header_list, body)
+    places = [('query', url.partition('?')[2]), ('body', body or '')]
+    places += [(f'header {name}', value) for name, value in header_list]
+    return tuple(sorted({f'{name} ({place})' for place, text in places for name in PLACEHOLDER.findall(text)}))
+
+
 def preview_request_headers(
     client: ScopedHttpClient,
     method: str,
