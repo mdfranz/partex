@@ -22,7 +22,7 @@ bundle to dismiss.
 
 ## 2. Design
 
-- **Evidence:** JavaScript (inline, downloaded or response) and 2xx text/HTML/JSON bodies. Passive only.
+- **Evidence:** JavaScript (inline, downloaded or response), 2xx text/HTML/JSON bodies, and downloaded text files. A download typed `application/octet-stream`, `binary/octet-stream` or not typed at all counts only when its URL has a text extension and its first 1 KiB is UTF-8 without NUL bytes (#292). Passive only.
 - **Signatures are data** (`TRACKERS`, `CONSENT_MARKERS`), mirrored in the skill's
   `reference/tracker-signatures.md`; a test fails if they drift. The check never imports or executes
   anything under `skills/`.

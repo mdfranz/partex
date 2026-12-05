@@ -31,6 +31,8 @@ uv run partex import-har capture.har --out ./my-bundle --target https://example.
 uv run partex review ./my-bundle --all
 ```
 
+Some exporters record a multipart upload as a list of parts without the raw body. The import then rebuilds the body, leaves out binary parts it does not have, and marks the request `body_note: reconstructed` (or `truncated` if a value was cut at the size cap).
+
 To export a previously captured run from `partex.db` back into a passive-reviewable bundle (redacting `secret_fields` by default; pass `--include-secrets` to emit cleartext):
 
 ```sh
@@ -119,7 +121,7 @@ Set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) and use the `google:` prefix for the 
 ./partex.sh -m google:gemini-3.8-flash -S google:gemini-3.8-flash http://127.0.0.1:8765/
 ```
 
-Because authorized security testing discusses exploit and payload evidence that Gemini's `"dangerous content"` filter can flag (`finishReason: SAFETY`), `partex` **disables configurable content filters by default** for `google:` and `google-cloud:` model roles. Startup prints the effective thresholds, while Google's non-configurable CSAM and PII filters remain on. Set `PARTEX_GOOGLE_SAFETY_SETTINGS` to a preset (`off`, `high`) or a JSON `[{"category": "HARM_CATEGORY_…", "threshold": "BLOCK_…"}]` list to override it (setting this variable with a non-Google model refuses to start):
+Because authorized security testing discusses exploit and payload evidence that Gemini's `"dangerous content"` filter can flag (`finishReason: SAFETY`), `partex` **disables configurable content filters by default** for `google:` and `google-cloud:` model roles. Startup prints the effective thresholds, while Google's non-configurable CSAM and PII filters remain on. Set `PARTEX_GOOGLE_SAFETY_SETTINGS` to a preset (`off`, `high`) or a JSON `[{"category": "HARM_CATEGORY_…", "threshold": "BLOCK_…"}]` list to override it (in `agent`, it applies to whichever of `-m` and `-S` is a Google model; setting it when neither is one refuses to start):
 
 ```sh
 PARTEX_GOOGLE_SAFETY_SETTINGS=off ./partex.sh -m google:gemini-3.8-flash http://127.0.0.1:8765/
@@ -134,6 +136,7 @@ Web search is off unless `--search-model` (or `-S` in `partex.sh`, or `PARTEX_SE
   - `google:<model>` (`GOOGLE_API_KEY` or `GEMINI_API_KEY`).
   - `google-cloud:<model>` (Application Default Credentials and `GOOGLE_CLOUD_PROJECT`; defaults to `global` location, overridable via `GOOGLE_CLOUD_LOCATION`).
   - `openai:<model>` (`OPENAI_API_KEY`, Responses API) — sets `openai_include_web_search_sources=True` so citations are returned (`openai-chat:` is rejected at startup); has no per-query search limit and costs more per query than the others, so prefer a small model.
+- **Filtered searches:** If the provider's content filter blocks a search, the tool fails with a short message asking the model to rephrase or continue without it, and the audit row records `content-filter`.
 - **Startup validation:** Fails fast at startup on bare model names, `gateway/...` prefixes, `openai-chat:`, or missing credentials/Vertex ADC (without echoing credential or token contents).
 - **Outbound query & budget guardrails:** Search queries leave this machine directly to the provider and never pass through Pydantic AI Gateway. Before a query is sent, `validate_search_query` enforces a 200-character limit and blocks URLs, internal `ev_`/`fn_` IDs, and known engagement secrets. Sessions are capped at 20 `web_search` calls and 20 sources per query (recording `sources_total` if trimmed); results return framed as untrusted data and persist in `web_research`.
 
@@ -229,6 +232,7 @@ Slash commands are intercepted by the Pax terminal host and never exposed to the
 | `/scope` | `agent` | Shows the current scope and engagement limits. |
 | `/scope add <host[:port]\|url>` | `agent` | Stages a scope extension (and announces `-k` insecure TLS status if active); takes effect only after `/scope confirm`. |
 | `/scope nmap <scan.xml>` | `agent` | Stages an `nmap -oX` import batch; `/scope confirm` applies it atomically and records the scan path and SHA-256 hash. |
+| `/method [read \| write [N] \| delete [N] \| budget N]` | `agent` | Shows the method policy, or stages new allowed methods and write budget; takes effect only after `/method confirm`. Each write still needs approval. |
 | `/budget [N \| +N \| unlimited]` | `agent` | Shows the request budget, or stages a new `max_requests`; takes effect only after `/budget confirm`. Requests already used still count. The last confirmed ceiling also limits later `partex verify` replays of the run. |
 | `/report [path]` | `agent` | Writes a secret-redacted Markdown report of the active run to disk. |
 | `/secrets [path]` | `agent` | Writes captured secret values to a mode-`0600` file on disk without echoing them to chat. |

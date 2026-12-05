@@ -1202,7 +1202,7 @@ class TargetClient(Protocol):   # implemented by target.ScopedHttpClient
    `docs/skills/PLAN.md` §4. It activates only when its checks register (warning, not error, at
    `partex checks` time until then) and its fixture triad lands (clean case, one per finding
    class, insufficient-evidence case), one slice at a time post-M6. Data-only playbooks ship
-   without checks: `graphql` (#192) and `regression-verify` (#187).
+   without checks: `graphql` (#192), `regression-verify` (#187), and `login-flow-discovery` (#321).
 
 The header-review fixture exercises the whole passive contract; the version-disclosure fixture
 exercises capture → active probe → verify → replay → export against the local fixture app.
@@ -1532,8 +1532,9 @@ network door with scope enforced inside it. `review` and `test` are model-free b
 offline bundles is a first-class mode with full determinism; live runs trade byte-determinism
 for evidence-backed auditability and replayable verification. The shipped skill set is
 `header-review`, `version-disclosure`, `js-analysis`, `server-error`, `api-inventory` (#24),
-`openapi-spec-review` (#156), and `authorization-testing` (live with `authz-boundary`, #27),
-plus the data-only playbooks `graphql` (#192) and `regression-verify` (#187). The remaining
+`openapi-spec-review` (#156), `privacy-review` (#224), and `authorization-testing` (live with
+`authz-boundary`, #27), plus the data-only playbooks `graphql` (#192), `regression-verify` (#187),
+and `login-flow-discovery` (#321). The remaining
 P1.3 skill (`auth-session-controls`, #26) is **drafted and staged** in `skills/` per
 `docs/skills/PLAN.md` §4; it stays unenabled until its checks register and its fixture triad
 lands, one slice at a time post-M6. Further skill content — including offensive playbooks

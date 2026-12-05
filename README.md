@@ -113,6 +113,7 @@ This split lets baseline coverage run completely deterministically and model-fre
 | Document | Purpose |
 | --- | --- |
 | [USAGE.md](USAGE.md) | Operator guide: installation, providers, `nmap`/URL scoping, write approvals, slash commands, tools, CLI reference, state cleanup |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Short map of the code as built: components, boundaries, run lifecycle, agent layer, and persistence |
 | [PLAN.md](PLAN.md) | Canonical architecture, data contracts, scope & approval rules, validation gates, and milestone status (§15) |
 | [RUNTIME.md](RUNTIME.md) | Execution boundaries, Monty Code Mode isolation, web search isolation, and planned M7 browser capture runtime |
 | [DEPS.md](DEPS.md) | Dependency policy, locked stack decisions, `tree-sitter`/`referencing`/`httpx2`, and browser automation strategy |
