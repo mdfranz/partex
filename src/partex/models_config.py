@@ -471,6 +471,39 @@ def parse_google_safety_settings(raw: str) -> list[dict[str, str]]:
     return settings
 
 
+def resolve_session_google_safety(
+    model: Model | str,
+    search_model: SearchModelConfig | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> tuple[ModelSettings | None, ModelSettings | None]:
+    """Resolve ``(analyst_safety, search_safety)`` for a session's generative roles (#218, #322).
+
+    Each Google generative role (``google:`` / ``google-cloud:``) receives the configured or default
+    ``google_safety_settings``; non-Google roles receive ``None`` so a mixed-provider session (for
+    example an Anthropic/OpenAI analyst with a Gemini ``--search-model``, or vice versa) honors
+    :data:`GOOGLE_SAFETY_ENV` without failing on the non-Google role. Setting :data:`GOOGLE_SAFETY_ENV`
+    when *neither* role is a Google model still fails closed with :class:`ModelConfigError`.
+    """
+    raw = (os.environ if env is None else env).get(GOOGLE_SAFETY_ENV, '')
+    analyst_google = _is_google_model(model)
+    search_google = search_model is not None and _is_google_model(search_model.model)
+    if not raw.strip():
+        if not analyst_google and not search_google:
+            return None, None
+        parsed = parse_google_safety_settings(GOOGLE_SAFETY_DEFAULT_PRESET)
+    else:
+        parsed = parse_google_safety_settings(raw)
+        if not analyst_google and not search_google:
+            which = 'neither --model nor --search-model is' if search_model is not None else 'this model is not'
+            raise ModelConfigError(
+                f'{GOOGLE_SAFETY_ENV} is set but {which} a google:/google-cloud: model; '
+                'the Gemini content filters only exist there'
+            )
+    settings = cast('ModelSettings', {'google_safety_settings': parsed})
+    return (settings if analyst_google else None, settings if search_google else None)
+
+
 def resolve_google_safety_settings(model: Model | str, *, env: Mapping[str, str] | None = None) -> ModelSettings | None:
     """The ``google_safety_settings`` model settings for *model* (#218).
 
@@ -481,22 +514,10 @@ def resolve_google_safety_settings(model: Model | str, *, env: Mapping[str, str]
     list. Any other model → ``None`` unset (its provider filters apply untouched), or a
     :class:`ModelConfigError` when the operator set the variable for it (fail closed: a silently
     skipped relaxation would hide that the filters are still on). Resolve before wrapping a
-    model (``UsageRecordingModel`` passes per-request settings through unchanged).
+    model (``UsageRecordingModel`` passes per-request settings through unchanged); for
+    multi-role ``agent`` sessions use :func:`resolve_session_google_safety`.
     """
-    raw = (os.environ if env is None else env).get(GOOGLE_SAFETY_ENV, '')
-    google = _is_google_model(model)
-    if not raw.strip():
-        if not google:
-            return None
-        settings = parse_google_safety_settings(GOOGLE_SAFETY_DEFAULT_PRESET)
-    else:
-        settings = parse_google_safety_settings(raw)
-        if not google:
-            raise ModelConfigError(
-                f'{GOOGLE_SAFETY_ENV} is set but this model is not a google:/google-cloud: model; '
-                'the Gemini content filters only exist there'
-            )
-    return cast('ModelSettings', {'google_safety_settings': settings})
+    return resolve_session_google_safety(model, env=env)[0]
 
 
 def google_safety_summary(settings: ModelSettings | None) -> str | None:
