@@ -636,7 +636,7 @@ async def test_target_spans_use_default_local_log_without_sensitive_request_data
         assert secret not in raw_log
 
 
-async def test_target_span_omits_exception_details_and_refused_requests(
+async def test_target_span_records_refusals_and_omits_exception_details(
     target_server: FixtureServer, in_memory_span_exporter: InMemorySpanExporter
 ) -> None:
     def fail(request: httpx2.Request) -> httpx2.Response:
@@ -648,8 +648,15 @@ async def test_target_span_omits_exception_details_and_refused_requests(
         with pytest.raises(PartexError, match='fixture-private-error'):
             await client.request('GET', _url(target_server, '/api/x?value=fixture-private-query'))
 
-    (span,) = in_memory_span_exporter.get_finished_spans()
+    refused, span = in_memory_span_exporter.get_finished_spans()
+    assert refused.attributes is not None
+    assert refused.attributes['failure_stage'] == 'pre_send'
+    assert refused.attributes['rule_code'] == 'scope-invalid'
+    assert refused.attributes['refusal_kind'] == 'path'
+    assert 'request_failed' not in refused.attributes
+    assert not refused.events
     assert span.attributes is not None and span.attributes['request_failed'] is True
+    assert span.attributes['failure_stage'] == 'transport'
     assert span.attributes['error_type'] == 'ConnectError'
     assert span.attributes['target_path'] == '/api/x'
     assert json.loads(str(span.attributes['target_query_keys'])) == ['value']
@@ -658,6 +665,133 @@ async def test_target_span_omits_exception_details_and_refused_requests(
     assert span.status.status_code == StatusCode.ERROR
     assert span.status.description == 'ConnectError'
     assert 'fixture-private-error' not in str(span.status.description)
+
+
+@pytest.mark.parametrize('download', [False, True])
+async def test_target_span_records_pre_send_failures(
+    target_server: FixtureServer,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tmp_path: Path,
+    download: bool,
+) -> None:
+    def dns_fail(host: str) -> str:
+        raise OSError('private resolver diagnostic')
+
+    def unexpected_send(request: httpx2.Request) -> httpx2.Response:
+        pytest.fail('refused request reached the transport')
+
+    engagement = engagement_for(target_server, hosts=['fixture.test'], ports=[target_server.port], max_requests=1)
+    async with ScopedHttpClient(
+        engagement, resolver=dns_fail, transport=httpx2.MockTransport(unexpected_send)
+    ) as client:
+        url = _url(target_server, '/api/x?key=private-query-value')
+        if not download:
+            with pytest.raises(ScopeViolation):
+                await client.request('POST', url, headers={'X-Private': 'private-header-value'}, body='private-body')
+        for error in (PartexError, BudgetExhausted):
+            with pytest.raises(error) as exc:
+                if download:
+                    await client.download_asset(url, dest_dir=tmp_path)
+                else:
+                    await client.request('GET', url)
+            assert type(exc.value) is error
+        assert client.requests_spent == 0
+
+    spans = in_memory_span_exporter.get_finished_spans()
+    codes = (
+        ['dns-resolution', 'budget-exhausted'] if download else ['scope-invalid', 'dns-resolution', 'budget-exhausted']
+    )
+    for span, code in zip(spans, codes, strict=True):
+        assert span.attributes is not None
+        assert span.attributes['failure_stage'] == 'pre_send'
+        assert span.attributes['rule_code'] == code
+        if code == 'scope-invalid':
+            assert span.attributes['refusal_kind'] == 'method'
+        assert 'request_failed' not in span.attributes
+        assert 'private-' not in span.to_json()
+        assert not span.events
+
+
+async def test_target_span_keeps_substituted_transport_error_class(
+    target_server: FixtureServer, in_memory_span_exporter: InMemorySpanExporter
+) -> None:
+    secret = 'private-substituted-credential'
+
+    def fail(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.params['key'] == secret
+        raise httpx2.ConnectError(f'private failure: {request.url}', request=request)
+
+    async with _stub_client(target_server, fail) as client:
+        client.credentials.set('PARTEX_CRED_TEST', secret)
+        with pytest.raises(PartexError) as exc:
+            await client.request('GET', _url(target_server, '/api/x?key={{cred:PARTEX_CRED_TEST}}'), substitute=True)
+        assert exc.value.__cause__ is None
+        assert exc.value.__suppress_context__
+        assert secret not in str(exc.value)
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.attributes is not None
+    assert span.attributes['error_type'] == 'ConnectError'
+    assert span.attributes['request_failed'] is True
+    assert 'private' not in span.to_json()
+    assert not span.events
+
+
+@pytest.mark.parametrize('status', [302, 404, 503])
+async def test_target_span_treats_http_status_consistently(
+    target_server: FixtureServer,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tmp_path: Path,
+    status: int,
+) -> None:
+    async with _stub_client(target_server, lambda request: httpx2.Response(status)) as client:
+        await client.request('GET', _url(target_server))
+        with pytest.raises(PartexError, match=f'HTTP {status}'):
+            await client.download_asset(_url(target_server), dest_dir=tmp_path)
+
+    request, download = in_memory_span_exporter.get_finished_spans()
+    for span in (request, download):
+        assert span.attributes is not None
+        assert span.attributes['status_code'] == status
+        assert 'request_failed' not in span.attributes
+        assert 'failure_stage' not in span.attributes
+        assert span.status.status_code == StatusCode.UNSET
+        assert not span.events
+
+
+@pytest.mark.parametrize('download', [False, True])
+async def test_target_span_distinguishes_capture_failure(
+    target_server: FixtureServer,
+    in_memory_span_exporter: InMemorySpanExporter,
+    tmp_path: Path,
+    download: bool,
+) -> None:
+    async def fail_capture(evidence: HttpEvidence | ArtifactEvidence) -> None:
+        raise OSError('private write diagnostic')
+
+    engagement = engagement_for(target_server, hosts=['fixture.test'], ports=[target_server.port])
+    async with ScopedHttpClient(
+        engagement,
+        resolver=lambda host: '127.0.0.1',
+        transport=httpx2.MockTransport(lambda request: httpx2.Response(200, text='body')),
+        on_capture=fail_capture,
+        on_artifact=fail_capture,
+    ) as client:
+        with pytest.raises(OSError, match='private write diagnostic'):
+            if download:
+                await client.download_asset(_url(target_server), dest_dir=tmp_path)
+            else:
+                await client.request('GET', _url(target_server))
+
+    (span,) = in_memory_span_exporter.get_finished_spans()
+    assert span.attributes is not None
+    assert span.attributes['status_code'] == 200
+    assert span.attributes['failure_stage'] == 'capture'
+    assert span.attributes['error_type'] == 'OSError'
+    assert 'request_failed' not in span.attributes
+    assert span.status.status_code == StatusCode.ERROR
+    assert 'private write diagnostic' not in span.to_json()
+    assert not span.events
 
 
 async def test_target_spans_distinguish_scheme_port_and_query_keys_without_values(

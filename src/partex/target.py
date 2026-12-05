@@ -41,6 +41,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import parse_qsl, quote, quote_plus, unquote, urljoin, urlsplit
@@ -264,11 +265,13 @@ class RequestBudget:
         async with self._lock:
             if self._remaining is not None and self._remaining <= 0:
                 raise BudgetExhausted(
-                    f'max_requests budget ({self.max_requests}) exhausted; {self._sent} requests were sent'
+                    f'max_requests budget ({self.max_requests}) exhausted; {self._sent} requests were sent',
+                    rule_code='budget-exhausted',
                 )
             if write and self._writes_remaining <= 0:
                 raise BudgetExhausted(
-                    f'max_write_requests budget ({self.max_write_requests}) exhausted; {self._writes_sent} were sent'
+                    f'max_write_requests budget ({self.max_write_requests}) exhausted; {self._writes_sent} were sent',
+                    rule_code='write-budget-exhausted',
                 )
             self._reserved += 1
             if self._remaining is not None:
@@ -412,6 +415,13 @@ def check_request_budget(current: Scope, scope: Scope) -> None:
     rest_changed = scope.model_copy(update={'max_requests': current.max_requests}) != current
     if scope.max_requests == current.max_requests or scope.max_requests < 0 or rest_changed or validate_scope(scope):
         raise ScopeViolation('only max_requests may be amended (E3 re-checked)', rule_code='scope-invalid')
+
+
+@dataclass
+class _RequestTrace:
+    span: logfire.LogfireSpan
+    stage: Literal['pre_send', 'transport', 'capture'] | None = 'pre_send'
+    transport_error_type: str | None = None
 
 
 class ScopedHttpClient:
@@ -561,43 +571,66 @@ class ScopedHttpClient:
         return '[redacted]' if self._carries_secret(value) or self._carries_secret(unquote(value)) else value
 
     @contextmanager
-    def _request_span(self, request: httpx2.Request) -> Generator[logfire.LogfireSpan]:
-        """Record only request metadata, before the transport substitutes the pinned address (#58, #269)."""
-        parts = urlsplit(str(request.url))
-        scheme = parts.scheme.lower()
-        port = parts.port or {'http': 80, 'https': 443}.get(scheme, 0)
-        path = parts.path or '/'
-        query_keys = sorted({self._trace_value(key) for key, _ in parse_qsl(parts.query, keep_blank_values=True)})
+    def _request_span(self, method: str, url: str) -> Generator[_RequestTrace]:
+        """Record only metadata from the original URL template, including pre-send outcomes."""
+        try:
+            normalized = httpx2.URL(url)
+            parts = urlsplit(str(normalized))
+            scheme = parts.scheme.lower()
+            port = parts.port or {'http': 80, 'https': 443}.get(scheme, 0)
+            host = normalized.host
+            path = parts.path or '/'
+            query_keys = sorted({self._trace_value(key) for key, _ in parse_qsl(parts.query, keep_blank_values=True)})
+        except ValueError, httpx2.InvalidURL:
+            scheme, host, port, path, query_keys = '', '', 0, '[invalid URL]', []
+
         suppress_unconfigured_warning()
         with ExitStack() as stack:
-            span = stack.enter_context(
-                logfire.span(
-                    'target request {method} {scheme}://{host}:{port}{target_path}',
-                    method=self._trace_value(request.method),
-                    scheme=self._trace_value(scheme),
-                    host=self._trace_value(request.url.host),
-                    port=port,
-                    # Uniquely named so telemetry.keep_target_path relaxes scrubbing for these spans only.
-                    target_path=self._trace_value(path),
-                    target_query_keys=query_keys,
-                    run_id=self._run_id,
+            event = _RequestTrace(
+                stack.enter_context(
+                    logfire.span(
+                        'target request {method} {scheme}://{host}:{port}{target_path}',
+                        method=self._trace_value(method),
+                        scheme=self._trace_value(scheme),
+                        host=self._trace_value(host),
+                        port=port,
+                        # Uniquely named so telemetry.keep_target_path relaxes scrubbing for these spans only.
+                        target_path=self._trace_value(path),
+                        target_query_keys=query_keys,
+                        run_id=self._run_id,
+                    )
                 )
             )
             try:
-                yield span
+                yield event
             except BaseException as exc:
-                # Logfire would otherwise record the raw exception, which can contain the URL or payload.
-                span.set_attribute('request_failed', True)
-                if isinstance(exc, Exception):  # cancellation / Ctrl-C is not a target failure
-                    failure_class = type(exc.__cause__ or exc).__name__
-                    span.set_attribute('error_type', failure_class)
-                    current = trace.get_current_span()
-                    if current.get_span_context() == span.get_span_context():  # never mark a parent span
-                        current.set_status(Status(StatusCode.ERROR, failure_class))
-                else:
-                    span.set_attribute('request_cancelled', True)
-                stack.close()
+                # Close without passing the exception to Logfire. Its text can contain the URL or payload.
+                try:
+                    if not isinstance(exc, Exception):
+                        event.span.set_attribute('request_cancelled', True)
+                    elif event.stage is not None:
+                        self._trace_request_failure(event, exc)
+                finally:
+                    stack.close()
                 raise
+
+    @staticmethod
+    def _trace_request_failure(event: _RequestTrace, exc: Exception) -> None:
+        span = event.span
+        failure_class = event.transport_error_type or type(exc.__cause__ or exc).__name__
+        span.set_attribute('failure_stage', event.stage)
+        span.set_attribute('error_type', failure_class)
+        if event.stage == 'pre_send':
+            rule_code = exc.rule_code if isinstance(exc, PartexError) else None
+            span.set_attribute('rule_code', rule_code or 'request-pre-send')
+            if isinstance(exc, ScopeViolation) and exc.kind:
+                span.set_attribute('refusal_kind', exc.kind)
+            return
+        if event.stage == 'transport':
+            span.set_attribute('request_failed', True)
+        current = trace.get_current_span()
+        if current.get_span_context() == span.get_span_context():
+            current.set_status(Status(StatusCode.ERROR, failure_class))
 
     async def request(
         self,
@@ -621,56 +654,62 @@ class ScopedHttpClient:
         this call and never bypasses it (#65).
         """
         verb = method.upper()
-        _refuse_redacted(url)
-        check_url(self._engagement.scope, url)  # rules 1–3, before resolution
-        if verb not in self._engagement.scope.allowed_methods:
-            raise ScopeViolation(
-                f'method {verb} is not in the engagement allowed_methods '
-                f'({", ".join(self._engagement.scope.allowed_methods)})',
-                rule_code='scope-invalid',
-                kind='method',
+        with self._request_span(verb, url) as event:
+            _refuse_redacted(url)
+            check_url(self._engagement.scope, url)  # rules 1–3, before resolution
+            if verb not in self._engagement.scope.allowed_methods:
+                raise ScopeViolation(
+                    f'method {verb} is not in the engagement allowed_methods '
+                    f'({", ".join(self._engagement.scope.allowed_methods)})',
+                    rule_code='scope-invalid',
+                    kind='method',
+                )
+            header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
+            wire_url, wire_headers, wire_body = url, header_list, body
+            if substitute:  # before the budget and DNS: a refused placeholder sends and spends nothing
+                if credential_revisions is not None:
+                    self.credentials.check_revisions(credential_revisions)
+                wire_url, wire_headers, wire_body = self._substitute(url, header_list, body)
+            await self._budget.acquire(write=verb not in SAFE_METHODS)  # rule 5, plus the write budget
+            await self._pin_host(url)  # rule 2: resolve once per run
+            # build_request (not a bare httpx2.Request) so the client cookie jar and
+            # default headers merge into the outbound request — `send()` transmits a
+            # request as-is, and role handles must carry their session cookies the
+            # way the operator's browser would.
+            http_request = self._client.build_request(
+                method.upper(),
+                wire_url,
+                headers=wire_headers or None,
+                content=wire_body.encode() if wire_body else None,
             )
-        header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
-        wire_url, wire_headers, wire_body = url, header_list, body
-        if substitute:  # before the budget and DNS: a refused placeholder sends and spends nothing
-            if credential_revisions is not None:
-                self.credentials.check_revisions(credential_revisions)
-            wire_url, wire_headers, wire_body = self._substitute(url, header_list, body)
-        await self._budget.acquire(write=verb not in SAFE_METHODS)  # rule 5, plus the write budget
-        await self._pin_host(url)  # rule 2: resolve once per run
-        # build_request (not a bare httpx2.Request) so the client cookie jar and
-        # default headers merge into the outbound request — `send()` transmits a
-        # request as-is, and role handles must carry their session cookies the
-        # way the operator's browser would.
-        http_request = self._client.build_request(
-            method.upper(), wire_url, headers=wire_headers or None, content=wire_body.encode() if wire_body else None
-        )
-        # Evidence records the URL as requested (hostname, not the pinned IP) so redirects and re-import stay in scope.
-        # Recorded URL and header values keep the templates; the wire request alone holds the values.
-        requested_url = str(http_request.url if wire_url == url else self._client.build_request(verb, url).url)
-        templates = {
-            wire: template
-            for (_, template), (_, wire) in zip(header_list, wire_headers, strict=True)
-            if template != wire
-        }
-        with self._request_span(http_request) as span:
+            # Evidence records the URL as requested (hostname, not the pinned IP) so redirects and re-import stay in scope.
+            # Recorded URL and header values keep the templates; the wire request alone holds the values.
+            requested_url = str(http_request.url if wire_url == url else self._client.build_request(verb, url).url)
+            templates = {
+                wire: template
+                for (_, template), (_, wire) in zip(header_list, wire_headers, strict=True)
+                if template != wire
+            }
+            event.stage = 'transport'
             try:
                 response = await self._client.send(http_request, follow_redirects=False, stream=True)
-                span.set_attribute('status_code', response.status_code)
+                event.span.set_attribute('status_code', response.status_code)
                 try:
                     content, truncated = await _read_capped(response)
                 finally:
                     await response.aclose()
             except httpx2.HTTPError as exc:
+                event.transport_error_type = type(exc).__name__
                 if wire_url == url and wire_headers == header_list and wire_body == body:
                     raise PartexError(f'request to {url} failed: {exc}') from exc
                 # ``from None``: the exception holds the substituted request.
                 raise PartexError(f'request to {url} failed: {scrub_secrets(str(exc), self._secrets)}') from None
+            event.stage = 'capture'
             self._budget.record_send()
             evidence = await self._capture(
                 http_request, requested_url, response, body, content, truncated, templates=templates
             )
-            span.set_attribute('evidence_id', evidence.id)
+            event.span.set_attribute('evidence_id', evidence.id)
             return evidence
 
     def _substitute(
@@ -717,26 +756,30 @@ class ScopedHttpClient:
         Out-of-scope, excluded, non-2xx, or over-ceiling responses fail before or without storing.
         Stored files are content-addressed by sha256 with mode ``0600``.
         """
-        _refuse_redacted(url)
-        check_url(self._engagement.scope, url)
-        if max_bytes <= 0:
-            raise PartexError(f'max_bytes must be positive, got {max_bytes}')
-        await self._budget.acquire()
-        await self._pin_host(url)
-        header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
-        http_request = self._client.build_request('GET', url, headers=header_list or None)
-        requested_url = str(http_request.url)
-        tmp_path = dest_dir / f'.tmp-{uuid.uuid4().hex}'
-        with self._request_span(http_request) as span:
+        with self._request_span('GET', url) as event:
+            _refuse_redacted(url)
+            check_url(self._engagement.scope, url)
+            if max_bytes <= 0:
+                raise PartexError(f'max_bytes must be positive, got {max_bytes}')
+            await self._budget.acquire()
+            await self._pin_host(url)
+            header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
+            http_request = self._client.build_request('GET', url, headers=header_list or None)
+            requested_url = str(http_request.url)
+            tmp_path = dest_dir / f'.tmp-{uuid.uuid4().hex}'
+            event.stage = 'transport'
             sent = False
+            status_error: PartexError | None = None
             try:
                 response = await self._client.send(http_request, follow_redirects=False, stream=True)
-                span.set_attribute('status_code', response.status_code)
+                event.stage = 'capture'
+                event.span.set_attribute('status_code', response.status_code)
                 self._budget.record_send()
                 sent = True
                 try:
                     if not 200 <= response.status_code < 300:
-                        raise PartexError(f'asset download {url} returned HTTP {response.status_code}')
+                        status_error = PartexError(f'asset download {url} returned HTTP {response.status_code}')
+                        raise status_error
                     raw_len = response.headers.get('content-length')
                     if raw_len is not None:
                         try:
@@ -761,12 +804,18 @@ class ScopedHttpClient:
                 finally:
                     await response.aclose()
             except httpx2.HTTPError as exc:
+                event.stage = 'capture'
                 tmp_path.unlink(missing_ok=True)
                 await self._record_failed_send(sent)
+                event.stage = 'transport'
+                event.transport_error_type = type(exc).__name__
                 raise PartexError(f'asset download {url} failed: {exc}') from exc
-            except Exception:
+            except Exception as exc:
+                failed_stage = event.stage
+                event.stage = 'capture'
                 tmp_path.unlink(missing_ok=True)
                 await self._record_failed_send(sent)
+                event.stage = None if exc is status_error else failed_stage
                 raise
             except BaseException:  # cancellation: clean up, no further awaits
                 tmp_path.unlink(missing_ok=True)
@@ -805,7 +854,7 @@ class ScopedHttpClient:
             evidence = evidence.model_copy(update={'id': evidence_id(evidence)})
             if self._on_artifact is not None:
                 await self._on_artifact(evidence)
-            span.set_attribute('evidence_id', evidence.id)
+            event.span.set_attribute('evidence_id', evidence.id)
             return evidence
 
     async def _record_failed_send(self, sent: bool) -> None:
@@ -875,7 +924,7 @@ class ScopedHttpClient:
             try:
                 resolved = await anyio.to_thread.run_sync(self._resolver, host)
             except OSError as exc:
-                raise PartexError(f'DNS resolution failed for {host}: {exc}') from exc
+                raise PartexError(f'DNS resolution failed for {host}: {exc}', rule_code='dns-resolution') from exc
             self._pins[host] = resolved
 
     async def _capture(
