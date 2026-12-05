@@ -1211,6 +1211,9 @@ def test_reserved_word_specifiers_are_a_sized_gap_not_a_partial_analysis(js: byt
     'js',
     [
         b"import {a from 'x';",  # the whole statement is lost
+        b"import {in as} from './x.js';",  # the reserved name is missing its local alias
+        b"import {as foo foo} from './x.js';",  # the error span starts with "as" but has no imported name
+        b"export {foo foo as} from './x.js';",  # an ordinary identifier and dangling "as"
         b'function broken( {{{ ;',
         b'x(;',  # a missing token covers no bytes
         b"import {in as a} from 'x'; function broken( {{{ ;",  # one gap does not excuse a real error

@@ -305,8 +305,46 @@ def _walk_nodes(root: tree_sitter.Node) -> list[tree_sitter.Node]:
     return nodes
 
 
-_SPECIFIER_CLAUSES = frozenset({'named_imports', 'export_clause'})
 _SPECIFIER_GAP_RE = re.compile(rb'[A-Za-z_$][\w$]*\s+as|as\s+[A-Za-z_$][\w$]*')
+
+
+def _specifier_neighbor(node: tree_sitter.Node, *, before: bool) -> tree_sitter.Node | None:
+    neighbor = node.prev_sibling if before else node.next_sibling
+    while neighbor is not None and neighbor.type == 'comment':
+        neighbor = neighbor.prev_sibling if before else neighbor.next_sibling
+    return neighbor
+
+
+def _is_specifier_gap(node: tree_sitter.Node, text: bytes) -> bool:
+    parent = node.parent
+    if parent is None or node.named_child_count or _SPECIFIER_GAP_RE.fullmatch(text) is None:
+        return False
+    before = _specifier_neighbor(node, before=True)
+    after = _specifier_neighbor(node, before=False)
+    if before is None or after is None:
+        return False
+    if parent.type == 'named_imports' and text.split()[-1] == b'as':
+        # Recovery parses the local alias as a separate, unaliased import specifier.
+        return (
+            before.type in {'{', ','}
+            and after.type == 'import_specifier'
+            and after.child_count == 1
+            and (alias := after.child_by_field_name('name')) is not None
+            and alias.type == 'identifier'
+            and (end := _specifier_neighbor(after, before=False)) is not None
+            and end.type in {',', '}'}
+        )
+    if parent.type == 'export_clause' and text.split()[0] == b'as':
+        return (
+            after.type in {',', '}'}
+            and before.type == 'export_specifier'
+            and before.child_count == 1
+            and (name := before.child_by_field_name('name')) is not None
+            and name.type == 'identifier'
+            and (start := _specifier_neighbor(before, before=True)) is not None
+            and start.type in {'{', ','}
+        )
+    return False
 
 
 def _parse_errors(root: tree_sitter.Node, source: bytes) -> tuple[int, int, bool]:
@@ -317,17 +355,16 @@ def _parse_errors(root: tree_sitter.Node, source: bytes) -> tuple[int, int, bool
     """
     count = size = 0
     only_gaps = True
-    stack = [(root, False)]  # (node, inside a specifier list)
+    stack = [root]
     while stack:
-        node, in_clause = stack.pop()
+        node = stack.pop()
         if node.is_error or node.is_missing:
             count += 1
             size += node.end_byte - node.start_byte
             text = source[node.start_byte : node.end_byte]
-            only_gaps = only_gaps and in_clause and _SPECIFIER_GAP_RE.fullmatch(text) is not None
+            only_gaps = only_gaps and _is_specifier_gap(node, text)
         elif node.has_error:
-            in_clause = in_clause or node.type in _SPECIFIER_CLAUSES
-            stack.extend((child, in_clause) for child in node.children)
+            stack.extend(node.children)
     return count, size, only_gaps and count > 0
 
 
