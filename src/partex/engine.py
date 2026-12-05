@@ -811,8 +811,8 @@ def _derive_openapi_from_artifact(item: ArtifactEvidence) -> ConfigEvidence | No
         return None
     if item.artifact.size_bytes <= 0 or item.artifact.size_bytes > MAX_CONTENT_BYTES:
         return None
-    raw, _ = read_verified_artifact(item)
-    if raw is None or len(raw) > MAX_CONTENT_BYTES:
+    raw, _ = read_verified_artifact(item, max_bytes=MAX_CONTENT_BYTES)
+    if raw is None:
         return None
     try:
         text = raw.decode('utf-8')
