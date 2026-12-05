@@ -77,5 +77,5 @@ See [agent_adapter/IMPL.md](agent_adapter/IMPL.md) for module details and invari
 - **One socket door:** Only `target.py` opens HTTP sockets for engine traffic; checks, `verify.py`, and agent tools use the `ScopedHttpClient` they are handed.
 - **One Pax boundary:** Only `agent_adapter/` imports `pydantic_ai_pax`; `review`, `test`, `verify`, and offline utilities run without Pax, Monty, or any model.
 - **Explicit store roles:** `RunStore` owns all SQLite writes under strict `SCHEMA_VERSION` enforcement (no pre-1.0 migrations); read-only paths use `RunReader`.
-- **Untrusted bytes & memory-only secrets:** Model-facing evidence and search results are redacted and framed in `<partex_untrusted_data>`; credential values stay in `credentials.py` memory and are substituted in `target.py` only after `WriteGate` approval.
+- **Untrusted bytes & in-memory credentials:** Model-facing evidence and search results are redacted and framed in `<partex_untrusted_data>`. Credential values stay in `credentials.py` memory. For an approved live-agent `http_request`, `target.py` substitutes credential placeholders at send time.
 - **Code vs. data:** Executable checks load only through `partex.checks` entry points; `skills/` Markdown is data, never imported or executed.

@@ -14,7 +14,7 @@ See [../IMPL.md](../IMPL.md) for the package overview, [RUNTIME.md](../../../RUN
 | | [`tools.py`](tools.py) | `ReviewDeps`, `frame_untrusted`, `UNTRUSTED_TAG`, and the 10 run-scoped redacted read tools in `REVIEWER_TOOLS` |
 | | [`skills.py`](skills.py) | `skill_capabilities`, `usable_skills` — wraps inert `skills/` Markdown as deferred `Capability` playbooks loaded via `load_capability` |
 | | [`usage.py`](usage.py) | `UsageRecordingModel` — `WrapperModel` persisting per-role token and call totals on `runs` |
-| **Operator controls & approvals** | [`approval.py`](approval.py) | `WriteGate`, `WriteAction`, `Decision`, `terminal_asker` — holds state-changing and credential-bearing requests on Pax's inline `TerminalAnswerer` picker; denies unattended |
+| **Operator controls & approvals** | [`approval.py`](approval.py) | `WriteGate`, `WriteAction`, `Decision`, `terminal_asker` — Pax's inline `TerminalAnswerer` picker for HTTP approvals in the live agent |
 | | [`scope_plugin.py`](scope_plugin.py) | `ScopePlugin`, `ScopeControl` — operator-only `/scope`, `/method`, `/budget`, `/cred`, `/report`, and `/secrets` slash commands with staged confirm/cancel flows |
 | | [`cred_command.py`](cred_command.py) | `handle_cred` — hidden-prompt `/cred` handler keeping credential values in memory only |
 | | [`targets_plugin.py`](targets_plugin.py) | `TargetsPlugin`, `TargetsControl` — operator-only `/targets` command and Pax status bar segment |
@@ -24,6 +24,6 @@ See [../IMPL.md](../IMPL.md) for the package overview, [RUNTIME.md](../../../RUN
 ## Agent-layer invariants
 
 - **Pax isolation:** `CHAT_SETTINGS` forces `model=None`, `code_mode=False`, `speculative_code_mode=False`, and `session_namer=False`; private settings stores keep user or drop-in Pax plugins and `coder` unloaded.
-- **Operator-only authority:** Slash commands live in Pax plugins and never reach the model. State-changing requests wait on `WriteGate` (approve once, session-keyed exact path, or deny), credential-bearing requests require per-send approval with no approve-for-session, and non-TTY sessions deny all gated requests.
+- **Operator-only authority:** Slash commands live in Pax plugins and never reach the model. For the live agent's `http_request` tool, `WriteGate` handles state-changing requests and requires separate approval each time a request uses a credential placeholder. The gate denies requests that require approval in non-TTY sessions.
 - **Monty tool partition:** Inside `partex agent`, `CodeMode` wraps only the 10 pure read tools (`CODE_MODE_TOOLS`) with `os_access=None`, `10 s` / `256 MiB` / `50`-call limits, and a read-only `/artifacts` mount for the current run. Every target-reaching or writing tool stays a direct call outside Monty.
 - **Untrusted framing & role isolation:** All evidence, research, and report tool results return inside `<partex_untrusted_data>`. `partex_search_agent` and `partex_decision_agent` run one-shot with `deps_type=None` and zero host tools, DB handles, target clients, or filesystem access.

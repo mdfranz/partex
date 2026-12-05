@@ -24,7 +24,7 @@ uv run pytest
 
 ## Hermetic isolation boundaries
 
-Four session-wide `autouse` guards in [tests/conftest.py](tests/conftest.py) enforce isolation for the entire suite (and [tests/test_harness.py](tests/test_harness.py) verifies that each guard fails closed):
+Four session-wide `autouse` guards in [tests/conftest.py](tests/conftest.py) apply to tests collected under `tests/`. [tests/test_harness.py](tests/test_harness.py) exercises the guards. The standalone greenfield and transport checks are collected separately and use offline dependency installation and a loopback server, respectively.
 
 | Boundary | Guard fixture | Enforced rule |
 | --- | --- | --- |

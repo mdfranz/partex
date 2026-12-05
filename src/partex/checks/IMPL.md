@@ -25,7 +25,7 @@ See [../IMPL.md](../IMPL.md) for the package overview, [ARCHITECTURE.md](../../.
 ## Check invariants
 
 - **Engine owns persistence & IDs:** Checks return `FindingDraft`s citing captured `ev_*` IDs (and optional `CoverageEntry` rows); [`engine.py`](../engine.py) validates references, assigns deterministic `fn_*` IDs, and writes SQLite.
-- **Pure passive checks:** Passive checks make no network, model, or storage calls; downloaded files are read only through verified artifact helpers in [`artifacts.py`](../artifacts.py).
+- **Passive check access:** Passive checks can read verified local artifacts through [`artifacts.py`](../artifacts.py). They run without network, model, or database access.
 - **Scoped active probes:** Active checks send traffic solely through the `TargetClient` (or per-role `RoleHandle`s) passed to `probe(...)` and never construct their own HTTP client. Non-`role_aware` checks may reuse matching pre-captured safe-method exchanges unless refreshed.
 - **Replay semantics live on the check:** [`verify.py`](../verify.py) executes `verify_recipe(...)` inside the run's recorded scope snapshot and delegates reproduction verdicts to `verify_match_all(...)` (falling back to `verify_match(...)`).
 - **Skills stay data:** Markdown playbooks under [`skills/`](../../../skills) are inert guidance paired by `check_id`, never imported or executed by check code.

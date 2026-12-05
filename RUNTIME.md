@@ -8,7 +8,7 @@ What each execution environment in `partex` can access, how long its state lives
 
 | Environment | Access (`network / fs / DB / creds`) | State lifetime | On failure |
 | --- | --- | --- | --- |
-| **Passive checks** (`review`, post-capture in `test` / `agent`) | No network; no direct fs (verified artifact reads via engine); no DB handle; no creds | Stateless per run | In `review`, marks run `checks_failed` and publishes nothing; in live runs, earlier evidence and findings stay committed |
+| **Passive checks** (`review`, post-capture in `test` / `agent`) | Verified local artifact reads through `artifacts.py`. No network, model, DB, or credential access. | Stateless per run | In `review`, marks run `checks_failed` and publishes nothing; in live runs, earlier evidence and findings stay committed |
 | **Active checks & `verify`** (`test`, `verify`, `run_check`) | Outbound HTTP only via `ScopedHttpClient` (or per-role clients); no DB handle; no direct cred reads | Per-run / per-replay | Evidence commits at capture time and findings per check, preserving captured work on crash or budget exhaustion; `verify` records `inconclusive` on transport/budget error without deleting findings |
 | **Saved-run reviewer** (`partex chat <run-id>`, `partex_reviewer_agent`) | Model provider network only; read-only DB (`RunReader`); no target HTTP client, write tools, Monty mount, or creds | Session-scoped; conversation & history persisted in `<db>.clai2/` | Failed startup briefing prints a warning and still opens chat |
 | **Live agent** (`partex agent <engagement>`, `partex_tester_agent`) | Model provider + scoped target HTTP via direct tools; `RunStore` writes via tools; `save_report` writes to `<db>.reports/<run_id>/`; sees credential names only (`{{cred:NAME}}`) | Session-scoped (`created` until exit, then finalized); ephemeral Pax config dir | Tool errors return to the model and are audited; aborted sessions keep committed evidence and findings |
@@ -20,7 +20,7 @@ What each execution environment in `partex` can access, how long its state lives
 
 Installed Python checks loaded through `partex.checks` entry points are trusted code; Markdown playbooks under `skills/` are inert guidance data and are never imported or executed.
 
-- **Passive checks** are pure functions over validated evidence that return finding drafts. The engine validates evidence references and owns persistence, so the passive pipeline completes without model calls or a model-code runtime.
+- **Passive checks** return finding drafts from validated evidence, including verified reads of local artifacts. The engine validates evidence references and owns persistence.
 - **Active checks and `verify`** receive `ScopedHttpClient` (or per-role clients when `role_aware`), never build their own HTTP stack, and never write to SQLite directly. Capture-time evidence commits and per-check finding commits preserve already paid-for work if a run crashes or exhausts its budget.
 - **`verify`** replays a finding's recipe inside the scope snapshot recorded on its run and records `confirmed`, `not_reproduced`, or `inconclusive` without deleting the finding.
 
@@ -51,10 +51,10 @@ Wrapped read calls still write their `tool_calls` audit rows. Naming a direct to
 
 See [ARCHITECTURE.md#secrets](ARCHITECTURE.md#secrets) for capture-time redaction and `secret_fields` rules. At runtime:
 
-- **Write approval (`WriteGate`):** State-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) wait on the operator's terminal picker to approve once, approve for this session (keyed by method, scheme, host, port, and exact path; never a wildcard), or deny.
+- **Write approval (`WriteGate`):** For state-changing requests from the live agent's `http_request` tool, the operator can approve once, approve for the session, or deny. Session approval is keyed by method, scheme, host, port, and exact path.
 - **In-memory credentials:** Credential values stay in memory only, seeded from engagement environment variable names or entered via `/cred set`. The model sees only names and writes `{{cred:NAME}}`; `target.py` substitutes the value at send time.
-- **Per-send credential gate:** Every request that sends a credential requires its own approval—safe methods included—with no approve-for-session.
-- **Unattended sessions:** Without a terminal (headless or non-TTY), anything requiring approval is denied and nothing is sent.
+- **Per-send credential approval:** Each `http_request` that uses credential placeholders requires separate approval, including requests that use safe methods.
+- **Unattended sessions:** The approval gate denies requests that require approval when there is no interactive terminal.
 
 ## Isolated model roles
 

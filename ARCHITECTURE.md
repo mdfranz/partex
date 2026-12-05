@@ -80,8 +80,8 @@ These are the rules a change must not break.
 - **Authorization is enforced in code.** Live runs need an engagement with an attestation and the `--authorized` flag.
   Prompts and skills grant nothing.
 - **Only the operator widens authority.** `/scope`, `/method`, `/budget` and `/cred` are terminal commands the model cannot call.
-  State-changing requests, and any request that sends a credential, wait for the operator's approval, and are denied when there is no
-  terminal.
+  The live agent's `http_request` tool requires operator approval for state-changing requests and for every request
+  that uses a credential placeholder. The approval gate denies such requests in unattended sessions.
 - **Checks are code, skills are data.** Checks load only from installed packages through the `partex.checks` entry
   point. Skills under `skills/` are Markdown that is read, never imported or executed.
 - **All writes go through `RunStore`.** The engine and verification record runs, evidence and results. The agent layer
@@ -129,9 +129,10 @@ passive review instead publishes its findings in one transaction, or none if a c
 
 ## Checks
 
-A **passive check** is a pure function over evidence: no I/O, network, model or storage. An **active check** also
-probes through the client it is given and can supply a replay recipe. Both return drafts, which the engine validates,
-assigns IDs and stores. A check that needs two identities is marked `role_aware` and receives per-role clients.
+A **passive check** evaluates evidence without network, model or database access. It can read verified local artifacts
+through `artifacts.py`. An **active check** also probes through the client it is given and can supply a replay recipe.
+Both return drafts, which the engine validates, assigns IDs and stores. A check that needs two identities is marked
+`role_aware` and receives per-role clients.
 
 Built-in checks are registered in `pyproject.toml`; `uv run partex checks` lists them with their skills. The
 [README](README.md#skills-and-checks) has the catalog.
@@ -151,8 +152,8 @@ call, so scope, budget, approval and audit always apply.
 ## Secrets
 
 Engagements name credential environment variables, never values. Values are held in memory, seeded from those
-variables or typed with `/cred set`. The model sees only names: it writes `{{cred:NAME}}`, `target.py` substitutes the
-value as the request is sent, and every such request needs the operator's approval.
+variables or typed with `/cred set`. The model sees only names and uses `{{cred:NAME}}` in `http_request`.
+After the operator approves that request, `target.py` substitutes the credential value at send time.
 
 Every client redacts the engagement's credentials as it captures: from URLs (scheme, host and port stay as written),
 response headers and response bodies. Other sensitive values, such as credential request headers and `Set-Cookie`,

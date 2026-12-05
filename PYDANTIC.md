@@ -142,7 +142,7 @@ Rather than adopting Harness's full `Coder` preset, `partex` cherry-picks three 
 
 ### Open Harness roadmap items ([`RUNTIME.md`](RUNTIME.md))
 
-Two Harness enhancements are specified in [`RUNTIME.md`](RUNTIME.md#L19-L71) as open M5 items:
+Two Harness enhancements are specified in [`RUNTIME.md`](RUNTIME.md#planned-and-deferred) as open M5 items:
 1. Attaching `CodeMode(tools=['list_findings', 'get_finding', 'lookup_evidence'], eager=True, mount=None, os_access=None)` directly onto `partex_reviewer_agent` (`partex chat`) while keeping Pax's workspace `CodeMode` disabled.
 2. Benchmarking opt-in **speculative execution** (`CodeMode(..., speculate=['list_findings', 'get_finding', 'lookup_evidence'])`) directly on `partex_reviewer_agent`, avoiding Pax's stock `SpeculativeExecution` allowlist (`SPECULATIVE_TOOLS`, which hardcodes `FileSystem` and `ClaiDocs`).
 
@@ -215,7 +215,7 @@ Because Monty is not CPython, `TESTER_INSTRUCTIONS` explicitly teaches the model
 
 ### Sandbox detection & microVM deferral
 
-[`src/partex/sandboxes.py`](src/partex/sandboxes.py) implements `partex sandboxes`, checking Monty (`check_monty()`), `docker`, `podman`, and Linux `bubblewrap` via argument-list probes (never a shell). Because `partex` only runs short data-correlation snippets in `run_code`, Monty provides fast language-level isolation with zero external container daemon; full OS/CPython environments (containers or microVMs such as BoxLite or Smol) remain deferred in [`RUNTIME.md`](RUNTIME.md#L95-L100) until an offline analysis task genuinely requires packages or binaries unavailable in Monty.
+[`src/partex/sandboxes.py`](src/partex/sandboxes.py) implements `partex sandboxes`, checking Monty (`check_monty()`), `docker`, `podman`, and Linux `bubblewrap` via argument-list probes (never a shell). Because `partex` only runs short data-correlation snippets in `run_code`, Monty provides fast language-level isolation with zero external container daemon; full OS/CPython environments (containers or microVMs such as BoxLite or Smol) remain deferred in [`RUNTIME.md`](RUNTIME.md#planned-and-deferred) until an offline analysis task genuinely requires packages or binaries unavailable in Monty.
 
 ---
 
