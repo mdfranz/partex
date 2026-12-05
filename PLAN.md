@@ -475,7 +475,8 @@ re-runs E3, records a `scope_amend` row (`action: request-budget`) with the befo
 updates `runs.scope_snapshot` before `ScopedHttpClient.set_request_budget` moves the shared
 `RequestBudget`. Slots already reserved (including failed or in-flight sends) are never refunded:
 remaining is `max(0, ceiling - reserved)`, or unlimited. `max_rps` cannot be changed live, and the
-model has no budget tool.
+model has no budget tool. Because the snapshot is updated, a later `partex verify` of the run replays
+under the last confirmed ceiling.
 
 **State-changing actions (operator approval, #119).** Safe HTTP methods (`GET`, `HEAD`, `OPTIONS`),
 listen-only websocket capture (#116), and read-only gRPC `ServerReflection` discovery (`grpc_list`,

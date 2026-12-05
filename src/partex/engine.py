@@ -1328,6 +1328,7 @@ class LiveSession:
                         'max_requests_before': before.max_requests,
                         'max_requests_after': max_requests,
                         'requests_spent': self.requests_spent,
+                        'requests_reserved': self.client.budget.requests_reserved,
                     },
                 )
             except Exception as exc:

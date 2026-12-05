@@ -473,7 +473,8 @@ class ScopeControl:
         remaining = 'unlimited' if budget.requests_remaining is None else budget.requests_remaining
         text = (
             f'Current request budget: {describe_budget(self.session.engagement.scope.max_requests)}\n'
-            f'requests sent: {budget.requests_spent}; slots remaining: {remaining}'
+            f'requests sent: {budget.requests_spent}; slots used: {budget.requests_reserved} '
+            f'(includes failed and in-flight sends); slots remaining: {remaining}'
         )
         if self.pending_budget is not None:
             text += f'\n\nPending (not in effect): {describe_budget(self.pending_budget)}'
@@ -483,11 +484,11 @@ class ScopeControl:
         """Stage a new ``max_requests`` (#319): ``N``, ``+N`` over the active ceiling, or ``unlimited``/``0``."""
         before = self.session.engagement.scope
         added = spec.startswith('+')
-        try:
-            value = 0 if spec == 'unlimited' else int(spec.removeprefix('+'))
-        except ValueError:
+        digits = spec.removeprefix('+')
+        if spec != 'unlimited' and not digits.isdecimal():  # int() alone would read '-0' as unlimited
             return f'Refused: not a request count: {spec!r}\n\n{BUDGET_USAGE}'
-        if value < (1 if added else 0):
+        value = 0 if spec == 'unlimited' else int(digits)
+        if added and not value:
             return f'Refused: request count out of range: {spec}\n\n{BUDGET_USAGE}'
         if added:
             if not before.max_requests:
@@ -504,7 +505,11 @@ class ScopeControl:
         self.pending_import = None
         self.pending_policy = None
         self.pending_budget = value
-        used = f'{self.session.requests_spent} requests already sent still count'
+        reserved = self.session.client.budget.requests_reserved
+        used = f'{reserved} request slots already used still count'
+        if value:
+            left = max(0, value - reserved)
+            used += f'; {left} would remain' + ('' if left else ', so no further request could be sent')
         return '\n'.join(
             [
                 *dropped,

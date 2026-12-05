@@ -203,6 +203,11 @@ class RequestBudget:
         return self._sent
 
     @property
+    def requests_reserved(self) -> int:
+        """Request slots taken so far, including failed and in-flight sends; what a ceiling is measured against."""
+        return self._reserved
+
+    @property
     def requests_remaining(self) -> int | None:
         """Request slots not yet reserved; ``None`` when the budget is unlimited (``max_requests == 0``)."""
         return self._remaining

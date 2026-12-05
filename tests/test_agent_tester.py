@@ -30,6 +30,7 @@ from partex.agent_adapter.tester import (
     TESTER_INSTRUCTIONS,
     TESTER_TOOLS,
     _authorized_urls,
+    _requests_used,
 )
 from partex.agent_adapter.tools import REVIEWER_TOOLS
 from partex.engine import LiveSession, LiveSessionRefused, live_session
@@ -976,7 +977,12 @@ async def test_budget_staging_changes_nothing_until_confirm_then_audits_and_keep
         assert stored is not None and stored.max_requests == 5
         (call,) = [c for c in await tmp_store.tool_calls(session.run_id) if c.tool == 'scope_amend']
         assert call.args == {'action': 'request-budget', 'max_requests': 5, 'confirmed_by': 'test'}
-        assert call.result == {'max_requests_before': 2, 'max_requests_after': 5, 'requests_spent': spent}
+        assert call.result == {
+            'max_requests_before': 2,
+            'max_requests_after': 5,
+            'requests_spent': spent,
+            'requests_reserved': spent,
+        }
         report = render_markdown_report(await export_run_data(tmp_store, session.run_id), session.run_id)
         assert 'Scope amended by the operator: request budget set to 5' in report
 
@@ -984,6 +990,7 @@ async def test_budget_staging_changes_nothing_until_confirm_then_audits_and_keep
         await control.handle_budget(['1'])
         await control.handle_budget(['confirm'])
         assert budget.requests_remaining == 0
+        assert _requests_used(session.requests_spent, 1).endswith('of 1 (ceiling lowered during the run)')
         with pytest.raises(BudgetExhausted, match=r'max_requests budget \(1\)'):
             await session.request('GET', url)
 
@@ -999,6 +1006,22 @@ async def test_budget_staging_changes_nothing_until_confirm_then_audits_and_keep
         assert budget.requests_remaining == 1
 
 
+async def test_budget_messages_count_used_slots_not_only_completed_sends(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session)
+        budget = session.client.budget
+        sent = budget.requests_spent
+        for _ in range(3):
+            await budget.acquire()  # reserved, never recorded as sent: a failed or in-flight send
+        used = sent + 3
+        assert f'requests sent: {sent}; slots used: {used}' in await control.handle_budget([])
+        staged = await control.handle_budget([str(used + 7)])
+        assert f'{used} request slots already used still count; 7 would remain' in staged
+        assert '0 would remain, so no further request could be sent' in await control.handle_budget([str(used)])
+
+
 async def test_budget_cancel_bad_input_and_one_staged_change_at_a_time(
     tmp_store: RunStore, tmp_path: Path, target_app: Any
 ) -> None:
@@ -1006,7 +1029,7 @@ async def test_budget_cancel_bad_input_and_one_staged_change_at_a_time(
         control = ScopeControl(session)
         assert 'Nothing pending' in await control.handle_budget(['confirm'])
         assert 'Already the active budget' in await control.handle_budget(['100'])
-        for bad in ('lots', '-1', '+0', '+-5', '100001', '+100000'):
+        for bad in ('lots', '-1', '-0', '+0', '+-5', '100001', '+100000'):
             assert 'Usage: /budget' in await control.handle_budget([bad]), bad
         assert 'Usage: /budget' in await control.handle_budget(['1', '2'])
 
