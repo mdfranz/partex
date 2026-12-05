@@ -35,6 +35,7 @@ import anyio.to_thread
 import httpx2
 from pydantic import ValidationError
 
+from .artifacts import read_verified_artifact
 from .bundle import MAX_CONTENT_BYTES, load_bundle
 from .checks import HeaderInput, PassiveCheck
 from .engagement import MANIFEST_NAME, check_credentials_available, load_engagement
@@ -807,22 +808,8 @@ def _derive_openapi_from_artifact(item: ArtifactEvidence) -> ConfigEvidence | No
         return None
     if item.artifact.size_bytes <= 0 or item.artifact.size_bytes > MAX_CONTENT_BYTES:
         return None
-    if item.file_path is None:
-        return None
-    path = Path(item.file_path)
-    digest = item.artifact.sha256
-    in_artifacts = path.parent.name.endswith('.artifacts') or (
-        path.parent.parent.name.endswith('.artifacts') and path.parent.name.startswith('run_')
-    )
-    if path.name != digest or not in_artifacts:
-        return None
-    try:
-        if not path.is_file() or path.stat().st_size > MAX_CONTENT_BYTES:
-            return None
-        raw = path.read_bytes()
-    except OSError:
-        return None
-    if len(raw) > MAX_CONTENT_BYTES or hashlib.sha256(raw).hexdigest() != digest:
+    raw, _ = read_verified_artifact(item)
+    if raw is None or len(raw) > MAX_CONTENT_BYTES:
         return None
     try:
         text = raw.decode('utf-8')

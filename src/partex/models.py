@@ -60,6 +60,8 @@ class HttpRequest(BaseModel):
     url: str
     headers: Headers
     body: str | None = None
+    body_note: Literal['reconstructed', 'truncated'] | None = Field(default=None, exclude_if=lambda note: note is None)
+    """HAR reconstruction status. A reconstructed body may omit file parts."""
 
 
 class HttpResponse(BaseModel):
