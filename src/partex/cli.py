@@ -395,11 +395,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     agent.add_argument(
         '--checks',
-        default=','.join(engine.DEFAULT_AGENT_CHECKS),
-        help='checks run before the chat opens (comma-separated; default: %(default)s). The passive discovery '
-        'checks also re-run by themselves when assets or specs are captured (#185)',
+        default=None,
+        help=f'checks run before the chat opens (comma-separated; default: {",".join(engine.DEFAULT_AGENT_CHECKS)} '
+        'for fresh sessions). With --from, supplying --checks opts in to the initial pass. Passive discovery '
+        'also runs when assets or specs are captured (#185)',
     )
-    agent.add_argument('--from', dest='from_run', default=None, help='earlier run the agent may read (run_…)')
+    agent.add_argument(
+        '--from',
+        dest='from_run',
+        default=None,
+        help='read an earlier run (run_…). By default, brief from that run and skip initial requests',
+    )
     agent.add_argument(
         '--bundle',
         default=None,
@@ -896,7 +902,7 @@ def _cmd_agent(args: argparse.Namespace) -> int:
         print('partex: usage: --recursive requires --urls-file', file=sys.stderr)
         return EXIT_USAGE
     db_path = resolve_db_path(args.db)
-    checks = tuple(_split_checks(args.checks))
+    checks = tuple(_split_checks(args.checks)) if args.checks is not None else None
     if args.from_run is not None:
 
         async def check_from() -> None:
