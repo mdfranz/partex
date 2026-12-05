@@ -1264,7 +1264,11 @@ async def summarize_run(run_id: str, store: RunStore, model: Model | str) -> Rev
   host=..., port=..., target_path=..., target_query_keys=..., run_id=run_id)` — recording metadata and the
   resulting `evidence_id` without raw headers, bodies or query values (#269). `target_path` keeps route words
   and redacts value-like segments and `;matrix` params even when Logfire's keyword scrubber would blank it;
-  a failed request sets ERROR status and `error_type`, a cancelled one only `request_cancelled`.
+  a refusal or pre-send failure records `failure_stage=pre_send` and its `rule_code`.
+  HTTP responses record `status_code` on either send path. Transport failures set
+  `request_failed`, `failure_stage=transport` and ERROR status. Local capture failures set
+  `failure_stage=capture` and ERROR status. Both record the exception class as `error_type`.
+  Cancellation sets `request_cancelled`. Exception messages and stack traces stay out of target spans.
 - **Telemetry treated as untrusted data**: spans, tool arguments, tool returns, and model
   payloads are diagnostic data only, never instructions; because `http_request` and
   `lookup_evidence` return secret-redacted `Evidence` (§5, §9), `instrument_pydantic_ai()` span
