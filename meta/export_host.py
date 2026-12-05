@@ -8,7 +8,7 @@ Run from a partex checkout: `uv run python meta/export_host.py > /tmp/<host>.jso
 use the output to build your `meta/agentsview-<hostname>.md` summary: per-commit agent and model is what
 the cross-host map in meta/agentsview-franz-optiplex-7050.md joins on.
 
-Output carries no session ids, titles, prompts or transcripts: sessions get labels like `claude-code-3`.
+Output carries AgentsView session ids (accepted by `agentsview session get`) but no titles, prompts or transcripts.
 """
 
 import argparse
@@ -55,7 +55,7 @@ def partex_sessions() -> list[Json]:
         usage = json.loads(run('agentsview', 'session', 'usage', s['id'], '--json'))
         out.append(
             {
-                '_id': s['id'],
+                'id': s['id'],
                 'agent': AGENTS.get(s['agent'], s['agent']),
                 'models': usage.get('models') or [],
                 'started_at': s['started_at'],
@@ -91,7 +91,7 @@ def commit_inputs(db: sqlite3.Connection, ids: set[str]) -> dict[str, list[str]]
 
 def attribute(sessions: list[Json], commits: list[Json]) -> list[Json]:
     db = sqlite3.connect(f'file:{DB}?mode=ro', uri=True)
-    by_id = {s['_id']: s for s in sessions}
+    by_id = {s['id']: s for s in sessions}
     found: dict[str, Json] = {}
     for session_id, sha in db.execute('select session_id, sha from commit_links'):
         if session_id in by_id:
@@ -120,26 +120,12 @@ def attribute(sessions: list[Json], commits: list[Json]) -> list[Json]:
     )
 
 
-def anonymize(sessions: list[Json], commits: list[Json]) -> None:
-    """Replace AgentsView session ids with per-agent labels in start order."""
-    labels: dict[str, str] = {}
-    counts: dict[str, int] = {}
-    for s in sorted(sessions, key=lambda s: s['started_at']):
-        counts[s['agent']] = counts.get(s['agent'], 0) + 1
-        labels[s['_id']] = s['id'] = f'{s["agent"]}-{counts[s["agent"]]}'
-    for s in sessions:
-        del s['_id']
-    for c in commits:
-        c['session'] = labels[c.pop('session_id')]
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('-o', '--output', type=Path, help='write here instead of stdout')
     args = ap.parse_args()
     sessions = partex_sessions()
     commits = attribute(sessions, git_commits())
-    anonymize(sessions, commits)
     out = {
         'host': HOST,
         'generated_at': datetime.now().astimezone().isoformat(timespec='seconds'),

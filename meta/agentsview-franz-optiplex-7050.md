@@ -3,7 +3,7 @@
 **Generated:** 2026-12-05  
 **Host:** `franz-optiplex-7050`  
 **Tooling:** `agentsview v0.50.0`, git, GitHub API  
-**Scope:** this host's AgentsView archive plus the 5 other hosts' `agentsview-<host>` summaries, joined per commit. No session IDs, prompts or transcripts are included.
+**Scope:** this host's AgentsView archive plus the 5 other hosts' `agentsview-<host>` summaries, joined per commit. Session IDs are AgentsView ids; no prompts or transcripts are included.
 
 ## How attribution works
 
@@ -14,11 +14,11 @@
 
 ## This host: `franz-optiplex-7050`
 
-From `agentsview report activity` and `session list` on v0.50.0, 17 partex sessions (14 interactive, 3 subagent): **692 agent minutes**, 607 active minutes, 788,448 output tokens, **$54.98** estimated. 28 commits on `main` came from these sessions. Priced by close-name fallback (approximate): z-ai/glm-5.3.
+From `agentsview report activity` and `session list` on v0.50.0, 17 partex sessions (14 interactive, 3 subagent): **693 agent minutes**, 609 active minutes, 791,520 output tokens, **$55.26** estimated. 28 commits on `main` came from these sessions. Priced by close-name fallback (approximate): z-ai/glm-5.3.
 
 | agent | sessions | agent min | output tok | cost | commits on main | health | tool failures | edit churn | compactions |
 |---|---|---|---|---|---|---|---|---|---|
-| claude | 11 | 340 | 531,997 | $37.59 | 19 | 7 A, 3 B, 1 D | 28 | 2 | 5 |
+| claude | 11 | 342 | 535,069 | $37.87 | 19 | 7 A, 3 B, 1 D | 28 | 2 | 5 |
 | opencode | 1 | 193 | 158,318 | $12.08 | 4 | 1 D | 12 | 6 | 0 |
 | antigravity-cli | 3 | 114 | 72,634 | $3.64 | 4 | 3 A | 0 | 0 | 0 |
 | codex | 2 | 44 | 25,499 | $1.67 | 1 | 2 A | 0 | 0 | 0 |
@@ -26,33 +26,33 @@ From `agentsview report activity` and `session list` on v0.50.0, 17 partex sessi
 | model | agent min | cost |
 |---|---|---|
 | z-ai/glm-5.3 | 193 | $12.08 |
-| claude-opus-5-5 | 169 | $30.97 |
+| claude-opus-5-5 | 170 | $31.25 |
 | claude-sonnet-5-5 | 169 | $6.62 |
 | gemini-4-hydrogen | 80 | $1.78 |
 | gpt-6.2-sol | 44 | $1.67 |
 | gemini-4-argon | 35 | $1.86 |
 
-### Session inventory (no ids, titles or prompts)
+### Session inventory (ids accepted by `agentsview session get`; no titles or prompts)
 
-| first active (UTC) | agent | agent min | msgs | output tok | peak ctx | cost | health | models | branch | commits on main |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-11-18 22:03 | claude | 94 | 252 | 184,669 | 355,690 | $16.26 | B (89) | claude-opus-5-5 | main | 7 |
-| 2026-11-19 13:46 | claude | 20 | 45 | 25,062 | 115,718 | $0.92 | A (94) | claude-sonnet-5-5 | issue-8-engine-passive | 1 |
-| 2026-11-19 16:55 | claude | 13 | 27 | 7,558 | 65,207 | $0.33 | A (100) | claude-sonnet-5-5 | main | 2 |
-| 2026-11-19 16:56 | claude (sub) | 0 | 3 | 3,579 | 46,311 | $0.16 | A (100) | claude-sonnet-5-5 | main |  |
-| 2026-11-19 17:28 | claude | 1 | 9 | 1,606 | 54,059 | $0.15 | A (100) | claude-sonnet-5-5 | main |  |
-| 2026-11-19 19:28 | antigravity-cli | 35 | 36 | 15,087 | 273,957 | $1.86 | A (100) | gemini-4-argon |  |  |
-| 2026-11-19 21:57 | codex | 28 | 63 | 14,212 | 110,497 | $0.82 | A (90) | gpt-6.2-sol | main |  |
-| 2026-11-21 17:57 | claude | 22 | 48 | 26,071 | 114,664 | $0.98 | B (83) | claude-sonnet-5-5 | main | 3 |
-| 2026-11-29 15:57 | claude | 102 | 89 | 74,826 | 513,154 | $3.03 | A (100) | claude-sonnet-5-5 | issue-126-audit-status | 6 |
-| 2026-11-29 15:58 | claude (sub) | 4 | 9 | 13,646 | 112,886 | $0.36 | A (97) | claude-sonnet-5-5 | issue-126-audit-status |  |
-| 2026-11-29 16:44 | opencode | 193 | 250 | 158,318 | 224,388 | $12.08 | D (49) | glm-5.3 |  | 4 |
-| 2026-11-29 18:18 | claude (sub) | 7 | 12 | 16,684 | 298,997 | $0.67 | A (100) | claude-sonnet-5-5 | main |  |
-| 2026-12-02 11:35 | antigravity-cli | 78 | 118 | 37,200 | 115,971 | $1.54 | A (100) | gemini-4-hydrogen |  | 4 |
-| 2026-12-02 21:39 | claude | 2 | 3 | 0 | 0 | $0.00 | B (85) |  | docs/readme-overview |  |
-| 2026-12-02 21:42 | antigravity-cli | 2 | 11 | 20,347 | 36,136 | $0.24 | A (100) | gemini-4-hydrogen |  |  |
-| 2026-12-04 15:00 | codex | 16 | 83 | 11,287 | 103,402 | $0.86 | A (100) | gpt-6.2-sol | docs/readme-overview | 1 |
-| 2026-12-05 18:06 | claude | 75 | 222 | 178,296 | 366,944 | $14.70 | D (56) | claude-opus-5-5 | docs/readme-overview |  |
+| first active (UTC) | session id | agent | agent min | msgs | output tok | peak ctx | cost | health | models | branch | commits on main |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-11-18 22:03 | `a93b3008-f180-4655-92c7-06fe550d67f2` | claude | 94 | 252 | 184,669 | 355,690 | $16.26 | B (89) | claude-opus-5-5 | main | 7 |
+| 2026-11-19 13:46 | `0e8c9362-a90d-4ad4-ab3c-7c8eedb98f73` | claude | 20 | 45 | 25,062 | 115,718 | $0.92 | A (94) | claude-sonnet-5-5 | issue-8-engine-passive | 1 |
+| 2026-11-19 16:55 | `ba9f9d99-2937-4238-8f6d-3695d9056a87` | claude | 13 | 27 | 7,558 | 65,207 | $0.33 | A (100) | claude-sonnet-5-5 | main | 2 |
+| 2026-11-19 16:56 | `agent-a13ff6efbe8b30758` | claude (sub) | 0 | 3 | 3,579 | 46,311 | $0.16 | A (100) | claude-sonnet-5-5 | main |  |
+| 2026-11-19 17:28 | `a0c5b679-10a5-427e-ac45-fb7791a16f7b` | claude | 1 | 9 | 1,606 | 54,059 | $0.15 | A (100) | claude-sonnet-5-5 | main |  |
+| 2026-11-19 19:28 | `antigravity-cli:3b96db3c-d81a-4b67-8233-e92d280e4aef` | antigravity-cli | 35 | 36 | 15,087 | 273,957 | $1.86 | A (100) | gemini-4-argon |  |  |
+| 2026-11-19 21:57 | `codex:01a1f5d0-06d6-7c21-ab10-8b2bad744817` | codex | 28 | 63 | 14,212 | 110,497 | $0.82 | A (90) | gpt-6.2-sol | main |  |
+| 2026-11-21 17:57 | `6167f12c-b8b9-47b4-b34a-3fdd7b27b066` | claude | 22 | 48 | 26,071 | 114,664 | $0.98 | B (83) | claude-sonnet-5-5 | main | 3 |
+| 2026-11-29 15:57 | `2e52e288-0dd7-40ee-ae9f-ac2ea1e4c7d0` | claude | 102 | 89 | 74,826 | 513,154 | $3.03 | A (100) | claude-sonnet-5-5 | issue-126-audit-status | 6 |
+| 2026-11-29 15:58 | `agent-af7794868f188710d` | claude (sub) | 4 | 9 | 13,646 | 112,886 | $0.36 | A (97) | claude-sonnet-5-5 | issue-126-audit-status |  |
+| 2026-11-29 16:44 | `opencode:ses_dd7ce061bffeBsHlxdgimn67Sy` | opencode | 193 | 250 | 158,318 | 224,388 | $12.08 | D (49) | glm-5.3 |  | 4 |
+| 2026-11-29 18:18 | `agent-a82899361ff3da50e` | claude (sub) | 7 | 12 | 16,684 | 298,997 | $0.67 | A (100) | claude-sonnet-5-5 | main |  |
+| 2026-12-02 11:35 | `antigravity-cli:d4897e66-6802-4438-bb34-6bd6477d2161` | antigravity-cli | 78 | 118 | 37,200 | 115,971 | $1.54 | A (100) | gemini-4-hydrogen |  | 4 |
+| 2026-12-02 21:39 | `b890dbb8-86bf-44d5-90a6-10e41056a7fd` | claude | 2 | 3 | 0 | 0 | $0.00 | B (85) |  | docs/readme-overview |  |
+| 2026-12-02 21:42 | `antigravity-cli:ccec289a-b10d-4b1a-95f5-11f1bb14f18c` | antigravity-cli | 2 | 11 | 20,347 | 36,136 | $0.24 | A (100) | gemini-4-hydrogen |  |  |
+| 2026-12-04 15:00 | `codex:01a2418f-865a-7bb3-9f64-da040c4df9e3` | codex | 16 | 83 | 11,287 | 103,402 | $0.86 | A (100) | gpt-6.2-sol | docs/readme-overview | 1 |
+| 2026-12-05 18:06 | `7d0789bf-713b-4720-bad7-ca0c273ab941` | claude | 77 | 228 | 181,368 | 366,944 | $14.99 | D (56) | claude-opus-5-5 | docs/readme-overview |  |
 
 ### On-disk audit and refusals
 
@@ -90,7 +90,7 @@ Read by hand on 2026-12-05: the `I won't` match is opencode deferring an issue c
 | unrecorded | 16 | 4752 | 0 | none 16 |
 | pi | 13 | 2749 | 10 | pi5-8gb-5a7f55 session 10, PR agent line 3 |
 
-146 PRs (141 merged); 297 non-merge commits on `main`; 17 local agentsview sessions; 356 claim comments; 201 commits in host records.
+146 PRs (141 merged); 297 non-merge commits on `main`; 17 local agentsview sessions; 357 claim comments; 201 commits in host records.
 
 ## Planning & architecture vs testing
 
@@ -111,7 +111,7 @@ Two views per agent. **What its commits changed** (every non-merge commit on mai
 
 | agent | issues filed | planning | field-test | test-coverage | feature/fix | claim/review comments |
 |---|---|---|---|---|---|---|
-| claude-code | 119 | 29 | 23 | 2 | 65 | 148 |
+| claude-code | 119 | 29 | 23 | 2 | 65 | 149 |
 | antigravity | 28 | 2 | 3 |  | 23 | 70 |
 | opencode | 12 | 3 | 2 |  | 7 | 66 |
 | unrecorded | 33 | 2 | 6 |  | 25 | 31 |
@@ -206,16 +206,16 @@ Two views per agent. **What its commits changed** (every non-merge commit on mai
 
 Rows: model family of the agent that filed the issue. Columns: model family of each agent that committed to the merged PR closing it (a PR with two committers counts for both). The diagonal is an agent building its own spec; off the diagonal is a hand-off.
 
-| filed by \ built by | claude | gemini | glm | gpt | kimi | antigravity (model?) | claude-code (model?) | deepseek+glm | codex (model?) | deepseek | pi (model?) | opencode (model?) |
+| filed by \ built by | claude | gemini | glm | gpt | kimi | antigravity (model?) | codex (model?) | deepseek+glm | claude-code (model?) | deepseek | pi (model?) | opencode (model?) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| claude | 32 | 5 | 9 | 2 |  | 4 |  | 1 | 1 | 2 |  |  |
-| claude-code (model?) | 21 | 6 | 3 | 4 | 4 |  | 4 |  | 1 |  |  |  |
-| antigravity (model?) | 6 | 7 |  | 1 |  |  |  |  | 1 |  |  |  |
+| claude | 32 | 5 | 9 | 2 |  | 4 | 1 | 1 |  | 2 |  |  |
+| claude-code (model?) | 21 | 6 | 3 | 4 | 4 |  | 1 |  | 4 |  |  |  |
+| antigravity (model?) | 6 | 7 |  | 1 |  |  | 1 |  |  |  |  |  |
 | glm | 5 |  | 3 |  |  |  |  | 2 |  |  | 1 |  |
 | gpt | 3 |  | 2 |  | 2 | 1 |  |  |  |  |  |  |
 | kimi | 1 | 1 |  |  | 1 |  |  |  |  |  |  | 1 |
 | gemini |  | 1 |  |  |  |  |  | 1 |  |  | 1 |  |
-| codex (model?) | 1 |  |  |  |  |  |  |  | 1 |  |  |  |
+| codex (model?) | 1 |  |  |  |  |  | 1 |  |  |  |  |  |
 
 Hand-offs with no Claude on either side:
 
@@ -418,7 +418,7 @@ Claim or review comments whose agent line names a model. The agent may have clai
 | host | agents (PRs + claims) |
 |---|---|
 | acer-cr516g | claude-code 28, unrecorded 5, antigravity 5, codex 3 |
-| franz-mbp-2016-m5p | claude-code 79, opencode 15, antigravity 8, codex 3, unrecorded 1 |
+| franz-mbp-2016-m5p | claude-code 80, opencode 15, antigravity 8, codex 3, unrecorded 1 |
 | franz-optiplex-7050 | claude-code 23, opencode 7, codex 5, unrecorded 1, antigravity 1 |
 | hp-crx360 | claude-code 5, antigravity 2 |
 | hp-g2-32gb | opencode 46, unrecorded 22, antigravity 18, codex 6, claude-code 2 |
