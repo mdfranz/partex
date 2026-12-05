@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
 
+import anyio
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
@@ -1044,6 +1045,51 @@ async def test_budget_persist_failure_keeps_the_old_ceiling_and_the_change_stage
         assert session.engagement.scope.max_requests == 100 and session.client.budget.max_requests == 100
         assert 'recorded on the run' in await control.handle_budget(['confirm'])
         assert session.client.budget.max_requests == 200
+
+
+async def test_overlapping_policy_and_budget_amendments_keep_both_changes(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        policy = session.engagement.scope.model_copy(
+            update={'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'], 'max_write_requests': 10}
+        )
+        policy_persisting = anyio.Event()
+        release_policy = anyio.Event()
+        budget_started = anyio.Event()
+        amend_scope = tmp_store.amend_scope
+        actions: list[str] = []
+
+        async def pause_policy(run_id: str, scope: Scope, *, args: Any, result: Any) -> str:
+            actions.append(args['action'])
+            if args['action'] == 'method-policy':
+                policy_persisting.set()
+                await release_policy.wait()
+            return await amend_scope(run_id, scope, args=args, result=result)
+
+        async def amend_policy() -> None:
+            await session.amend_method_policy(policy, confirmed_by='test')
+
+        async def amend_budget() -> None:
+            budget_started.set()
+            await session.amend_request_budget(200, confirmed_by='test')
+
+        monkeypatch.setattr(tmp_store, 'amend_scope', pause_policy)
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(amend_policy)
+            await policy_persisting.wait()
+            tasks.start_soon(amend_budget)
+            await budget_started.wait()
+            assert actions == ['method-policy']
+            release_policy.set()
+
+        expected = policy.model_copy(update={'max_requests': 200})
+        assert session.engagement.scope == expected
+        assert session.client.budget.max_requests == 200
+        assert session.client.budget.max_write_requests == 10
+        assert (await tmp_store.get_run(session.run_id)).scope_snapshot == expected
+        calls = [call for call in await tmp_store.tool_calls(session.run_id) if call.tool == 'scope_amend']
+        assert [call.args['action'] for call in calls] == ['method-policy', 'request-budget']
 
 
 # ── Monty Code Mode (#83) ─────────────────────────────────────────────────────
