@@ -3,6 +3,7 @@
 import hashlib
 import os
 from pathlib import Path
+from unittest.mock import Mock, mock_open
 
 import pytest
 
@@ -44,6 +45,7 @@ def test_read_limit_matches_the_download_cap() -> None:
 def test_valid_artifact_is_read(tmp_path: Path) -> None:
     item, _ = _artifact(tmp_path, b'const a = 1;')
     assert read_verified_artifact(item) == (b'const a = 1;', None)
+    assert read_verified_artifact(item, max_bytes=item.artifact.size_bytes) == (b'const a = 1;', None)
 
 
 @pytest.mark.skipif(not os.path.exists('/dev/zero'), reason='needs /dev/zero')
@@ -60,6 +62,38 @@ def test_oversized_file_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(artifacts, 'MAX_ARTIFACT_READ_BYTES', 4)
     data, error = read_verified_artifact(item)
     assert data is None and error is not None and 'read limit' in error
+
+
+def test_caller_limit_refuses_oversize_before_open_or_hash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    item, _ = _artifact(tmp_path, b'0123456789')
+    open_file = Mock(side_effect=AssertionError('oversized artifact opened'))
+    hash_file = Mock(side_effect=AssertionError('oversized artifact hashed'))
+    monkeypatch.setattr(Path, 'open', open_file)
+    monkeypatch.setattr(artifacts.hashlib, 'sha256', hash_file)
+    assert read_verified_artifact(item, max_bytes=4) == (None, 'artifact file is over the 4 byte read limit')
+
+
+def test_caller_limit_bounds_read_if_file_grows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    item, _ = _artifact(tmp_path, b'1234')
+    open_file = mock_open(read_data=b'1234567890')
+    monkeypatch.setattr(Path, 'open', open_file)
+    hash_file = Mock(side_effect=AssertionError('oversized artifact hashed'))
+    monkeypatch.setattr(artifacts.hashlib, 'sha256', hash_file)
+
+    assert read_verified_artifact(item, max_bytes=4) == (None, 'artifact file is over the 4 byte read limit')
+    open_file.return_value.read.assert_called_once_with(5)
+
+
+def test_caller_limit_cannot_raise_global_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    item, _ = _artifact(tmp_path, b'12345')
+    monkeypatch.setattr(artifacts, 'MAX_ARTIFACT_READ_BYTES', 4)
+    assert read_verified_artifact(item, max_bytes=5) == (None, 'artifact file is over the 4 byte read limit')
+
+
+def test_negative_limit_is_invalid(tmp_path: Path) -> None:
+    item, _ = _artifact(tmp_path, b'1234')
+    with pytest.raises(ValueError, match='non-negative'):
+        read_verified_artifact(item, max_bytes=-1)
 
 
 _OPENAPI = b'openapi: 3.1.0\ninfo: {title: Demo, version: "1"}\npaths: {}\n'
@@ -81,10 +115,25 @@ def test_openapi_derivation_requires_verified_artifact(tmp_path: Path) -> None:
     assert _derive_openapi_from_artifact(item) is None
 
 
-def test_openapi_derivation_rejects_oversized_artifact_even_with_small_declared_size(tmp_path: Path) -> None:
+def test_openapi_derivation_handles_missing_or_nested_local_paths(tmp_path: Path) -> None:
+    item, path = _artifact(tmp_path, _OPENAPI)
+    assert _derive_openapi_from_artifact(item.model_copy(update={'file_path': None})) is None
+
+    nested = path.parent / 'run_example' / path.name
+    nested.parent.mkdir()
+    path.rename(nested)
+    assert _derive_openapi_from_artifact(item) is None
+    assert _derive_openapi_from_artifact(item.model_copy(update={'file_path': str(nested)})) is not None
+
+
+def test_openapi_derivation_rejects_oversized_artifact_even_with_small_declared_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     data = _OPENAPI.ljust(MAX_CONTENT_BYTES + 1, b' ')
     item, _ = _artifact(tmp_path, data)
     assert _derive_openapi_from_artifact(item) is None
 
+    open_file = Mock(side_effect=AssertionError('oversized artifact opened'))
+    monkeypatch.setattr(Path, 'open', open_file)
     metadata = item.artifact.model_copy(update={'size_bytes': len(_OPENAPI)})
     assert _derive_openapi_from_artifact(item.model_copy(update={'artifact': metadata})) is None
