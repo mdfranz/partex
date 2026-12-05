@@ -626,7 +626,14 @@ async def test_web_search_end_to_end_audit_usage_span_truncation_and_refusals(
     assert ws_spans[1]['attributes']['input_tokens'] == 42
     assert ws_spans[1]['attributes']['output_tokens'] == 18
     assert ws_spans[1]['attributes']['model_requests'] == 1
-    assert ws_spans[1]['attributes']['operation.cost'] > 0  # gemini-2.5-flash is priced (#346)
+    assert 'operation.cost' not in ws_spans[1]['attributes']  # emitted by Pydantic AI's chat span, not duplicated
+    chat_spans = [
+        s
+        for s in spans
+        if s['attributes'].get('gen_ai.agent.name') == 'partex_search_agent' and s['name'].startswith('chat ')
+    ]
+    assert len(chat_spans) == 1
+    assert chat_spans[0]['attributes']['operation.cost'] > 0  # gemini-2.5-flash is priced (#346)
     assert ws_spans[1]['attributes']['answer_chars'] == len(long_answer)
     assert ws_spans[1]['attributes']['kept_ratio'] == round(SEARCH_RESULT_MAX_CHARS / len(long_answer), 3)
     assert 'search_query' not in ws_spans[0]['attributes']  # a refused query never reaches the span
@@ -1001,7 +1008,7 @@ async def test_a_blocked_or_malformed_search_response_fails_without_leaking_the_
     assert searcher.calls_used == 1  # the query left the machine
 
 
-@pytest.mark.parametrize('finish_reason', ['content_filter', None, 'stop'])
+@pytest.mark.parametrize('finish_reason', ['content_filter', None, 'http_error', 'stop'])
 async def test_search_telemetry_keeps_the_query_and_drops_response_bodies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finish_reason: Any
 ) -> None:
@@ -1017,13 +1024,17 @@ async def test_search_telemetry_keeps_the_query_and_drops_response_bodies(
         ) -> ModelResponse:
             if finish_reason is None:
                 raise UnexpectedModelBehavior('unreadable search response', body=marker)
+            if finish_reason == 'http_error':
+                raise ModelHTTPError(status_code=404, model_name='fake', body=marker)
             parts = [TextPart(content=marker)] if finish_reason == 'stop' else []
             return ModelResponse(
                 parts=parts, finish_reason=finish_reason, provider_details={'refusal': marker}, model_name='fake'
             )
 
+    audited: list[dict[str, Any]] = []
+
     async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
-        pass
+        audited.append(result)
 
     monkeypatch.setattr(Agent, '_instrument_default', Agent._instrument_default)  # restored after the test
     log_path = tmp_path / 'search.jsonl'
@@ -1033,14 +1044,28 @@ async def test_search_telemetry_keeps_the_query_and_drops_response_bodies(
     with contextlib.suppress(ToolFailed):
         await searcher.search(query, secrets=(), audit=audit)
 
-    spans = [json.loads(line) for line in log_path.read_text().splitlines()]
-    assert [s['name'] for s in spans] == ['partex.web_search']  # no Pydantic AI child spans (#334)
-    attributes = spans[0]['attributes']
+    raw_log = log_path.read_text()
+    spans = [json.loads(line) for line in raw_log.splitlines()]
+    ws_spans = [s for s in spans if s['name'] == 'partex.web_search']
+    assert len(ws_spans) == 1
+    # Search agent runs with metadata-only instrumentation (#334): chat + invoke_agent spans exist, bodies do not.
+    assert any(s['name'] == 'invoke_agent partex_search_agent' for s in spans)
+    assert any(s['name'].startswith('chat ') for s in spans)
+    assert marker not in raw_log
+    assert marker not in json.dumps(audited)
+    attributes = ws_spans[0]['attributes']
     assert attributes['search_query'] == query
-    assert 'operation.cost' not in attributes  # the fake model has no known price
-    assert marker not in log_path.read_text()
-    expected = {'content_filter': 'content-filter', None: 'unreadable search response', 'stop': None}
+    assert 'operation.cost' not in attributes
+    expected = {
+        'content_filter': 'content-filter',
+        None: 'unreadable search response',
+        'http_error': 'ModelHTTPError',
+        'stop': None,
+    }
     assert attributes.get('error') == expected[finish_reason]
+    if finish_reason == 'http_error':
+        assert attributes['status_code'] == 404
+        assert audited == [{'error': 'HTTP 404', 'status_code': 404}]
 
 
 async def test_run_agent_gives_a_google_search_model_its_safety_settings(
@@ -1161,8 +1186,45 @@ async def test_run_agent_gives_a_google_search_model_its_safety_settings(
 
 async def test_startup_check_passes_with_a_working_search_model() -> None:
     fake = FakeNativeSearchModel()
-    await verify_search_model(build_search_agent(fake, provider='google'), spec='google:fake')
+    usage = await verify_search_model(build_search_agent(fake, provider='google'), spec='google:fake')
     assert len(fake.calls) == 1
+    assert usage.requests == 1
+    assert usage.input_tokens == 42
+    assert usage.output_tokens == 18
+
+
+async def test_startup_check_usage_is_included_in_run_totals(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_chat(agent: Any, **kwargs: Any) -> None:
+        del agent, kwargs
+
+    monkeypatch.setattr(agent_adapter, 'chat', fake_chat)
+
+    fake_search = FakeNativeSearchModel()
+    config = SearchModelConfig(
+        spec='google:fake-search',
+        provider='google',
+        model_name='fake-search',
+        auth_mode='api_key',
+        model=fake_search,
+    )
+    db = tmp_path / 'runs.db'
+    run_id = await run_agent(
+        _engagement(tmp_path, target_app),
+        db,
+        'test',
+        authorized=True,
+        checks=(),
+        briefing=False,
+        search_model=config,
+        console=Console(record=True),
+    )
+    async with await RunStore.open(db) as store:
+        run = await store.get_run(run_id)
+    assert run.model_calls == 1
+    assert run.input_tokens == 42
+    assert run.output_tokens == 18
 
 
 async def test_a_broken_search_model_stops_the_session_before_the_target_is_touched(

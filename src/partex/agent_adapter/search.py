@@ -23,8 +23,10 @@ from pydantic_ai.exceptions import AgentRunError, ContentFilterError, ModelHTTPE
 from pydantic_ai.messages import ModelMessage, ModelResponse, NativeToolCallPart, NativeToolReturnPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModelSettings
+from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.models.openai import OpenAIResponsesModelSettings
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai.usage import RunUsage
 
 from ..errors import PartexError
 from ..models import REDACTED
@@ -223,17 +225,6 @@ def extract_source_urls(messages: Sequence[ModelMessage]) -> list[str]:
     return [source['url'] or '' for source in extract_sources(messages)]
 
 
-def _search_cost(messages: Sequence[ModelMessage]) -> float | None:
-    """The price of the search model's responses, or ``None`` when any of them has no known price."""
-    responses = [message for message in messages if isinstance(message, ModelResponse)]
-    if not responses:
-        return None
-    try:
-        return float(sum(response.cost().total_price for response in responses))
-    except LookupError, AssertionError:  # unknown model/provider, or no model name
-        return None
-
-
 def _search_settings(provider: SearchProvider) -> AnthropicModelSettings | OpenAIResponsesModelSettings | None:
     match provider:
         case 'anthropic':
@@ -265,8 +256,9 @@ def build_search_agent(
     *model_settings* (the operator's Gemini content-filter opt-in, #218) is merged over the per-provider
     defaults and the output cap (#271).
 
-    The agent is never instrumented (#334): Pydantic AI's spans would record provider response bodies (including
-    blocked ones) and search results. :meth:`WebSearcher.search` emits the curated ``partex.web_search`` span.
+    The agent uses metadata-only instrumentation (#334): Pydantic AI spans keep usage, latency,
+    finish reason, and cost while omitting prompts, provider response bodies, and search results.
+    :meth:`WebSearcher.search` emits the curated ``partex.web_search`` span.
     """
     anthropic = provider == 'anthropic'
     agent = Agent(
@@ -280,18 +272,23 @@ def build_search_agent(
         model_settings=_capped_search_settings(provider, model_settings),
         defer_model_check=True,
     )
-    agent.instrument = False
+    agent.instrument = InstrumentationSettings(
+        include_content=False,
+        include_binary_content=False,
+        include_model_request_parameters=False,
+    )
     return agent
 
 
-async def verify_search_model(agent: Agent[None, str], *, spec: str) -> None:
+async def verify_search_model(agent: Agent[None, str], *, spec: str) -> RunUsage:
     """Run one search before the session opens, so a wrong model ID or key fails loudly, not mid-session.
 
+    Returns the probe's :class:`RunUsage` so the caller can include it in run totals once the store opens.
     Raises :class:`PartexError` (``search-unavailable``). The message never carries the provider's response body.
     """
     try:
         with anyio.fail_after(SEARCH_PROBE_TIMEOUT):
-            await agent.run(SEARCH_PROBE_QUERY)
+            result = await agent.run(SEARCH_PROBE_QUERY)
     except ModelHTTPError as exc:
         reason = f'the provider returned HTTP {exc.status_code}; check the model ID and its API key'
     except TimeoutError:
@@ -299,7 +296,7 @@ async def verify_search_model(agent: Agent[None, str], *, spec: str) -> None:
     except (AgentRunError, UserError, PartexError, OSError) as exc:  # str(exc) can carry the response body
         reason = type(exc).__name__
     else:
-        return
+        return result.usage
     raise PartexError(
         f'web search model {spec} is not working: {reason}. Fix --search-model or omit it.',
         rule_code='search-unavailable',
@@ -369,6 +366,15 @@ class WebSearcher:
                 await audit('web_search', self._base_audit_args(cleaned), {'error': exc.message})
                 span.set_attribute('error', exc.message)
                 raise ToolFailed(f'web search failed: {exc.message}') from None
+            except ModelHTTPError as exc:
+                await audit(
+                    'web_search',
+                    self._base_audit_args(cleaned),
+                    {'error': f'HTTP {exc.status_code}', 'status_code': exc.status_code},
+                )
+                span.set_attribute('error', type(exc).__name__)
+                span.set_attribute('status_code', exc.status_code)
+                raise ToolFailed(f'web search failed: HTTP {exc.status_code}') from None
             except (AgentRunError, PartexError) as exc:
                 await audit('web_search', self._base_audit_args(cleaned), {'error': str(exc)})
                 span.set_attribute('error', type(exc).__name__)  # str(exc) can carry the response body
@@ -379,8 +385,6 @@ class WebSearcher:
             span.set_attribute('model_requests', usage.requests)  # more than 1 means the model was asked again
             span.set_attribute('input_tokens', usage.input_tokens)
             span.set_attribute('output_tokens', usage.output_tokens)
-            if (cost := _search_cost(result.new_messages())) is not None:
-                span.set_attribute('operation.cost', cost)  # the agent is not instrumented (#334, #346)
 
             all_sources = extract_sources(result.new_messages())
             sources = all_sources[:SEARCH_MAX_SOURCES]
