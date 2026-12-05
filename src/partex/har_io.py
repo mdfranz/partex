@@ -218,16 +218,16 @@ def _har_headers(raw: Any) -> Headers | None:
     return pairs
 
 
-def _capped_text(text: str) -> str:
-    """Truncate *text* to at most :data:`~partex.bundle.MAX_CONTENT_BYTES` encoded bytes.
+def _capped_text(text: str, limit: int = MAX_CONTENT_BYTES) -> str:
+    """Truncate *text* to the given encoded byte limit, defaulting to the bundle cap.
 
     The cut may land inside a multi-byte character; the incomplete tail is dropped rather than
     storing a broken encoding (same policy as the live capture's ``_decode_body``).
     """
     encoded = text.encode()
-    if len(encoded) <= MAX_CONTENT_BYTES:
+    if len(encoded) <= limit:
         return text
-    return encoded[:MAX_CONTENT_BYTES].decode(errors='ignore')
+    return encoded[:limit].decode(errors='ignore')
 
 
 def _har_body(content: Any) -> tuple[str | None, Literal['truncated', 'refused'] | None]:
@@ -277,19 +277,20 @@ def _form_encode(text: str) -> str:
     return urllib.parse.quote_plus(text)
 
 
-def _reconstruct_post_params(post: dict[str, Any], request_headers: Headers) -> str | None:
+def _reconstruct_post_params(
+    post: dict[str, Any], request_headers: Headers
+) -> tuple[str | None, Literal['reconstructed', 'truncated'] | None]:
     """Reconstruct a request body from HAR ``postData.params`` when ``text`` is absent.
 
-    Returns ``None`` when there are no usable params or the payload is binary (never invents
-    binary file bytes). Respects :data:`~partex.bundle.MAX_CONTENT_BYTES`.
+    Returns the body and a note for multipart reconstruction or truncation.
     """
     raw_params = post.get('params')
     if not isinstance(raw_params, list) or not raw_params:
-        return None
+        return None, None
     params = [cast(dict[str, Any], item) for item in cast(list[Any], raw_params) if isinstance(item, dict)]
     named = [param for param in params if isinstance(param.get('name'), str)]
     if not named:
-        return None
+        return None, None
 
     raw_mime = post.get('mimeType')
     mime_str = raw_mime if isinstance(raw_mime, str) and raw_mime.strip() else ''
@@ -300,7 +301,7 @@ def _reconstruct_post_params(post: dict[str, Any], request_headers: Headers) -> 
                 break
     base_mime = mime_str.split(';', 1)[0].strip().lower()
     if _is_binary_mime(base_mime):
-        return None
+        return None, None
 
     if base_mime == 'multipart/form-data':
         # The stored request keeps its Content-Type header, so the rebuilt body must use that header's
@@ -310,8 +311,12 @@ def _reconstruct_post_params(post: dict[str, Any], request_headers: Headers) -> 
             (m for m in (_BOUNDARY_RE.search(text) for text in [mime_str, *header_ctypes]) if m is not None), None
         )
         boundary = (match.group(1) or match.group(2)) if match else '----partex-har-boundary'
-        part_specs: list[tuple[str, str | None, str | None, str, bool]] = []
-        has_text_part = False
+        closing = f'--{boundary}--\r\n'
+        remaining = MAX_CONTENT_BYTES - len(closing.encode())
+        if remaining < 0:
+            return None, 'truncated'
+        chunks: list[str] = []
+        truncated = False
         for param in named:
             name = cast(str, param['name'])
             value = param.get('value')
@@ -322,26 +327,31 @@ def _reconstruct_post_params(post: dict[str, Any], request_headers: Headers) -> 
             binary_part = (has_file and not isinstance(value, str)) or (
                 ctype_str is not None and not any(kind in ctype_str.lower() for kind in _TEXT_PART_KINDS)
             )
-            if not binary_part:
-                has_text_part = True
-            text_value = '' if binary_part else (value if isinstance(value, str) else '')
-            part_specs.append((name, file_name if has_file else None, ctype_str, text_value, binary_part))
-        if not has_text_part:
-            return None
-        chunks: list[str] = []
-        for name, file_name, ctype_str, text_value, _ in part_specs:
+            if binary_part:
+                continue
             safe_name = name.replace('\r', '').replace('\n', '').replace('"', '\\"')
             disposition = f'Content-Disposition: form-data; name="{safe_name}"'
-            if file_name is not None:
+            if isinstance(file_name, str) and file_name:
                 safe_file = file_name.replace('\r', '').replace('\n', '').replace('"', '\\"')
                 disposition += f'; filename="{safe_file}"'
             lines = [f'--{boundary}', disposition]
             if ctype_str is not None:
                 lines.append(f'Content-Type: {ctype_str}')
-            lines.extend(['', text_value])
-            chunks.append('\r\n'.join(lines) + '\r\n')
-        chunks.append(f'--{boundary}--\r\n')
-        return _capped_text(''.join(chunks))
+            prefix = '\r\n'.join(lines) + '\r\n\r\n'
+            value_budget = remaining - len(prefix.encode()) - len('\r\n')
+            if value_budget < 0:
+                truncated = True
+                continue
+            text_value = value if isinstance(value, str) else ''
+            capped = _capped_text(text_value, value_budget)
+            truncated |= capped != text_value
+            remaining = value_budget - len(capped.encode())
+            chunks.extend([prefix, capped, '\r\n'])
+        if truncated:
+            return ''.join([*chunks, closing]), 'truncated'
+        if not chunks:
+            return None, None
+        return ''.join([*chunks, closing]), 'reconstructed'
 
     pairs: list[tuple[str, str]] = []
     for param in named:
@@ -352,8 +362,11 @@ def _reconstruct_post_params(post: dict[str, Any], request_headers: Headers) -> 
             continue
         pairs.append((name, value if isinstance(value, str) else ''))
     if not pairs:
-        return None
-    return _capped_text('&'.join(f'{_form_encode(name)}={_form_encode(value)}' for name, value in pairs))
+        return None, None
+    rebuilt = '&'.join(f'{_form_encode(name)}={_form_encode(value)}' for name, value in pairs)
+    capped = _capped_text(rebuilt)
+    # Keep equivalent raw and reconstructed URL-encoded bodies byte-identical across exporters.
+    return capped, 'truncated' if capped != rebuilt else None
 
 
 def _json_has_secret(value: Any) -> bool:
@@ -462,19 +475,22 @@ def _entry_to_exchange(entry: dict[str, Any]) -> tuple[HttpExchange | None, str 
         return None, 'too_many_headers'
     request_body = request.get('postData')
     body: str | None = None
+    request_body_note: Literal['reconstructed', 'truncated'] | None = None
     if isinstance(request_body, dict):
         post = cast(dict[str, Any], request_body)
         text = post.get('text')
         if isinstance(text, str) and text:
             body = _capped_text(text)
         else:
-            body = _reconstruct_post_params(post, request_headers)
+            body, request_body_note = _reconstruct_post_params(post, request_headers)
             if body is None and isinstance(text, str):
                 body = _capped_text(text)
     response_body, body_note = _har_body(response.get('content'))
     return (
         HttpExchange(
-            request=HttpRequest(method=method, url=url, headers=request_headers, body=body),
+            request=HttpRequest(
+                method=method, url=url, headers=request_headers, body=body, body_note=request_body_note
+            ),
             response=HttpResponse(
                 status_code=status, headers=response_headers, body=response_body, body_note=body_note
             ),
