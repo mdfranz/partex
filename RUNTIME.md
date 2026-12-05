@@ -12,22 +12,26 @@ pipeline can complete without model calls or a model-code runtime.
 
 ## M5 read-only reviewer and live agent
 
-`partex chat <run-id>` (read-only reviewer) and `partex agent <engagement>` (live session with
-operator-confirmed `/scope add`, `download_asset`, `discover_js_assets`, and `run_check`) are
-implemented over Pax (`load_plugins=False` for `chat`; `ScopePlugin` for `agent`). Host
-sandbox capability detection (`partex sandboxes`, #84) and live-session Monty Code Mode (#83, below)
-are implemented. Attaching `CodeMode` directly to `partex_reviewer_agent` plus the speculation
-benchmark below remain open.
+`partex chat <run-id>` (read-only reviewer) and `partex agent <engagement>` (live session) are implemented over Pax.
+Both load only partex's own operator plugins, from a settings store of their own, with Pax's `run.code_mode` and
+`run.speculative_code_mode` off: `/targets` in both, and in `agent` also `/scope`, `/method`, `/budget`, `/cred`,
+`/report` and `/secrets`. Slash commands never reach the model. Host sandbox detection (`partex sandboxes`, #84) and
+live-session Monty Code Mode (#83, below) are implemented.
 
-Use Monty-backed `CodeMode` for `chat <run-id>` by attaching `CodeMode(tools=['list_findings', 'get_finding', 'lookup_evidence'], eager=True, ..., mount=None, os_access=None)` directly on `partex_reviewer_agent` while keeping Pax's `run.code_mode` and `run.speculative_code_mode` disabled (so Pax's `WorkspaceCodeMode` does not mount the host working directory). Generated Python can group findings, compare captured headers, and correlate records using `list_findings`, `get_finding`, and `lookup_evidence`. Host tools enforce the current run ID and redact their results before returning them to the snippet. Give the sandbox no filesystem mounts, credentials, shell, network access, or store handles. Pax's plugin loading remains disabled.
+**Reviewer Code Mode (planned, not built).** The reviewer calls its read tools directly today. The intended design
+attaches `CodeMode(tools=['list_findings', 'get_finding', 'lookup_evidence'], eager=True, ..., mount=None,
+os_access=None)` directly to `partex_reviewer_agent`, so generated Python can group findings, compare captured headers
+and correlate records. Host tools enforce the current run ID and redact results before returning them to the snippet.
+The sandbox gets no filesystem mounts, credentials, shell, network access or store handles.
 
 **Live session (`partex agent`, #83).** `partex_tester_agent` carries `CodeMode(tools=[...read tools...],
 eager=True, mount=MountDir('/artifacts', <db>.artifacts/<run_id>, 'read-only'), os_access=None,
-max_tool_calls=50, resource_limits=...)`. The model gets one `run_code` tool whose Python runs in Monty
+max_tool_calls=50, resource_limits=...)`, with limits of 10 seconds and 256 MiB. The model gets one `run_code` tool whose Python runs in Monty
 with no network, shell, env, clock, or filesystem beyond the read-only `/artifacts` mount; `import socket`
 and `import subprocess` fail and a write to the mount raises `PermissionError`. Only the pure read tools
-(`list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `lookup_evidence`) are wrapped, so
-they are callable *only* from `run_code`. `http_request`, `download_asset`, `discover_js_assets`, `run_check`, and
+(`list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `lookup_evidence`, `list_research`,
+`lookup_research`, `list_reports`, `read_report`) are wrapped, so they are callable *only* from `run_code`.
+`http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, and
 (when `--search-model` is set) `web_search` stay direct tool calls: scope, rate limit, budget, egress rules, and
 audit apply exactly as before, and a snippet that names one gets an undefined-name error. When `--search-model` is
 configured (`anthropic:`, `google:` API key, `google-cloud:` ADC, or `openai:`; never Gateway), `web_search` runs in a
@@ -35,9 +39,16 @@ separate one-shot agent with `WebSearch(local=None)` (provider-native search onl
 and zero function tools, deps, or filesystem/DB access. On Anthropic it sends `allowed_callers=['direct']`, so the
 model calls search itself and never from a server-side code-execution sandbox (which would also drop source
 citations). On OpenAI it uses the Responses API and asks for each search's source URLs
-(`openai_include_web_search_sources`). Downloads are stored per run (`<db>.artifacts/<run_id>/`) and only the
+(`openai_include_web_search_sources`). A search blocked by the provider's content filter fails with a short message
+and is audited as `content-filter`. Downloads are stored per run (`<db>.artifacts/<run_id>/`) and only the
 current run's directory is mounted, so earlier runs' files (possibly from other targets) stay invisible. Wrapped calls still write their `tool_calls` audit rows. Pax's
 `run.code_mode` stays off and `coder` stays unloaded. State is fresh per session.
+
+**Approval and credentials (#65, #183).** A state-changing request waits for the operator's answer in the terminal.
+Credential values are held in memory only, seeded from the engagement's variables or typed with `/cred set`. The model
+sees names and writes `{{cred:NAME}}`; `target.py` substitutes the value at send time. Every request that sends a
+credential needs its own approval, safe methods included, with no approve-for-session. With no terminal to ask,
+anything that needs approval is denied and nothing is sent.
 
 **Decision model (`--decision-model` / `-D`, #256).** Optional and off by default (`google-decisions:`,
 `openai-decisions:`, or degraded uncalibrated `anthropic:` via `NativeOutput`; never Gateway or
@@ -59,7 +70,7 @@ operator can retry the review without changing stored evidence or findings.
 
 ## M5 speculative reads
 
-Keep speculation opt-in. Eager Code Mode runs complete statements as they stream. Speculation
+Not built yet; it depends on reviewer Code Mode. Keep speculation opt-in. Eager Code Mode runs complete statements as they stream. Speculation
 can start independent reads before execution reaches their statement. Two lookups whose IDs
 are already known are candidates. A lookup that needs an ID from an earlier result must wait.
 
@@ -72,7 +83,7 @@ speculation by default only if the observed latency improvement justifies the ad
 
 ## M7 browser capture harness
 
-The harness is an evidence producer and an active probe surface, never a check runtime:
+Not built yet. The harness is an evidence producer and an active probe surface, never a check runtime:
 deterministic checks and the verification runner keep the scoped client. Primary mode
 attaches over CDP to an operator-launched Chromium, so partex never manages browser binaries
 or touches the operator's credentials — the browser holds the session. Managed Chromium is
