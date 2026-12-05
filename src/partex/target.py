@@ -257,8 +257,9 @@ class RequestBudget:
 class _PinnedTransport(httpx2.AsyncHTTPTransport):
     """Rewrite the request to the pinned address, preserving Host and SNI.
 
-    The URL host becomes the pinned IP so httpcore connects to the address
-    resolved once per run; the ``Host`` header (set when the request was built)
+    A copy of the request carries the pinned IP as its URL host, so httpcore connects to the address
+    resolved once per run. The caller's request keeps the hostname, because the client reads response cookies
+    against it (#329). the ``Host`` header (set when the request was built)
     and the ``sni_hostname`` extension keep the original hostname for header
     routing, SNI, and certificate verification.
 
@@ -283,8 +284,13 @@ class _PinnedTransport(httpx2.AsyncHTTPTransport):
         host = request.url.host
         pin = self._pins.get(host)
         if pin is not None and pin != host:
-            request.url = request.url.copy_with(host=pin)
-            request.extensions = {**request.extensions, 'sni_hostname': host}
+            request = httpx2.Request(
+                request.method,
+                request.url.copy_with(host=pin),
+                headers=request.headers,
+                stream=request.stream,
+                extensions={**request.extensions, 'sni_hostname': host},
+            )
         if self._inner is not None:
             return await self._inner.handle_async_request(request)
         if request.url.scheme == 'https' and self._is_insecure is not None and self._is_insecure(host):
@@ -546,8 +552,7 @@ class ScopedHttpClient:
         http_request = self._client.build_request(
             method.upper(), url, headers=header_list or None, content=body.encode() if body else None
         )
-        # The pinned transport rewrites ``request.url`` to the resolved address; evidence
-        # records the URL as requested (hostname, not IP) so redirects and re-import stay in scope.
+        # Evidence records the URL as requested (hostname, not the pinned IP) so redirects and re-import stay in scope.
         requested_url = str(http_request.url)
         with self._request_span(http_request) as span:
             try:
