@@ -66,7 +66,9 @@ from partex.models import (
     HttpResponse,
     Scope,
     TlsPolicy,
+    carries_secret,
     get_header,
+    scrub_secrets,
 )
 from partex.scope import check_url, normalize_host, parse_scoped_url, validate_scope
 from partex.telemetry import suppress_unconfigured_warning
@@ -643,7 +645,7 @@ class ScopedHttpClient:
                 if name.lower() == 'set-cookie'
             ]
             asset = ArtifactAsset(
-                url=requested_url,
+                url=scrub_secrets(requested_url, self._secrets),
                 status_code=response.status_code,
                 headers=resp_headers,
                 content_type=get_header(resp_headers, 'content-type'),
@@ -686,7 +688,7 @@ class ScopedHttpClient:
         location = get_header(response.headers, 'location')
         if location is None:
             raise PartexError('redirect response has no Location header')
-        absolute = urljoin(evidence.http.request.url, location)
+        absolute = urljoin(evidence._redirect_base_url or evidence.http.request.url, location)
         check_url(self._engagement.scope, absolute)  # re-validated rule-by-rule
         if response.status_code == 303:
             return await self.request('GET', absolute, headers=self._forwardable_headers(evidence))
@@ -738,7 +740,7 @@ class ScopedHttpClient:
         """Build the ``ev_`` record for a sent exchange, mark secrets, commit via callback."""
         request_model = HttpRequest(
             method=request.method,
-            url=url,
+            url=scrub_secrets(url, self._secrets),
             headers=_header_pairs(request.headers),
             body=body,
         )
@@ -759,6 +761,8 @@ class ScopedHttpClient:
         evidence = evidence.model_copy(update={'id': evidence_id(evidence)})
         if self._on_capture is not None:
             await self._on_capture(evidence)
+        if 300 <= response_model.status_code < 400 and request_model.url != url:
+            evidence._redirect_base_url = url
         return evidence
 
     def _secret_fields(self, request: HttpRequest, body: str | None, response: HttpResponse) -> list[str]:
@@ -776,7 +780,7 @@ class ScopedHttpClient:
         return paths
 
     def _carries_secret(self, text: str) -> bool:
-        return any(secret in text for secret in self._secrets)
+        return carries_secret(text, self._secrets)
 
 
 def preview_request_headers(
