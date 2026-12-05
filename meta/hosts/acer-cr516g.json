@@ -1,0 +1,226 @@
+{
+  "commits": [
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "83d9f840-b454-49e8-b282-8749e9c12c90",
+      "sha": "5d7f71dbdb90c549d7c7cf612f9026b1a1a37c1c",
+      "subject": "Resolve pydantic-*/monty from PyPI via uv.lock instead of sibling checkouts"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "83d9f840-b454-49e8-b282-8749e9c12c90",
+      "sha": "8911896dc150903109d18a2d9072054ff1c52e4f",
+      "subject": "Add scripts/check-ssh-agent.sh"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "83d9f840-b454-49e8-b282-8749e9c12c90",
+      "sha": "7263b4d36281fd446bf945a834e03c5b5679f2bd",
+      "subject": "Relock without the operator's global exclude-newer"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "antigravity-cli:863b221e-5101-460e-9714-6673fc4978eb",
+      "sha": "af210b5f16ac58f5d101f5e4a3460b009f9431f3",
+      "subject": "feat: full JS download and tree-sitter js-analysis check (#69)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "antigravity-cli:863b221e-5101-460e-9714-6673fc4978eb",
+      "sha": "82e6c3f94017990f26f5c457db3c69360e192765",
+      "subject": "fix: prefer IPv4 in _default_resolver when available"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "antigravity-cli:863b221e-5101-460e-9714-6673fc4978eb",
+      "sha": "40ba4544c600c3384787434017fe86dfb7007bee",
+      "subject": "cli: add sandboxes subcommand and show sandboxes in partex.sh list (#84)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "antigravity-cli:863b221e-5101-460e-9714-6673fc4978eb",
+      "sha": "5e58193fb11be4762b205031d266a6c3ce8132ff",
+      "subject": "partex.sh: guard sandbox JSON fields in list"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "antigravity-cli:863b221e-5101-460e-9714-6673fc4978eb",
+      "sha": "2f00f4b43a48822782def9103c9c01ef011a853e",
+      "subject": "docs: separate historical lineage into docs/lineage/ and refresh plan/status"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "ad9496de-7242-4132-be4f-f8ada749239b",
+      "sha": "4284586e92d993a9fdf7b57a6662cd2d42a2adee",
+      "subject": "agent: Monty Code Mode (run_code) over the read tools and /artifacts for the live session (#83)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "ad9496de-7242-4132-be4f-f8ada749239b",
+      "sha": "5f965d306152a0b62bbb2290e38b41f74e523042",
+      "subject": "agent: mount only the current run's artifacts in run_code (per-run artifact directory) (#83)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "b074817f-82bf-4241-9292-6ac2aee9eef2",
+      "sha": "244400a0e4ff202534dd5e30741b7836d3651a1a",
+      "subject": "decide: catch ISO timestamps, expiry/expires_at, and MM/YYYY in the date lint (#282)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "b074817f-82bf-4241-9292-6ac2aee9eef2",
+      "sha": "1cc8a61a4050b5884a67b368520d468b8662192e",
+      "subject": "partex.sh --resume: drop stored write authority, keep amended scope and TLS policy (#253)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "b074817f-82bf-4241-9292-6ac2aee9eef2",
+      "sha": "fb9e537e9d62b8ff12474c257a7abf4c98bc9075",
+      "subject": "js-analysis: harden the #272 coverage hook (bad URLs, unreadable assets, <base href>)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "b074817f-82bf-4241-9292-6ac2aee9eef2",
+      "sha": "a46a48fd09d16222ec0527252bb443a67195540a",
+      "subject": "privacy-signals: share the artifact reader; match artifact media types exactly (#227)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "b074817f-82bf-4241-9292-6ac2aee9eef2",
+      "sha": "4f2ca1c4a7e037045b47505bd2e3e2b7395d2930",
+      "subject": "har: header boundary for rebuilt multipart, no double-encoding, real invalid_url (#239)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "b074817f-82bf-4241-9292-6ac2aee9eef2",
+      "sha": "61e732a0703a7619b84de6fd6bb4f31ba9715d21",
+      "subject": "telemetry: scrub value-like target path segments; relax scrubbing for target spans only (#269)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "b074817f-82bf-4241-9292-6ac2aee9eef2",
+      "sha": "5b40ba5d486e9ccf9ab40f58d89d6dc54d606292",
+      "subject": "har/method: linear credential scan, refuse a bad policy before persisting (#294, #306)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "b074817f-82bf-4241-9292-6ac2aee9eef2",
+      "sha": "74f79cd96cda9d4102a5073850adfaf311ba8b1e",
+      "subject": "artifacts: refuse non-regular and oversized files before reading (#312)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "codex:01a22529-6dd8-79f1-99b9-e3080803659a",
+      "sha": "172c288ee4423faa7f4797d2d6fa59a904cc2170",
+      "subject": "refactor: share verified artifact reads across checks (#312)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "77e42caa-60a1-4501-b7d3-f48d04a79e4b",
+      "sha": "f445d602813467b1efafa1590161f8b2a320948e",
+      "subject": "agent: clearer /budget counts and previews; refuse -0 (#319)"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "1215a7ea-74f7-41e6-8e41-4c0e61289e0e",
+      "sha": "87761d5453422e476b9d8f4053096f533e18ce58",
+      "subject": "search: cap output, stop instrumenting the search agent, keep queries readable"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "1215a7ea-74f7-41e6-8e41-4c0e61289e0e",
+      "sha": "47aa3589192b1ddca901806a2a7b7cc06e75c032",
+      "subject": "telemetry: session span, search cost, scrubbing notice; run_code hint"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "1215a7ea-74f7-41e6-8e41-4c0e61289e0e",
+      "sha": "c0d79009ad59e0c7e83f5cee976f5a35542ec19f",
+      "subject": "agent: move TESTER_INSTRUCTIONS into tester_instructions.md"
+    },
+    {
+      "evidence": "summary: commit table row with a single agent",
+      "session_id": "1215a7ea-74f7-41e6-8e41-4c0e61289e0e",
+      "sha": "74e991c4ffa63eef1fc4e989ccb475e174a4662d",
+      "subject": "search: check the search model before a session starts"
+    }
+  ],
+  "generated_at": "2026-12-05",
+  "host": "acer-cr516g",
+  "note": "The nine #343 commits are left out: the summary credits them jointly to Claude Code, Antigravity CLI and Codex.",
+  "sessions": [
+    {
+      "agent": "claude-code",
+      "id": "83d9f840-b454-49e8-b282-8749e9c12c90",
+      "model_evidence": "not stated in the host summary",
+      "models": [],
+      "started_at": "2026-11-18",
+      "title": "Dependencies (#14)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "ad9496de-7242-4132-be4f-f8ada749239b",
+      "model_evidence": "not stated in the host summary",
+      "models": [],
+      "started_at": "2026-11-20",
+      "title": "Code Mode (#98)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "b074817f-82bf-4241-9292-6ac2aee9eef2",
+      "model_evidence": "not stated in the host summary",
+      "models": [],
+      "started_at": "2026-11-29",
+      "title": "Follow-up fixes"
+    },
+    {
+      "agent": "claude-code",
+      "id": "77e42caa-60a1-4501-b7d3-f48d04a79e4b",
+      "model_evidence": "not stated in the host summary",
+      "models": [],
+      "started_at": "2026-12-05",
+      "title": "Budget display, docs review"
+    },
+    {
+      "agent": "claude-code",
+      "id": "1215a7ea-74f7-41e6-8e41-4c0e61289e0e",
+      "model_evidence": "not stated in the host summary",
+      "models": [],
+      "started_at": "2026-12-05",
+      "title": "Search and telemetry (#350)"
+    },
+    {
+      "agent": "antigravity",
+      "id": "antigravity-cli:863b221e-5101-460e-9714-6673fc4978eb",
+      "model_evidence": "not stated in the host summary",
+      "models": [],
+      "started_at": "2026-11-19",
+      "title": "JS analysis, sandboxes, lineage"
+    },
+    {
+      "agent": "antigravity",
+      "id": "antigravity-cli:afe3d8d3-702e-4222-b6e9-2b4621387fff",
+      "model_evidence": "not stated in the host summary",
+      "models": [],
+      "started_at": "2026-12-05",
+      "title": "Documentation review (#343)"
+    },
+    {
+      "agent": "codex",
+      "id": "codex:01a22529-6dd8-79f1-99b9-e3080803659a",
+      "model_evidence": "not stated in the host summary",
+      "models": [],
+      "started_at": "2026-11-30",
+      "title": "Shared artifact reader (#313)"
+    },
+    {
+      "agent": "codex",
+      "id": "codex:01a245fd-d368-7e92-83c4-57848c2865a3",
+      "model_evidence": "not stated in the host summary",
+      "models": [],
+      "started_at": "2026-12-05",
+      "title": "Documentation review (#343)"
+    }
+  ],
+  "source": "transcribed from origin/agentsview-acer-cr516g:meta/agentsview-acer-cr516g.md"
+}

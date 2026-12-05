@@ -1,0 +1,2815 @@
+[
+  {
+    "component": "m0",
+    "created_at": "2026-11-18T22:14:14Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 1,
+    "title": "M0: Package skeleton, local path sources, httpx2 gate",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "m0",
+    "created_at": "2026-11-18T22:14:16Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 2,
+    "title": "M0: Hermetic test harness (network, model, telemetry blocking)",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "m1",
+    "created_at": "2026-11-18T22:14:19Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 3,
+    "title": "M1: Core contracts \u2014 models, IDs, check protocols, redaction",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "m1",
+    "created_at": "2026-11-18T22:14:21Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 4,
+    "title": "M1: Bundle load and validation + fixtures",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "m1",
+    "created_at": "2026-11-18T22:14:23Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 5,
+    "title": "M1: SQLite RunStore (schema, WAL, single writer)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "m1",
+    "created_at": "2026-11-18T22:14:25Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 6,
+    "title": "M1: header-security passive check",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "m1",
+    "created_at": "2026-11-18T22:14:26Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 7,
+    "title": "M1: Canonical JSON export with default redaction",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "m1",
+    "created_at": "2026-11-18T22:14:28Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 8,
+    "title": "M1: Engine passive path (run_review)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "m1",
+    "created_at": "2026-11-18T22:14:30Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 9,
+    "title": "M1: CLI \u2014 review, runs, show, checks",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-18T22:14:32Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 10,
+    "title": "M1 gate: experiments 13.3 a\u2013d and 13.1",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-18T22:14:34Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 11,
+    "title": "M3 (early): Engagement validation and scope matching",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-18T23:47:07Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "feature/fix",
+    "number": 13,
+    "title": "Switch pydantic-*/monty deps from local checkouts to PyPI",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T00:36:45Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 20,
+    "title": "M3 (early): Scoped HTTP target client (target.py)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T00:36:56Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "field-test",
+    "number": 21,
+    "title": "M3 (early): First live probe \u2014 test CLI, version-disclosure check, fixture app",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T00:40:16Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 22,
+    "title": "M3 (early): Verification runner \u2014 verify.py, partex verify, verify_recipe",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T00:40:17Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 23,
+    "title": "M3 (early): Role-scoped client handles (engagement.roles binding)",
+    "types": [
+      "security-critical"
+    ]
+  },
+  {
+    "component": "s1",
+    "created_at": "2026-11-19T00:40:25Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 24,
+    "title": "S1: api-inventory \u2014 OpenAPI ingestion + api-contract-conformance passive check",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "m2",
+    "created_at": "2026-11-19T00:40:26Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 25,
+    "title": "M2: Registry, entry-point checks, skills-as-data, frontmatter lint (D6)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "s3",
+    "created_at": "2026-11-19T00:40:38Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 26,
+    "title": "S3: auth-session-controls \u2014 token-weakness active probing + session-cookie-config",
+    "types": [
+      "security-critical"
+    ]
+  },
+  {
+    "component": "s2",
+    "created_at": "2026-11-19T00:40:40Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 27,
+    "title": "S2: authorization-testing \u2014 authz-boundary role-pair probing (BOLA/IDOR/BFLA)",
+    "types": [
+      "security-critical"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T00:40:41Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "field-test",
+    "number": 28,
+    "title": "M3 (early): Bundle round-trip \u2014 export-bundle + import-har CLI",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T01:06:03Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 35,
+    "title": "Redaction fails open: case-sensitive header paths leak secrets",
+    "types": [
+      "bug",
+      "security-critical"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T01:06:04Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 36,
+    "title": "Scope path matching bypasses: //, case, prefix boundary, double-encoding",
+    "types": [
+      "bug",
+      "security-critical"
+    ]
+  },
+  {
+    "component": "target.py",
+    "created_at": "2026-11-19T01:06:06Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 37,
+    "title": "target.py: captured URL records pinned IP, headers flattened, unbounded body, Set-Cookie not secret",
+    "types": [
+      "bug",
+      "security-critical"
+    ]
+  },
+  {
+    "component": "header-security",
+    "created_at": "2026-11-19T01:06:07Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 38,
+    "title": "header-security: case-sensitive header lookup causes false positives; HSTS/cookie/CORS fixes",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "contracts",
+    "created_at": "2026-11-19T01:06:09Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 39,
+    "title": "Contracts: async ActiveCheck, finding subject, list-of-tuple headers, per-host aggregation, PARTEX_ creds",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T01:06:10Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 40,
+    "title": "Storage immutability + requests_spent atomicity; macOS test fix; Python pin",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T01:25:15Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-opus-5-5",
+    "filed_source": "agentsview session",
+    "kind": "planning",
+    "number": 44,
+    "title": "Amend PLAN \u00a710: ActiveCheck.probe is async; TargetClient returns HttpEvidence (D7)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T02:56:48Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 49,
+    "title": "M5 (early): partex chat <run-id> \u2014 read-only reviewer + gateway model routing",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T03:27:44Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 51,
+    "title": "Live runs: run passive checks over captured evidence in partex test",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "header-security",
+    "created_at": "2026-11-19T03:27:46Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 52,
+    "title": "header-security: framing controls (frame-ancestors / X-Frame-Options) and report-only CSP awareness",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "version-disclosure",
+    "created_at": "2026-11-19T03:28:56Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 53,
+    "title": "version-disclosure: detect catch-all routes (unknown path \u2192 200 app shell) and record that error pages were not exercised",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T03:30:56Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 54,
+    "title": "M6 (early): partex agent <engagement> \u2014 iterative operator-directed probes from CLAI2",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T13:46:26Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "field-test",
+    "number": 58,
+    "title": "Target-request Logfire spans + run_id correlation (PLAN \u00a711.1)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T13:46:45Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-sonnet-5-5",
+    "filed_source": "agentsview session",
+    "kind": "feature/fix",
+    "number": 59,
+    "title": "Agent adapter: surface discovered skills as deferred capabilities (PLAN \u00a79)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T13:57:36Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": "claude-sonnet-5-5",
+    "filed_source": "agentsview session",
+    "kind": "feature/fix",
+    "number": 61,
+    "title": "partex report: cross-run rollup (findings, model spend, tool audit) + llm_usage in show",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-19T19:24:54Z",
+    "filed_by": null,
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 64,
+    "title": "agent: extend scope (add host/port) in a live session with operator confirmation, no relaunch",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-19T19:28:02Z",
+    "filed_by": null,
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 65,
+    "title": "agent: operator approval for state-changing http_request (POST/PUT/PATCH/DELETE) via CLAI2 permissions",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T21:36:13Z",
+    "filed_by": null,
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 69,
+    "title": "JS analysis: download full JavaScript locally and analyze with tree-sitter (js-analysis check + skill)",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T21:51:56Z",
+    "filed_by": null,
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 71,
+    "title": "Target client: opt-in acceptance of invalid TLS certificates (--insecure), recorded on the run",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T23:10:43Z",
+    "filed_by": "codex",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 72,
+    "title": "Scope confirmation: fix loopback CI failure and persist scope and audit together",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T23:10:44Z",
+    "filed_by": "codex",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 73,
+    "title": "partex.sh list fails when invoked by a relative path outside the checkout",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T23:10:46Z",
+    "filed_by": "codex",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 74,
+    "title": "Refresh the README and milestone status to match the implemented CLI",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-19T23:37:32Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 76,
+    "title": "Live probe seeding: feed an imported bundle's surface into a live engagement (HAR \u2192 active bridge)",
+    "types": []
+  },
+  {
+    "component": "version-disclosure",
+    "created_at": "2026-11-20T00:03:15Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 80,
+    "title": "version-disclosure: anchor probes under path_prefixes and dedup banner findings across probes",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-20T00:16:28Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 83,
+    "title": "agent: Monty Code Mode for the live session (model-written Python over read-only artifacts, no coder/shell)",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-20T00:22:01Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 84,
+    "title": "partex sandboxes: detect which sandboxes this host can run (Monty, Docker/Podman, bubblewrap)",
+    "types": []
+  },
+  {
+    "component": "ci",
+    "created_at": "2026-11-20T00:26:59Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "test-coverage",
+    "number": 86,
+    "title": "CI: run on Linux (x86_64) and macOS; fix the macOS-only socket-path test",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-20T00:50:03Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 88,
+    "title": "agent: operator-only /report (markdown to disk) and /secrets (secret values to a 0600 file, never shown in chat)",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-20T03:10:33Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 96,
+    "title": "/report crashes when a run has coverage entries (reads a nonexistent status field)",
+    "types": []
+  },
+  {
+    "component": "telemetry",
+    "created_at": "2026-11-20T03:32:35Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 100,
+    "title": "telemetry: broader local log + Logfire review, and Gateway/Logfire credential precedence",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "tls",
+    "created_at": "2026-11-20T03:57:05Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 101,
+    "title": "tls: -k covers hosts added with /scope add; record it in the audit trail",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-20T03:57:06Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 102,
+    "title": "agent: session_namer hits its 250-token output limit with reasoning models",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-20T12:00:20Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 103,
+    "title": "agent: add targeted Monty run_code guidance (Monty vs CPython gaps, /artifacts layout, tool return shape)",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-20T12:02:25Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 104,
+    "title": "agent: save_report host tool so the live agent can save reports without a writable sandbox mount",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "deps",
+    "created_at": "2026-11-20T12:55:04Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 107,
+    "title": "deps: bump pydantic-ai-slim, pydantic-ai-harness, pydantic-clai2 to the latest allowed (2.70 / 0.70 / 0.70)",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-20T15:33:07Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 109,
+    "title": "agent: batch http_request tool so Monty-generated candidates send in one round trip",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-20T16:58:56Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 110,
+    "title": "path-traversal \u2014 directory-escape probing and directory-listing exposure (CWE-22/35/36, CWE-548)",
+    "types": [
+      "security-critical"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-20T16:59:28Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 111,
+    "title": "agent: optional web_search tool on a separate Google/Anthropic search model (native search only)",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "storage/agent",
+    "created_at": "2026-11-21T14:05:14Z",
+    "filed_by": "antigravity",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 113,
+    "title": "storage/agent: persist web_search research results in SQLite for show, chat, and --from",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-21T15:25:06Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 116,
+    "title": "agent: websocket probing (listen-only first version)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-21T15:25:08Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 117,
+    "title": "agent: gRPC / gRPC-Web probing (reflection discovery and method invocation)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-21T16:19:49Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 119,
+    "title": "PLAN amendment: engagement method policy, write budget, and one shared approval primitive for state-changing & multi-protocol probes",
+    "types": []
+  },
+  {
+    "component": "scope",
+    "created_at": "2026-11-21T16:58:22Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 121,
+    "title": "scope: authorized-URLs file (exact URL allowlist) for test/agent and partex.sh",
+    "types": []
+  },
+  {
+    "component": "agent/cli",
+    "created_at": "2026-11-21T17:45:24Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 123,
+    "title": "agent/cli: retrieve previous reports (list_reports / read_report tools and partex reports)",
+    "types": []
+  },
+  {
+    "component": "storage",
+    "created_at": "2026-11-21T17:45:25Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 124,
+    "title": "storage: persist reports in SQLite (reports table) shared with web_research design",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-21T17:55:07Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 125,
+    "title": "agent: actionable hints for near-miss host refusals and check-vs-rule names",
+    "types": []
+  },
+  {
+    "component": "audit/telemetry",
+    "created_at": "2026-11-21T17:55:08Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 126,
+    "title": "audit/telemetry: download_asset rows lack status; empty log files on early exit",
+    "types": []
+  },
+  {
+    "component": "header-security",
+    "created_at": "2026-11-21T17:55:09Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 127,
+    "title": "header-security: group per-URL findings by host and rule",
+    "types": []
+  },
+  {
+    "component": "checks",
+    "created_at": "2026-11-21T17:55:10Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 128,
+    "title": "checks: passive server-error check for 5xx responses",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-21T17:55:11Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 129,
+    "title": "agent: cut per-session token cost (batch read tools, context compaction)",
+    "types": []
+  },
+  {
+    "component": "partex.sh/agent",
+    "created_at": "2026-11-21T17:55:12Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 130,
+    "title": "partex.sh/agent: request budget for multi-host URL files",
+    "types": []
+  },
+  {
+    "component": "tcp",
+    "created_at": "2026-11-21T18:16:53Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 132,
+    "title": "tcp: endpoint scope gate + stdlib banner probe (TcpEvidence, tcp-banner check)",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "tls",
+    "created_at": "2026-11-21T18:17:09Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 133,
+    "title": "tls: stdlib handshake probe (TlsEvidence, tls-config check)",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "deps",
+    "created_at": "2026-11-21T18:17:35Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 134,
+    "title": "deps: cryptography as partex[tls] extra + tls-chain passive check over captured chains",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "http",
+    "created_at": "2026-11-21T18:21:03Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 135,
+    "title": "http: engagement default User-Agent (HttpPolicy + --user-agent) on every scoped send path",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "header-security",
+    "created_at": "2026-11-21T20:14:40Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 140,
+    "title": "header-security: cap the affected-URL list in grouped findings",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-21T20:14:41Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 141,
+    "title": "partex reports: neutralize terminal control sequences when printing reports",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-21T20:31:30Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 144,
+    "title": "agent: OpenAI (openai:) as a --search-model provider",
+    "types": []
+  },
+  {
+    "component": "search",
+    "created_at": "2026-11-21T21:27:44Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 146,
+    "title": "search: cap web_search sources, and audit a search whose research row fails to save",
+    "types": []
+  },
+  {
+    "component": "agent/chat",
+    "created_at": "2026-11-21T22:02:36Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 152,
+    "title": "agent/chat: per-database CLAI2 directory; keep agent session transcripts; test guard for state dirs",
+    "types": []
+  },
+  {
+    "component": "openapi",
+    "created_at": "2026-11-21T22:15:15Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 153,
+    "title": "openapi: adopt referencing (already locked) for $ref resolution; amend DEPS.md \u00a73.1",
+    "types": []
+  },
+  {
+    "component": "openapi",
+    "created_at": "2026-11-21T22:15:16Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 154,
+    "title": "openapi: evaluate jsonschema-path for spec traversal (adopt or reject)",
+    "types": []
+  },
+  {
+    "component": "api-inventory",
+    "created_at": "2026-11-21T22:25:36Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 155,
+    "title": "api-inventory: register a live-captured OpenAPI document as ConfigEvidence (format: openapi)",
+    "types": []
+  },
+  {
+    "component": "checks",
+    "created_at": "2026-11-21T22:25:37Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 156,
+    "title": "checks: passive openapi-spec-review (per-spec issues visible in the spec itself)",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-21T22:25:38Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 157,
+    "title": "agent: spec-driven reachability probing and an unauthenticated-access ledger",
+    "types": []
+  },
+  {
+    "component": "storage",
+    "created_at": "2026-11-21T22:36:21Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 159,
+    "title": "storage: define which writes a run accepts after checks_complete (run immutability)",
+    "types": []
+  },
+  {
+    "component": "tooling",
+    "created_at": "2026-11-21T22:36:22Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "test-coverage",
+    "number": 160,
+    "title": "tooling: run pyright over tests/ (400 errors today)",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-21T22:38:18Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "planning",
+    "number": 162,
+    "title": "Plan docs: reconcile \u00a715 milestone status, \u00a77 schema, \u00a710/\u00a718 built-in skills with landed work",
+    "types": []
+  },
+  {
+    "component": "docs",
+    "created_at": "2026-11-22T01:09:39Z",
+    "filed_by": "codex",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 170,
+    "title": "docs: reconcile PLAN and user-facing docs since #163",
+    "types": []
+  },
+  {
+    "component": "docs",
+    "created_at": "2026-11-22T01:27:35Z",
+    "filed_by": "codex",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 172,
+    "title": "docs: reconcile skill, check, and agent-tool inventories",
+    "types": []
+  },
+  {
+    "component": "skills",
+    "created_at": "2026-11-22T01:30:06Z",
+    "filed_by": "antigravity",
+    "filed_host": "sandbox",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 173,
+    "title": "skills: sync agent playbooks with docs/skills/ methodology, primary citations, and check precision fixes",
+    "types": []
+  },
+  {
+    "component": "skills/checks",
+    "created_at": "2026-11-22T01:30:15Z",
+    "filed_by": "antigravity",
+    "filed_host": "sandbox",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 174,
+    "title": "skills/checks: add web-recon (WSTG-INFO/PTES) playbook and active CORS probing (WSTG-CLNT-07/PortSwigger)",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-22T01:30:51Z",
+    "filed_by": "antigravity",
+    "filed_host": "sandbox",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 175,
+    "title": "agent: add role selector to http_request and list_surface read tool for interactive authz testing",
+    "types": []
+  },
+  {
+    "component": "verify",
+    "created_at": "2026-11-22T01:38:51Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 176,
+    "title": "verify: hand all replays to verify_match \u2014 role-pair findings can't rest on the first replay",
+    "types": []
+  },
+  {
+    "component": "tests",
+    "created_at": "2026-11-22T01:59:55Z",
+    "filed_by": "codex",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "test-coverage",
+    "number": 177,
+    "title": "tests: exercise a shipped skill through persisted coverage",
+    "types": []
+  },
+  {
+    "component": "fixtures",
+    "created_at": "2026-11-22T01:59:56Z",
+    "filed_by": "codex",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "test-coverage",
+    "number": 178,
+    "title": "fixtures: cover saved passive-check outcomes end to end",
+    "types": []
+  },
+  {
+    "component": "tests",
+    "created_at": "2026-11-22T01:59:57Z",
+    "filed_by": "codex",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "test-coverage",
+    "number": 179,
+    "title": "tests: cover sandboxed research reads and run isolation",
+    "types": []
+  },
+  {
+    "component": "tests",
+    "created_at": "2026-11-22T01:59:58Z",
+    "filed_by": "codex",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "test-coverage",
+    "number": 180,
+    "title": "tests: automate the CLAI2 approval terminal smoke test",
+    "types": []
+  },
+  {
+    "component": "tests",
+    "created_at": "2026-11-22T01:59:59Z",
+    "filed_by": "codex",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "test-coverage",
+    "number": 181,
+    "title": "tests: add an OpenAPI $dynamicRef regression",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-22T03:05:27Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "field-test",
+    "number": 183,
+    "title": "Operator-only credential entry (/cred) and {{cred:NAME}} placeholders so login secrets never reach the model",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-22T03:08:30Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 184,
+    "title": "Auth discovery skill: derive an auth profile (mechanism, endpoints, CSRF, MFA, lockout hints) passively before any login attempt",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-22T04:19:05Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "field-test",
+    "number": 185,
+    "title": "Run passive discovery checks automatically in live sessions (js-analysis, api-contract-conformance, openapi-spec-review) and default agent to them",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-22T09:32:33Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 186,
+    "title": "agent: surface skill.modes in deferred capability catalog descriptions",
+    "types": []
+  },
+  {
+    "component": "skills",
+    "created_at": "2026-11-22T09:32:34Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 187,
+    "title": "skills: add P2.1 regression-verify data-only workflow skill",
+    "types": []
+  },
+  {
+    "component": "skills/checks",
+    "created_at": "2026-11-22T09:32:35Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "field-test",
+    "number": 188,
+    "title": "skills/checks: add P2.2 gateway-policy and lifecycle coverage",
+    "types": []
+  },
+  {
+    "component": "skills/engine",
+    "created_at": "2026-11-22T09:32:36Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 189,
+    "title": "skills/engine: P2.3 coverage-validation skill and D4 CI-result import format",
+    "types": []
+  },
+  {
+    "component": "skills/engine",
+    "created_at": "2026-11-22T09:32:36Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 190,
+    "title": "skills/engine: P3 SourceCheck protocol proposal (D5) and depth/breadth playbooks",
+    "types": []
+  },
+  {
+    "component": "m7",
+    "created_at": "2026-11-22T09:32:37Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "planning",
+    "number": 191,
+    "title": "M7: browser capture harness (browser.py, partex browse) and browser-testing skill guidance",
+    "types": []
+  },
+  {
+    "component": "skills",
+    "created_at": "2026-11-22T09:49:07Z",
+    "filed_by": "pi",
+    "filed_host": "pi5-8gb-5a7f55",
+    "filed_model": "z-ai/glm-5.3, z-ai/glm-5.3-prime",
+    "filed_source": "pi5-8gb-5a7f55 session",
+    "kind": "feature/fix",
+    "number": 192,
+    "title": "skills: GraphQL security playbook (introspection, per-field authz, batching, deep queries)",
+    "types": []
+  },
+  {
+    "component": "js-analysis",
+    "created_at": "2026-11-22T09:49:16Z",
+    "filed_by": "pi",
+    "filed_host": "pi5-8gb-5a7f55",
+    "filed_model": "z-ai/glm-5.3, z-ai/glm-5.3-prime",
+    "filed_source": "pi5-8gb-5a7f55 session",
+    "kind": "feature/fix",
+    "number": 193,
+    "title": "js-analysis: fetch and parse exposed source maps (biggest disclosure win per effort)",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-22T09:49:25Z",
+    "filed_by": "pi",
+    "filed_host": "pi5-8gb-5a7f55",
+    "filed_model": "z-ai/glm-5.3, z-ai/glm-5.3-prime",
+    "filed_source": "pi5-8gb-5a7f55 session",
+    "kind": "planning",
+    "number": 194,
+    "title": "BOLA property-level evidence: role-pair response diffing (OWASP API3 independent of spec conformance)",
+    "types": []
+  },
+  {
+    "component": "auth-session-controls",
+    "created_at": "2026-11-22T09:49:34Z",
+    "filed_by": "pi",
+    "filed_host": "pi5-8gb-5a7f55",
+    "filed_model": "z-ai/glm-5.3, z-ai/glm-5.3-prime",
+    "filed_source": "pi5-8gb-5a7f55 session",
+    "kind": "feature/fix",
+    "number": 195,
+    "title": "auth-session-controls: session fixation / cookie tossing and SameSite-Lax sufficiency checks",
+    "types": []
+  },
+  {
+    "component": "skills",
+    "created_at": "2026-11-22T09:49:47Z",
+    "filed_by": "pi",
+    "filed_host": "pi5-8gb-5a7f55",
+    "filed_model": "z-ai/glm-5.3, z-ai/glm-5.3-prime",
+    "filed_source": "pi5-8gb-5a7f55 session",
+    "kind": "feature/fix",
+    "number": 196,
+    "title": "skills: SSRF / open-redirect follow-up \u2014 give the harvested coverage leads an owner",
+    "types": []
+  },
+  {
+    "component": "header-review",
+    "created_at": "2026-11-22T10:36:24Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 201,
+    "title": "header-review: fix CORS severity mismatch \u2014 SKILL.md says high, reference and code say medium",
+    "types": []
+  },
+  {
+    "component": "server-error",
+    "created_at": "2026-11-22T10:44:33Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 204,
+    "title": "server-error: bare Whitelabel Error Page without stack trace should not escalate to CWE-209 medium",
+    "types": []
+  },
+  {
+    "component": "authorization-testing",
+    "created_at": "2026-11-22T10:44:33Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 205,
+    "title": "authorization-testing: add false-positive defenses and bypass vectors to role-pair-probing playbook",
+    "types": []
+  },
+  {
+    "component": "auth-session-controls",
+    "created_at": "2026-11-22T10:44:34Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 206,
+    "title": "auth-session-controls: add JWT methodology gaps to session-and-token-checks playbook",
+    "types": []
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-22T15:10:34Z",
+    "filed_by": "claude-code",
+    "filed_host": "hp-crx360",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 209,
+    "title": "agent: enable prompt caching, model-error retry, and tool-argument repair (PLAN \u00a79 capabilities not attached)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-22T15:10:35Z",
+    "filed_by": "claude-code",
+    "filed_host": "hp-crx360",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 210,
+    "title": "agent: tool output limits and loop guards for live sessions (ToolOutputLimits, ToolBudgets, DetectLoops, GoalReanchor)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-22T15:10:36Z",
+    "filed_by": "claude-code",
+    "filed_host": "hp-crx360",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 211,
+    "title": "agent: model usage and spend limits for chat/agent sessions (UsageLimits, WrapUpAtLimits, SpendLimits)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "reviewer",
+    "created_at": "2026-11-22T15:10:38Z",
+    "filed_by": "claude-code",
+    "filed_host": "hp-crx360",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 212,
+    "title": "reviewer: attach Monty CodeMode to partex_reviewer_agent (RUNTIME.md open item)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-22T15:10:39Z",
+    "filed_by": "claude-code",
+    "filed_host": "hp-crx360",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 213,
+    "title": "agent: evaluate PromptInjectionDefender (report-only) on target-derived tool results",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "evals",
+    "created_at": "2026-11-22T15:10:41Z",
+    "filed_by": "claude-code",
+    "filed_host": "hp-crx360",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 214,
+    "title": "evals: opt-in pydantic_evals suite for reviewer/tester behavior against fixtures",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "scope",
+    "created_at": "2026-11-22T18:23:10Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 215,
+    "title": "scope: import nmap XML as authorized URL lists (partex nmap, partex.sh --nmap-file, /scope nmap)",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-22T18:42:29Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 217,
+    "title": "nmap import: other TLS protocols (non-HTTP services with tunnel=\"ssl\") \u2014 ajp13, xmpp, printer, gRPC over TLS",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "models",
+    "created_at": "2026-11-22T18:57:49Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 218,
+    "title": "models: operator opt-in Gemini safety-filter settings (google_safety_settings) for google:/google-cloud: model roles",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-22T19:09:00Z",
+    "filed_by": "claude-code",
+    "filed_host": "hp-crx360",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 219,
+    "title": "observations ledger: record ground truth (components, versions, firmware), agent notes, and linked web research",
+    "types": []
+  },
+  {
+    "component": "coverage",
+    "created_at": "2026-11-22T21:35:17Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 221,
+    "title": "coverage: catch-all-redirect verdicts are unsound, and the ledger has no per-host entries under multi-host URL lists",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-22T21:42:49Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 222,
+    "title": "CLI flags for write methods (--allow-method/--max-writes, partex.sh --method) and explicit chat request limit",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-22T21:48:06Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "field-test",
+    "number": 224,
+    "title": "Privacy review skill + privacy-signals check: trackers, consent signals, client-side keys, PII in responses",
+    "types": []
+  },
+  {
+    "component": "privacy-signals",
+    "created_at": "2026-11-22T22:08:49Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 226,
+    "title": "privacy-signals: evaluate bare vendor words in CONSENT_MARKERS against real targets",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "privacy-signals",
+    "created_at": "2026-11-22T22:09:41Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 227,
+    "title": "privacy-signals: scan non-JS ArtifactEvidence and add ArtifactEvidence tests",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "privacy-signals",
+    "created_at": "2026-11-22T22:09:48Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 228,
+    "title": "privacy-signals: make finding output order deterministic",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-22T23:02:05Z",
+    "filed_by": "antigravity",
+    "filed_host": "hp-g2-32gb",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 232,
+    "title": "agent: hint matching check ID when run_check receives a skill name (e.g. header-review -> header-security)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "telemetry",
+    "created_at": "2026-11-23T01:28:18Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 238,
+    "title": "telemetry: --logfire-content opt-in; no message content or search result bodies in remote export by default",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "har",
+    "created_at": "2026-11-23T01:30:47Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "feature/fix",
+    "number": 239,
+    "title": "har: postData.params bodies, real-world exporter fixture corpus, and drop-reason histogram",
+    "types": []
+  },
+  {
+    "component": "engine",
+    "created_at": "2026-11-23T01:31:09Z",
+    "filed_by": null,
+    "filed_host": null,
+    "filed_model": null,
+    "filed_source": null,
+    "kind": "field-test",
+    "number": 240,
+    "title": "engine: scripted runbooks (partex run) \u2014 guided, checkpointed orchestration as the --auto precursor",
+    "types": []
+  },
+  {
+    "component": "scripts",
+    "created_at": "2026-11-23T02:01:52Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 242,
+    "title": "scripts: interactive cleanup of old databases and trace logs (prompt per item)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-23T03:01:37Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 245,
+    "title": "PLAN + schema v5: database is the engagement record; drop telemetry and unbuilt tables, no migrations before 1.0",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-23T03:09:35Z",
+    "filed_by": "antigravity",
+    "filed_host": "hp-g2-32gb",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 246,
+    "title": "storage + agent_adapter: implement schema v5 (engagement record only, no migrations before 1.0)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-23T18:05:22Z",
+    "filed_by": "antigravity",
+    "filed_host": "hp-g2-32gb",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 249,
+    "title": "sensitive-content-exposure skill + sensitive-content check: classify ungated PII, customer info, and internal company information",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-23T19:18:17Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 250,
+    "title": "agent: loop detection and per-prompt tool budgets (DetectLoops / ToolBudgets)",
+    "types": []
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-23T23:58:35Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 253,
+    "title": "partex.sh --resume: continue testing from an earlier run (--read-only keeps the chat-only mode)",
+    "types": []
+  },
+  {
+    "component": "models",
+    "created_at": "2026-11-27T01:16:11Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 256,
+    "title": "models: decision-model role (-D) for closed-set judgements; pydantic-ai \u22652.75 bump and security eval fixture",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-27T01:16:13Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 257,
+    "title": "agent: decision-model skill suggestions after discovery (advisory, no auto-load)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "triage",
+    "created_at": "2026-11-27T01:16:16Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 258,
+    "title": "triage: decision-model second opinion on heuristic findings (annotation table, PLAN decision first)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "approval",
+    "created_at": "2026-11-27T01:16:31Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 259,
+    "title": "approval: decision-model risk label on held writes (advisory only, never approves)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "approval",
+    "created_at": "2026-11-27T01:28:55Z",
+    "filed_by": "antigravity",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 260,
+    "title": "approval: scrub engagement secrets from URLs in WriteAction display, audit rows, and approval prompts",
+    "types": [
+      "bug",
+      "security-critical"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-27T01:28:57Z",
+    "filed_by": "antigravity",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 261,
+    "title": "agent: decision-model response classification for soft-404, SPA catch-all, auth-gate, and WAF detection",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-27T01:28:58Z",
+    "filed_by": "antigravity",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 262,
+    "title": "agent: decision-model multi-host initial-probe surface triage and prioritization",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-27T01:29:00Z",
+    "filed_by": "antigravity",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 263,
+    "title": "agent: decision-model semantic loop and coverage-closure judge (--auto / runbooks)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "version-disclosure",
+    "created_at": "2026-11-27T16:11:24Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 267,
+    "title": "version-disclosure: error-page rule fires on a 200 default page (stock Apache index \u2192 medium \"stack trace or internal paths\")",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "save_report",
+    "created_at": "2026-11-27T16:11:26Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 268,
+    "title": "save_report: reports cite nonexistent evidence IDs, invented budget numbers, and stale scope state",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "telemetry",
+    "created_at": "2026-11-27T16:11:28Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 269,
+    "title": "telemetry: target-request spans lack scheme/port/query keys; failed requests not ERROR; run_id missing on tool/chat spans",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "run_check",
+    "created_at": "2026-11-27T16:11:30Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 270,
+    "title": "run_check: active checks re-send probes already captured in the run (budget waste)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "web_search",
+    "created_at": "2026-11-27T16:11:32Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 271,
+    "title": "web_search: cap search-model output tokens (9.9k generated, 4k chars kept, 69 s)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "js-analysis",
+    "created_at": "2026-11-27T16:11:34Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 272,
+    "title": "js-analysis: record a coverage gap when HTML references first-party scripts that were never downloaded",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-27T16:11:35Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 273,
+    "title": "runs.selected_checks omits checks run via run_check (show/export under-report)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "js-analysis",
+    "created_at": "2026-11-27T16:34:00Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 274,
+    "title": "js-analysis: secret-named keys with URL or self-named values (docs link maps, scope labels) raise medium false positives",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "js-analysis",
+    "created_at": "2026-11-27T16:34:04Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 275,
+    "title": "js-analysis: \"partial\" parse finding overstates loss when only import/export specifiers with reserved-word names fail",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "storage",
+    "created_at": "2026-11-27T16:55:51Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 276,
+    "title": "storage: finding dispositions (accepted / false positive / by design) with reason and cited evidence, independent of the decision model",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "web_research",
+    "created_at": "2026-11-27T16:55:52Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 277,
+    "title": "web_research: store the full answer and resolved source URLs/titles (answers truncated at 4,000 chars; sources are redirect links)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-27T16:56:15Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 278,
+    "title": "agent: reporting mode (fresh context on -m, read-only tools): engine-rendered facts plus model-written judgement sections",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-27T16:56:17Z",
+    "filed_by": "claude-code",
+    "filed_host": "m4-mini-24gbi.local",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 279,
+    "title": "agent: report validation and enrichment pass via web_search (fact-built queries, one per finding kind, proposed dispositions)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": null,
+    "created_at": "2026-11-27T17:43:04Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": "kimi-k3",
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 280,
+    "title": "PLAN amendment: finding-triage annotations (the PLAN decision #258 is gated on)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "approval",
+    "created_at": "2026-11-27T17:43:16Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": "kimi-k3",
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 281,
+    "title": "approval: measure decision-label vs operator-choice agreement once #259 has real usage",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "decide",
+    "created_at": "2026-11-27T17:43:17Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": "kimi-k3",
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 282,
+    "title": "decide: extend question lint to reject date/arithmetic predicate classes",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "target",
+    "created_at": "2026-11-29T02:15:33Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 288,
+    "title": "target: scrub engagement secrets from stored evidence URLs (ev_ http.request.url, artifact url)",
+    "types": [
+      "bug",
+      "security-critical"
+    ]
+  },
+  {
+    "component": "privacy-signals",
+    "created_at": "2026-11-29T02:30:01Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 291,
+    "title": "privacy-signals: read and decode each artifact once, only up to the scan limit",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "privacy-signals",
+    "created_at": "2026-11-29T02:30:02Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 292,
+    "title": "privacy-signals: scan text artifacts served as application/octet-stream by URL extension",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "har",
+    "created_at": "2026-11-29T02:38:10Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 294,
+    "title": "har: detect credentials in XML, GraphQL-inline and text/plain request bodies on import",
+    "types": [
+      "bug",
+      "security-critical"
+    ]
+  },
+  {
+    "component": "har",
+    "created_at": "2026-11-29T02:38:12Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 295,
+    "title": "har: mark request bodies rebuilt from postData.params as lossy (empty file parts, truncated multipart)",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "dns",
+    "created_at": "2026-11-29T14:16:33Z",
+    "filed_by": "antigravity",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "field-test",
+    "number": 296,
+    "title": "dns: scoped pure-Python DNS lookups, DnsEvidence, and dns_lookup agent tool (dnspython)",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "openapi",
+    "created_at": "2026-11-29T15:33:29Z",
+    "filed_by": "antigravity",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 297,
+    "title": "openapi: support large (>256 KiB) OpenAPI specs captured via ArtifactEvidence",
+    "types": [
+      "bug",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "api-contract-conformance",
+    "created_at": "2026-11-29T15:38:01Z",
+    "filed_by": "antigravity",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 298,
+    "title": "api-contract-conformance: scope contracts per origin/host and ignore non-API edge responses on /",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "version-disclosure",
+    "created_at": "2026-11-29T15:39:21Z",
+    "filed_by": "antigravity",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 299,
+    "title": "version-disclosure: probe and record coverage across all captured origins",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "js-analysis",
+    "created_at": "2026-11-29T15:51:58Z",
+    "filed_by": "antigravity",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 300,
+    "title": "js-analysis: deduplicate findings across identical sha256/re-downloads and exempt public SDK keys",
+    "types": [
+      "bug",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "server-error",
+    "created_at": "2026-11-29T15:58:20Z",
+    "filed_by": "antigravity",
+    "filed_host": "franz-mbp-2016-m5p",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 301,
+    "title": "server-error: classify CDN origin-unreachable 520-530 as gateway and roll up uniform dead hosts",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "partex.sh",
+    "created_at": "2026-11-29T18:14:42Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 304,
+    "title": "partex.sh: -b/--bundle flag \u2014 seed a session from a captured surface (bundle dir or .har)",
+    "types": []
+  },
+  {
+    "component": "scope",
+    "created_at": "2026-11-29T19:58:30Z",
+    "filed_by": "claude-code",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 305,
+    "title": "scope: audit recursive promotion on resume, and support subpaths under non-literal URL prefixes",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-11-29T21:18:53Z",
+    "filed_by": "opencode",
+    "filed_host": "franz-optiplex-7050",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 306,
+    "title": "agent: /method plugin \u2014 operator amends the session method policy (read/write/delete) and write budget live",
+    "types": []
+  },
+  {
+    "component": "refactor",
+    "created_at": "2026-11-30T01:50:40Z",
+    "filed_by": "codex",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 308,
+    "title": "refactor: share explicit HTTP origin and host identity helpers across checks",
+    "types": []
+  },
+  {
+    "component": "refactor",
+    "created_at": "2026-11-30T01:50:58Z",
+    "filed_by": "codex",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 309,
+    "title": "refactor: centralize the live scope amendment commit-and-apply sequence",
+    "types": []
+  },
+  {
+    "component": "refactor",
+    "created_at": "2026-11-30T01:50:59Z",
+    "filed_by": "codex",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 310,
+    "title": "refactor: share request failure and audit sanitization in tester tools",
+    "types": []
+  },
+  {
+    "component": "refactor",
+    "created_at": "2026-11-30T01:51:00Z",
+    "filed_by": "codex",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 311,
+    "title": "refactor: avoid duplicate check analysis for findings and coverage",
+    "types": []
+  },
+  {
+    "component": "refactor",
+    "created_at": "2026-11-30T01:51:02Z",
+    "filed_by": "codex",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 312,
+    "title": "refactor: separate verified artifact reads from JavaScript analysis",
+    "types": []
+  },
+  {
+    "component": "engine",
+    "created_at": "2026-11-30T02:02:48Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 314,
+    "title": "engine: OpenAPI artifact import should use the shared read_verified_artifact",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-12-05T00:22:48Z",
+    "filed_by": "antigravity",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 319,
+    "title": "agent: amend engagement request budget (max_requests) live through the TUI",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "resume",
+    "created_at": "2026-12-05T00:24:25Z",
+    "filed_by": "antigravity",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 320,
+    "title": "resume: skip initial baseline checks when continuing from an earlier run (--resume / --from)",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "skills",
+    "created_at": "2026-12-05T00:41:11Z",
+    "filed_by": "antigravity",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 321,
+    "title": "skills: add login-flow-discovery guidance for multi-step SPA/SSO/2FA authentication",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "web_search",
+    "created_at": "2026-12-05T01:01:51Z",
+    "filed_by": "antigravity",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 322,
+    "title": "web_search: handle Gemini SAFETY filter blocks gracefully and verify search_model safety settings",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "skills/js-analysis",
+    "created_at": "2026-12-05T01:01:56Z",
+    "filed_by": "antigravity",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 323,
+    "title": "skills/js-analysis: add defensive run_code patterns for webpack chunk maps and minified bundles",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-12-05T01:06:15Z",
+    "filed_by": "antigravity",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 324,
+    "title": "agent: partex-aware /model command to switch models live without losing usage accounting or safety settings",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "target",
+    "created_at": "2026-12-05T01:29:42Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 329,
+    "title": "target: cookies set by hostname targets are not sent on later requests (DNS pinning rewrites the request URL)",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "web_search",
+    "created_at": "2026-12-05T01:57:07Z",
+    "filed_by": "antigravity",
+    "filed_host": "pi5-8gb-5a7f55",
+    "filed_model": "gemini-4-carbon",
+    "filed_source": "pi5-8gb-5a7f55 session",
+    "kind": "feature/fix",
+    "number": 334,
+    "title": "web_search: child pydantic-ai span still records raw ContentFilterError body in telemetry",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "skills/login-flow-discovery",
+    "created_at": "2026-12-05T01:57:09Z",
+    "filed_by": "antigravity",
+    "filed_host": "pi5-8gb-5a7f55",
+    "filed_model": "gemini-4-carbon",
+    "filed_source": "pi5-8gb-5a7f55 session",
+    "kind": "feature/fix",
+    "number": 335,
+    "title": "skills/login-flow-discovery: document double-submit CSRF cookie and ad-hoc POST body redaction limits",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "credentials",
+    "created_at": "2026-12-05T02:10:10Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 337,
+    "title": "credentials: passphrase-encrypted save and load so secrets survive a resumed session",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "artifacts",
+    "created_at": "2026-12-05T02:22:13Z",
+    "filed_by": "antigravity",
+    "filed_host": "pi5-8gb-5a7f55",
+    "filed_model": "gemini-4-carbon",
+    "filed_source": "pi5-8gb-5a7f55 session",
+    "kind": "feature/fix",
+    "number": 338,
+    "title": "artifacts: add optional max_bytes bound to read_verified_artifact for pre-read gating",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "verify",
+    "created_at": "2026-12-05T03:22:54Z",
+    "filed_by": "antigravity",
+    "filed_host": "pi5-8gb-5a7f55",
+    "filed_model": "gemini-4-carbon",
+    "filed_source": "pi5-8gb-5a7f55 session",
+    "kind": "feature/fix",
+    "number": 341,
+    "title": "verify: pass VerificationRequest.headers intact and isolate cookies across recipe steps",
+    "types": [
+      "bug"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-12-05T03:23:38Z",
+    "filed_by": "antigravity",
+    "filed_host": "pi5-8gb-5a7f55",
+    "filed_model": "gemini-4-carbon",
+    "filed_source": "pi5-8gb-5a7f55 session",
+    "kind": "feature/fix",
+    "number": 342,
+    "title": "agent: include jar Cookie header in write-approval prompt and http_request audit header_names",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "telemetry",
+    "created_at": "2026-12-05T13:34:00Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 344,
+    "title": "telemetry: record target request failures and refusals consistently",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "telemetry",
+    "created_at": "2026-12-05T13:42:29Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 345,
+    "title": "telemetry: keep validated web_search queries readable on the partex.web_search span",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "telemetry",
+    "created_at": "2026-12-05T14:00:55Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 346,
+    "title": "telemetry: record search cost on the partex.web_search span",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "telemetry",
+    "created_at": "2026-12-05T14:00:59Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 347,
+    "title": "telemetry: group a chat/agent session under one parent span",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-12-05T14:01:03Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 348,
+    "title": "agent: tell the tester that run_code re.sub() takes no function replacement",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-12-05T14:10:11Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 349,
+    "title": "agent: move TESTER_INSTRUCTIONS into a markdown file beside tester.py",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-12-05T15:16:51Z",
+    "filed_by": "claude-code",
+    "filed_host": "acer-cr516g",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "planning",
+    "number": 351,
+    "title": "agent: define the Pax boundary: keep ! output from the model, trim built-in commands, remember /trust",
+    "types": [
+      "security-critical",
+      "enhancement"
+    ]
+  },
+  {
+    "component": "telemetry",
+    "created_at": "2026-12-05T16:58:18Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 353,
+    "title": "telemetry: Anthropic SDK spans bypass the content opt-in",
+    "types": [
+      "bug",
+      "security-critical"
+    ]
+  },
+  {
+    "component": "agent",
+    "created_at": "2026-12-05T16:58:20Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 354,
+    "title": "agent: set an explicit timeout on model requests",
+    "types": [
+      "enhancement"
+    ]
+  },
+  {
+    "component": "web_search",
+    "created_at": "2026-12-05T16:58:23Z",
+    "filed_by": "claude-code",
+    "filed_host": "lenovo-cr14p-arm",
+    "filed_model": null,
+    "filed_source": "issue body",
+    "kind": "feature/fix",
+    "number": 355,
+    "title": "web_search: reduce input-token cost for OpenAI search models",
+    "types": [
+      "enhancement"
+    ]
+  }
+]

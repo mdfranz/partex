@@ -1,0 +1,313 @@
+[
+  {
+    "agent": "claude-code",
+    "branch": "main",
+    "cost_usd": 16.263346,
+    "ended_at": "2026-11-19T01:57:23.256Z",
+    "host": "franz-optiplex-7050",
+    "id": "a93b3008-f180-4655-92c7-06fe550d67f2",
+    "messages": 252,
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "output_tokens": 185745,
+    "parent": null,
+    "prs": [
+      12,
+      14,
+      15,
+      16,
+      17,
+      18,
+      30,
+      32,
+      34
+    ],
+    "started_at": "2026-11-18T22:03:44.576Z",
+    "title": "Plan review and parallel issue breakdown"
+  },
+  {
+    "agent": "claude-code",
+    "branch": "issue-8-engine-passive",
+    "cost_usd": 0.92187,
+    "ended_at": "2026-11-19T15:13:13.265Z",
+    "host": "franz-optiplex-7050",
+    "id": "0e8c9362-a90d-4ad4-ab3c-7c8eedb98f73",
+    "messages": 45,
+    "models": [
+      "claude-sonnet-5-5"
+    ],
+    "output_tokens": 25062,
+    "parent": null,
+    "prs": [
+      48,
+      60
+    ],
+    "started_at": "2026-11-19T13:46:27.988Z",
+    "title": "Issue 25"
+  },
+  {
+    "agent": "claude-code",
+    "branch": "main",
+    "cost_usd": 0.49469,
+    "ended_at": "2026-11-19T17:17:27.337Z",
+    "host": "franz-optiplex-7050",
+    "id": "ba9f9d99-2937-4238-8f6d-3695d9056a87",
+    "messages": 27,
+    "models": [
+      "claude-sonnet-5-5"
+    ],
+    "output_tokens": 7558,
+    "parent": null,
+    "prs": [],
+    "started_at": "2026-11-19T16:55:56.211Z",
+    "title": "PR"
+  },
+  {
+    "agent": "claude-code",
+    "branch": "main",
+    "cost_usd": 0.159878,
+    "ended_at": "2026-11-19T16:56:38.548Z",
+    "host": "franz-optiplex-7050",
+    "id": "agent-a13ff6efbe8b30758",
+    "messages": 3,
+    "models": [
+      "claude-sonnet-5-5"
+    ],
+    "output_tokens": 3579,
+    "parent": "ba9f9d99-2937-4238-8f6d-3695d9056a87",
+    "prs": [],
+    "started_at": "2026-11-19T16:56:07.736Z",
+    "title": "/code-review 63"
+  },
+  {
+    "agent": "claude-code",
+    "branch": "main",
+    "cost_usd": 0.153469,
+    "ended_at": "2026-11-19T17:29:50.159Z",
+    "host": "franz-optiplex-7050",
+    "id": "a0c5b679-10a5-427e-ac45-fb7791a16f7b",
+    "messages": 9,
+    "models": [
+      "claude-sonnet-5-5"
+    ],
+    "output_tokens": 1606,
+    "parent": null,
+    "prs": [],
+    "started_at": "2026-11-19T17:28:47.368Z",
+    "title": "Issue 54 worktree"
+  },
+  {
+    "agent": "antigravity",
+    "branch": null,
+    "cost_usd": 1.857565,
+    "ended_at": "2026-11-19T20:16:40Z",
+    "host": "franz-optiplex-7050",
+    "id": "antigravity-cli:3b96db3c-d81a-4b67-8233-e92d280e4aef",
+    "messages": 89,
+    "models": [
+      "gemini-4-argon"
+    ],
+    "output_tokens": 15087,
+    "parent": null,
+    "prs": [],
+    "started_at": "2026-11-19T19:28:52Z",
+    "title": "Review New Issue"
+  },
+  {
+    "agent": "codex",
+    "branch": "main",
+    "cost_usd": 0.81748,
+    "ended_at": "2026-11-19T23:27:18.652Z",
+    "host": "franz-optiplex-7050",
+    "id": "codex:01a1f5d0-06d6-7c21-ab10-8b2bad744817",
+    "messages": 63,
+    "models": [
+      "gpt-6.2-sol"
+    ],
+    "output_tokens": 14212,
+    "parent": null,
+    "prs": [],
+    "started_at": "2026-11-19T21:57:15.356Z",
+    "title": "Review issues, plan, and commits"
+  },
+  {
+    "agent": "claude-code",
+    "branch": "main",
+    "cost_usd": 0.982668,
+    "ended_at": "2026-11-21T18:44:25.401Z",
+    "host": "franz-optiplex-7050",
+    "id": "6167f12c-b8b9-47b4-b34a-3fdd7b27b066",
+    "messages": 48,
+    "models": [
+      "claude-sonnet-5-5"
+    ],
+    "output_tokens": 26317,
+    "parent": null,
+    "prs": [
+      131,
+      136,
+      137
+    ],
+    "started_at": "2026-11-21T17:57:32.085Z",
+    "title": "Open issues triage discussion"
+  },
+  {
+    "agent": "claude-code",
+    "branch": "issue-126-audit-status",
+    "cost_usd": 4.068308,
+    "ended_at": "2026-11-29T21:02:38.789Z",
+    "host": "franz-optiplex-7050",
+    "id": "2e52e288-0dd7-40ee-ae9f-ac2ea1e4c7d0",
+    "messages": 89,
+    "models": [
+      "claude-sonnet-5-5"
+    ],
+    "output_tokens": 75375,
+    "parent": null,
+    "prs": [
+      290,
+      293,
+      302,
+      303
+    ],
+    "started_at": "2026-11-29T15:57:33.984Z",
+    "title": "Open pull requests review"
+  },
+  {
+    "agent": "claude-code",
+    "branch": "issue-126-audit-status",
+    "cost_usd": 0.362053,
+    "ended_at": "2026-11-29T16:02:23.948Z",
+    "host": "franz-optiplex-7050",
+    "id": "agent-af7794868f188710d",
+    "messages": 9,
+    "models": [
+      "claude-sonnet-5-5"
+    ],
+    "output_tokens": 13646,
+    "parent": "2e52e288-0dd7-40ee-ae9f-ac2ea1e4c7d0",
+    "prs": [],
+    "started_at": "2026-11-29T15:58:30.174Z",
+    "title": "/code-review 293"
+  },
+  {
+    "agent": "opencode",
+    "branch": "issue-294-har-credential-bodies",
+    "cost_usd": 12.076896,
+    "ended_at": "2026-11-30T01:24:48.986Z",
+    "host": "franz-optiplex-7050",
+    "id": "opencode:ses_dd7ce061bffeBsHlxdgimn67Sy",
+    "messages": 250,
+    "models": [
+      "z-ai/glm-5.3"
+    ],
+    "output_tokens": 158318,
+    "parent": null,
+    "prs": [],
+    "started_at": "2026-11-29T16:44:53.629Z",
+    "title": "Greeting"
+  },
+  {
+    "agent": "claude-code",
+    "branch": "main",
+    "cost_usd": 0.674,
+    "ended_at": "2026-11-29T18:25:13.535Z",
+    "host": "franz-optiplex-7050",
+    "id": "agent-a82899361ff3da50e",
+    "messages": 12,
+    "models": [
+      "claude-sonnet-5-5"
+    ],
+    "output_tokens": 16684,
+    "parent": "2e52e288-0dd7-40ee-ae9f-ac2ea1e4c7d0",
+    "prs": [],
+    "started_at": "2026-11-29T18:18:06.251Z",
+    "title": "/code-review 302"
+  },
+  {
+    "agent": "antigravity",
+    "branch": null,
+    "cost_usd": 1.542679,
+    "ended_at": "2026-12-02T19:47:51.764034659Z",
+    "host": "franz-optiplex-7050",
+    "id": "antigravity-cli:d4897e66-6802-4438-bb34-6bd6477d2161",
+    "messages": 191,
+    "models": [
+      "gemini-4-hydrogen"
+    ],
+    "output_tokens": 37200,
+    "parent": null,
+    "prs": [],
+    "started_at": "2026-12-02T11:35:06.458845446Z",
+    "title": "Refining Partex Project Description"
+  },
+  {
+    "agent": "claude-code",
+    "branch": "docs/readme-overview",
+    "cost_usd": null,
+    "ended_at": "2026-12-02T21:41:14.473Z",
+    "host": "franz-optiplex-7050",
+    "id": "b890dbb8-86bf-44d5-90a6-10e41056a7fd",
+    "messages": 3,
+    "models": [],
+    "output_tokens": 0,
+    "parent": null,
+    "prs": [],
+    "started_at": "2026-12-02T21:39:29.648Z",
+    "title": null
+  },
+  {
+    "agent": "antigravity",
+    "branch": null,
+    "cost_usd": 0.237766,
+    "ended_at": "2026-12-02T21:46:24Z",
+    "host": "franz-optiplex-7050",
+    "id": "antigravity-cli:ccec289a-b10d-4b1a-95f5-11f1bb14f18c",
+    "messages": 20,
+    "models": [
+      "gemini-4-hydrogen"
+    ],
+    "output_tokens": 20347,
+    "parent": null,
+    "prs": [],
+    "started_at": "2026-12-02T21:42:15Z",
+    "title": "Update LINEAGE.md Documentation Focus"
+  },
+  {
+    "agent": "codex",
+    "branch": "docs/readme-overview",
+    "cost_usd": 0.855717,
+    "ended_at": "2026-12-04T16:02:29.734Z",
+    "host": "franz-optiplex-7050",
+    "id": "codex:01a2418f-865a-7bb3-9f64-da040c4df9e3",
+    "messages": 83,
+    "models": [
+      "gpt-6.2-sol"
+    ],
+    "output_tokens": 11287,
+    "parent": null,
+    "prs": [
+      318
+    ],
+    "started_at": "2026-12-04T15:00:43.323Z",
+    "title": "Review open PR"
+  },
+  {
+    "agent": "claude-code",
+    "branch": "docs/readme-overview",
+    "cost_usd": 8.560248,
+    "ended_at": "2026-12-05T19:39:06.215Z",
+    "host": "franz-optiplex-7050",
+    "id": "7d0789bf-713b-4720-bad7-ca0c273ab941",
+    "messages": 124,
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "output_tokens": 118401,
+    "parent": null,
+    "prs": [],
+    "started_at": "2026-12-05T18:06:35.232Z",
+    "title": "Agentsview-hostname branch"
+  }
+]

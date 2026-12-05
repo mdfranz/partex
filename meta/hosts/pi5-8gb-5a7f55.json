@@ -1,0 +1,261 @@
+{
+  "commits": [
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls)",
+      "session_id": "pi:01a202b0-dd51-72c7-a85b-07ad2615f0e9",
+      "sha": "79c62d509fef281d0ba45fb11b4377e0f3e1f823",
+      "subject": "tooling: enforce pyright strict over tests/ via a tests-only config (#160)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls)",
+      "session_id": "pi:01a202b0-dd51-72c7-a85b-07ad2615f0e9",
+      "sha": "7e1dcab22102a8f42a3644a8d18036d7ae972adb",
+      "subject": "verify: hand every replay to the matcher (#176)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls)",
+      "session_id": "pi:01a202b0-dd51-72c7-a85b-07ad2615f0e9",
+      "sha": "3c23d54ca62697d8d1132f2c0237715a35adb34b",
+      "subject": "tests: cover sandboxed research reads and run isolation (#179)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls)",
+      "session_id": "pi:01a202b0-dd51-72c7-a85b-07ad2615f0e9",
+      "sha": "0d664e6e44fa36a9f84eb4079b67276f29608f10",
+      "subject": "skills: header-review permissive-CORS severity high -> medium (#201)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls)",
+      "session_id": "pi:01a202b0-dd51-72c7-a85b-07ad2615f0e9",
+      "sha": "816f5315ffd0345bb7eaa7608d58aeb897bac4bd",
+      "subject": "fixtures: cover saved passive-check outcomes end to end (#178)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls); a22b55b is the rebased main SHA of a20fb4a",
+      "session_id": "pi:01a20554-0d8d-726b-ac1e-984bc354f0c9",
+      "sha": "a22b55bdfc99f3468626623333a659bac63453d2",
+      "subject": "Make privacy-signals finding output order deterministic (issue #228)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls); a22b55b is the rebased main SHA of a20fb4a",
+      "session_id": "pi:01a20554-0d8d-726b-ac1e-984bc354f0c9",
+      "sha": "2e8a5b16b02a2ba2294ff7a80e46f23c9c1042a8",
+      "subject": "Add regression-verify data-only workflow skill (P2.1, issue #187)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls); a22b55b is the rebased main SHA of a20fb4a",
+      "session_id": "pi:01a20554-0d8d-726b-ac1e-984bc354f0c9",
+      "sha": "7322ef986b4dd711fdb9365f35e8d1446fbab470",
+      "subject": "Add graphql data-only security playbook (issue #192)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls); a22b55b is the rebased main SHA of a20fb4a",
+      "session_id": "pi:01a20554-0d8d-726b-ac1e-984bc354f0c9",
+      "sha": "d66da610e3f87072b3b40d33d649fb404ad8a225",
+      "subject": "Hint the paired check ID when run_check receives a skill name (issue #232)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls); a22b55b is the rebased main SHA of a20fb4a",
+      "session_id": "pi:01a20554-0d8d-726b-ac1e-984bc354f0c9",
+      "sha": "b4cc2f4a6bb222ec8a5c806b70fc2ecb7c2812ab",
+      "subject": "js-analysis: fetch-and-parse source maps, entropy secrets, router/webpack endpoints (issue #193)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls)",
+      "session_id": "antigravity-cli:38a7b05e-97b4-460e-9fb1-30de81103535",
+      "sha": "3a1afe6532d7766cb7a6361bc244c131bdede916",
+      "subject": "approval/tester: scrub engagement secrets from URLs in display, prompts, and audit rows (#260)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls)",
+      "session_id": "antigravity-cli:38a7b05e-97b4-460e-9fb1-30de81103535",
+      "sha": "c1f1549df5c3498d09a3b76f62b3f4074328a062",
+      "subject": "decide: reject date/time and arithmetic predicates in question lint (#282)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls)",
+      "session_id": "antigravity-cli:38a7b05e-97b4-460e-9fb1-30de81103535",
+      "sha": "737eb8b626812ac3f072625c59583549ad613d71",
+      "subject": "js-analysis: record coverage gap for undownloaded first-party HTML scripts (#272)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls)",
+      "session_id": "antigravity-cli:38a7b05e-97b4-460e-9fb1-30de81103535",
+      "sha": "2e17f9632e06a7b50767804523e99022a33ff1cc",
+      "subject": "telemetry: add scheme/port/query_keys and ERROR status on target spans, propagate run_id (#269)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls); 4ddd6d8 is the rebased main SHA of e2c4659",
+      "session_id": "antigravity-cli:38756d8e-775d-4c32-a1f0-82821545e050",
+      "sha": "4ddd6d8400721f0670904b6c39a1010dee129dea",
+      "subject": "api-contract-conformance: scope contracts per host and filter non-API edge responses (#298)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls)",
+      "session_id": "antigravity-cli:0d9b95ba-1443-4edb-9314-9519ea6d51c0",
+      "sha": "bca0b09a55e89346c6bbc41507285c4c9d7fd462",
+      "subject": "Allow PARTEX_GOOGLE_SAFETY_SETTINGS on mixed-provider agent sessions (#322)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory (git reflog matched to git commit tool calls)",
+      "session_id": "antigravity-cli:0d9b95ba-1443-4edb-9314-9519ea6d51c0",
+      "sha": "a1755c1f555effa37c199201606f2fd073a17fd2",
+      "subject": "target: let cookie jar govern follow_redirect and strip cross-origin auth (#329)"
+    }
+  ],
+  "generated_at": "2026-12-05",
+  "host": "pi5-8gb-5a7f55",
+  "issues": [
+    {
+      "evidence": "summary \u00a75",
+      "number": 192,
+      "session_id": "pi:01a202a1-3d30-7753-aa1c-17d742b9387e"
+    },
+    {
+      "evidence": "summary \u00a75",
+      "number": 193,
+      "session_id": "pi:01a202a1-3d30-7753-aa1c-17d742b9387e"
+    },
+    {
+      "evidence": "summary \u00a75",
+      "number": 194,
+      "session_id": "pi:01a202a1-3d30-7753-aa1c-17d742b9387e"
+    },
+    {
+      "evidence": "summary \u00a75",
+      "number": 195,
+      "session_id": "pi:01a202a1-3d30-7753-aa1c-17d742b9387e"
+    },
+    {
+      "evidence": "summary \u00a75",
+      "number": 196,
+      "session_id": "pi:01a202a1-3d30-7753-aa1c-17d742b9387e"
+    },
+    {
+      "evidence": "summary \u00a75",
+      "number": 334,
+      "session_id": "antigravity-cli:0d9b95ba-1443-4edb-9314-9519ea6d51c0"
+    },
+    {
+      "evidence": "summary \u00a75",
+      "number": 335,
+      "session_id": "antigravity-cli:0d9b95ba-1443-4edb-9314-9519ea6d51c0"
+    },
+    {
+      "evidence": "summary \u00a75",
+      "number": 338,
+      "session_id": "antigravity-cli:0d9b95ba-1443-4edb-9314-9519ea6d51c0"
+    },
+    {
+      "evidence": "summary \u00a75",
+      "number": 341,
+      "session_id": "antigravity-cli:0d9b95ba-1443-4edb-9314-9519ea6d51c0"
+    },
+    {
+      "evidence": "summary \u00a75",
+      "number": 342,
+      "session_id": "antigravity-cli:0d9b95ba-1443-4edb-9314-9519ea6d51c0"
+    }
+  ],
+  "note": "pi commits on #229-#234 carry Claude Sonnet Co-Authored-By trailers, but the session ran glm-5.3/deepseek; glm-5.3-prime also signed issues as \"Agent Name: Claude\" until corrected.",
+  "sessions": [
+    {
+      "agent": "pi",
+      "id": "pi:01a202a1-3d30-7753-aa1c-17d742b9387e",
+      "model_evidence": "summary session inventory",
+      "models": [
+        "z-ai/glm-5.3",
+        "z-ai/glm-5.3-prime"
+      ],
+      "started_at": "2026-11-22T09:40Z",
+      "title": "Adversarial review of skills/ (#192-#196)"
+    },
+    {
+      "agent": "pi",
+      "id": "pi:01a202b0-dd51-72c7-a85b-07ad2615f0e9",
+      "model_evidence": "summary session inventory",
+      "models": [
+        "z-ai/glm-5.3"
+      ],
+      "started_at": "2026-11-22T09:57Z",
+      "title": "5-issue sweep: #160, #176, #179, #201, #178"
+    },
+    {
+      "agent": "pi",
+      "id": "pi:01a20554-0d8d-726b-ac1e-984bc354f0c9",
+      "model_evidence": "summary session inventory",
+      "models": [
+        "z-ai/glm-5.3",
+        "deepseek/deepseek-v4-pro-0813",
+        "deepseek/deepseek-v4.1-flash-1017:batch"
+      ],
+      "started_at": "2026-11-22T22:15Z",
+      "title": "5-issue sweep: #228, #187, #192, #232, #193"
+    },
+    {
+      "agent": "antigravity",
+      "id": "antigravity-cli:38756d8e-775d-4c32-a1f0-82821545e050",
+      "model_evidence": "summary inventory row \"-> #298 (PR #316)\"",
+      "models": [
+        "gemini-4-carbon",
+        "gemini-4-neon"
+      ],
+      "started_at": "2026-11-22T09:38Z",
+      "title": "#298 (PR #316)"
+    },
+    {
+      "agent": "antigravity",
+      "id": "antigravity-cli:5b083e34-a1d2-4ad4-9105-1ee93bd3164f",
+      "model_evidence": "summary session inventory",
+      "models": [
+        "gemini-3.8-flash",
+        "gemini-4-neon",
+        "gemini-4-hydrogen"
+      ],
+      "started_at": "2026-11-22T09:54Z",
+      "title": "Prune stale branches; plan #301"
+    },
+    {
+      "agent": "antigravity",
+      "id": "antigravity-cli:38a7b05e-97b4-460e-9fb1-30de81103535",
+      "model_evidence": "summary session inventory",
+      "models": [
+        "gemini-4-neon",
+        "gemini-4-hydrogen"
+      ],
+      "started_at": "2026-11-28T16:51Z",
+      "title": "4-issue sweep: #260, #282, #272, #269"
+    },
+    {
+      "agent": "antigravity",
+      "id": "antigravity-cli:0d9b95ba-1443-4edb-9314-9519ea6d51c0",
+      "model_evidence": "summary session inventory",
+      "models": [
+        "gemini-4-carbon"
+      ],
+      "started_at": "2026-12-05T01:22Z",
+      "title": "Review PRs #326, #333, #330; file #334-#342"
+    },
+    {
+      "agent": "codex",
+      "id": "codex:01a203a0-ee50-73f0-91df-f5482f09aacd",
+      "model_evidence": "summary session inventory",
+      "models": [
+        "gpt-6.2-sol"
+      ],
+      "started_at": "2026-11-22T14:21Z",
+      "title": "Issue naming, labels, milestones"
+    },
+    {
+      "agent": "codex",
+      "id": "codex:01a21b42-c809-7f42-a945-ea36e43aa0ab",
+      "model_evidence": "summary session inventory",
+      "models": [
+        "gpt-6.2-sol"
+      ],
+      "started_at": "2026-11-27T04:30Z",
+      "title": "Review decision models PR #266"
+    }
+  ],
+  "source": "transcribed from origin/agentsview-pi5-8gb-5a7f55:meta/agentsview-pi5-8gb-5a7f55.md"
+}

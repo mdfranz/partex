@@ -1,0 +1,2445 @@
+[
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-18T22:27:22Z",
+    "host": "hp-g2-32gb",
+    "issue": 1
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-18T22:34:03Z",
+    "host": "franz-optiplex-7050",
+    "issue": 1
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-18T22:51:29Z",
+    "host": "hp-g2-32gb",
+    "issue": 1
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-18T23:43:38Z",
+    "host": "hp-g2-32gb",
+    "issue": 1
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-18T23:47:13Z",
+    "host": "acer-cr516g",
+    "issue": 13
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-18T23:49:00Z",
+    "host": "acer-cr516g",
+    "issue": 14
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-18T23:49:38Z",
+    "host": "hp-g2-32gb",
+    "issue": 3
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-18T23:55:11Z",
+    "host": "opti3010-16gb",
+    "issue": 2
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T00:19:39Z",
+    "host": "franz-optiplex-7050",
+    "issue": 14
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T00:29:26Z",
+    "host": "franz-optiplex-7050",
+    "issue": 14
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T00:30:57Z",
+    "host": "franz-optiplex-7050",
+    "issue": 4
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-19T00:31:57Z",
+    "host": "hp-g2-32gb",
+    "issue": 6
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T00:31:57Z",
+    "host": "franz-optiplex-7050",
+    "issue": 4
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T00:32:35Z",
+    "host": "hp-g2-32gb",
+    "issue": 6
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T00:42:27Z",
+    "host": "franz-optiplex-7050",
+    "issue": 5
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T00:44:41Z",
+    "host": "hp-g2-32gb",
+    "issue": 11
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T00:45:08Z",
+    "host": "acer-cr516g",
+    "issue": 11
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T00:45:29Z",
+    "host": "acer-cr516g",
+    "issue": 11
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T00:50:38Z",
+    "host": "hp-g2-32gb",
+    "issue": 11
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T00:55:58Z",
+    "host": "hp-g2-32gb",
+    "issue": 20
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-19T00:57:56Z",
+    "host": "opti3010-16gb",
+    "issue": 7
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T00:58:35Z",
+    "host": "franz-optiplex-7050",
+    "issue": 8
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T01:00:31Z",
+    "host": "hp-g2-32gb",
+    "issue": 20
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T01:03:15Z",
+    "host": "hp-g2-32gb",
+    "issue": 23
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T01:06:19Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 35
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T01:06:20Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 37
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T01:06:21Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 38
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T01:06:23Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 39
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T01:10:17Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 39
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T01:10:21Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 8
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T01:10:22Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 35
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T01:11:06Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 39
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T01:14:52Z",
+    "host": "hp-g2-32gb",
+    "issue": 21
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T01:25:31Z",
+    "host": "hp-g2-32gb",
+    "issue": 44
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T01:49:44Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 9
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T01:56:10Z",
+    "host": "hp-g2-32gb",
+    "issue": 23
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T01:57:47Z",
+    "host": "hp-g2-32gb",
+    "issue": 22
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T02:04:24Z",
+    "host": "hp-g2-32gb",
+    "issue": 44
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T02:04:26Z",
+    "host": "hp-g2-32gb",
+    "issue": 22
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-19T02:12:56Z",
+    "host": "opti3010-16gb",
+    "issue": 10
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T02:56:52Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 49
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T03:09:22Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 50
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T03:21:50Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 50
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T03:32:40Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 36
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T03:37:57Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 37
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T03:46:50Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 54
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T09:46:55Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 57
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T10:03:47Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 57
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T13:46:51Z",
+    "host": "franz-optiplex-7050",
+    "issue": 25
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T13:54:26Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 60
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T13:57:52Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 61
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-19T19:28:08Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 64
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-19T19:39:41Z",
+    "host": "franz-optiplex-7050",
+    "issue": 65
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T20:28:13Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 64
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T20:28:58Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 64
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-19T23:14:34Z",
+    "host": "acer-cr516g",
+    "issue": 69
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-19T23:15:43Z",
+    "host": "franz-optiplex-7050",
+    "issue": 38
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-19T23:15:44Z",
+    "host": "franz-optiplex-7050",
+    "issue": 40
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-19T23:15:46Z",
+    "host": "franz-optiplex-7050",
+    "issue": 44
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-19T23:15:47Z",
+    "host": "franz-optiplex-7050",
+    "issue": 51
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-19T23:15:48Z",
+    "host": "franz-optiplex-7050",
+    "issue": 58
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T23:34:45Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 75
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-19T23:37:32Z",
+    "host": "opti3010-16gb",
+    "issue": 44
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-19T23:37:35Z",
+    "host": "opti3010-16gb",
+    "issue": 74
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T23:40:35Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 72
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T23:40:39Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 73
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-19T23:42:58Z",
+    "host": "hp-g2-32gb",
+    "issue": 28
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-19T23:45:02Z",
+    "host": "hp-g2-32gb",
+    "issue": 28
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-19T23:50:58Z",
+    "host": "hp-g2-32gb",
+    "issue": 28
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T23:53:11Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 77
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-19T23:57:43Z",
+    "host": "hp-g2-32gb",
+    "issue": 78
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-19T23:58:18Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 71
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T00:03:54Z",
+    "host": "hp-g2-32gb",
+    "issue": 80
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T00:10:49Z",
+    "host": "hp-g2-32gb",
+    "issue": 78
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-20T00:28:56Z",
+    "host": "opti3010-16gb",
+    "issue": 78
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-20T02:01:28Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 51
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-20T02:02:50Z",
+    "host": "hp-g2-32gb",
+    "issue": 52
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-20T02:02:50Z",
+    "host": "hp-g2-32gb",
+    "issue": 80
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-20T02:02:50Z",
+    "host": "hp-g2-32gb",
+    "issue": 38
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-20T02:06:15Z",
+    "host": "acer-cr516g",
+    "issue": 80
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T02:19:48Z",
+    "host": "hp-g2-32gb",
+    "issue": 38
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T02:19:49Z",
+    "host": "hp-g2-32gb",
+    "issue": 52
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T02:19:50Z",
+    "host": "hp-g2-32gb",
+    "issue": 80
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T02:19:51Z",
+    "host": "hp-g2-32gb",
+    "issue": 81
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-20T02:21:44Z",
+    "host": "opti3010-16gb",
+    "issue": 78
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T02:23:17Z",
+    "host": "hp-g2-32gb",
+    "issue": 91
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T02:29:00Z",
+    "host": "hp-g2-32gb",
+    "issue": 92
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T02:31:32Z",
+    "host": "hp-g2-32gb",
+    "issue": 91
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-20T02:43:59Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 53
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-20T02:50:13Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 92
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-20T02:57:33Z",
+    "host": "hp-g2-32gb",
+    "issue": 76
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T03:04:52Z",
+    "host": "hp-g2-32gb",
+    "issue": 76
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-20T03:14:35Z",
+    "host": "acer-cr516g",
+    "issue": 83
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-20T03:25:48Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 59
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-20T03:57:07Z",
+    "host": "acer-cr516g",
+    "issue": 100
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T04:01:24Z",
+    "host": "acer-cr516g",
+    "issue": 98
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T11:30:51Z",
+    "host": "acer-cr516g",
+    "issue": 99
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-20T11:33:13Z",
+    "host": "acer-cr516g",
+    "issue": 98
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-20T12:13:17Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 103
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-20T12:41:13Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 102
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-20T12:41:17Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 104
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T13:28:41Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 111
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T13:48:17Z",
+    "host": "hp-g2-32gb",
+    "issue": 109
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T14:46:55Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 115
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T15:27:46Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 65
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T15:27:47Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 117
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T15:27:48Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 116
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T15:36:35Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 112
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T15:37:25Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 111
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-21T16:23:35Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 65
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-21T16:23:36Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 116
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-21T16:23:37Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 117
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T16:42:39Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 65
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T16:49:48Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 117
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T16:54:21Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 111
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T16:58:25Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 121
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T17:14:06Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 122
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T17:55:13Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 113
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T17:58:32Z",
+    "host": "franz-optiplex-7050",
+    "issue": 128
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-21T18:19:21Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 132
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-21T18:19:21Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 133
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-21T18:19:21Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 134
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T18:20:53Z",
+    "host": "franz-optiplex-7050",
+    "issue": 125
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T18:28:04Z",
+    "host": "franz-optiplex-7050",
+    "issue": 126
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-21T19:01:53Z",
+    "host": "hp-g2-32gb",
+    "issue": 123
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-21T19:02:23Z",
+    "host": "hp-g2-32gb",
+    "issue": 123
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-21T19:07:25Z",
+    "host": "opti3010-16gb",
+    "issue": 130
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-21T19:07:28Z",
+    "host": "opti3010-16gb",
+    "issue": 129
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-21T19:09:00Z",
+    "host": "opti3010-16gb",
+    "issue": 130
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-21T19:09:01Z",
+    "host": "opti3010-16gb",
+    "issue": 129
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-21T19:11:17Z",
+    "host": "opti3010-16gb",
+    "issue": 127
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T20:12:18Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 113
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T20:13:15Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 113
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T20:20:34Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 111
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T20:29:34Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 24
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T20:31:38Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 144
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T20:46:05Z",
+    "host": "sandbox",
+    "issue": 143
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T20:46:12Z",
+    "host": "sandbox",
+    "issue": 142
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T21:29:05Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 111
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T21:29:29Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 146
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T21:32:38Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 140
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T21:32:42Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 141
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T21:37:28Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 135
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T21:44:46Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 135
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T21:50:05Z",
+    "host": "sandbox",
+    "issue": 147
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T21:50:18Z",
+    "host": "sandbox",
+    "issue": 148
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T22:29:03Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 101
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T22:33:27Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 40
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T22:38:23Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 155
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-21T22:38:31Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 162
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-21T22:46:36Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 162
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T22:50:01Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 163
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-21T22:54:34Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 65
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-21T22:57:11Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 27
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T22:59:29Z",
+    "host": "sandbox",
+    "issue": 153
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-21T23:01:33Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 58
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-21T23:47:09Z",
+    "host": "sandbox",
+    "issue": 156
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-21T23:50:10Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 27
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-22T00:46:38Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 27
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T01:18:45Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 166
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T01:42:22Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 173
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T01:42:23Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 174
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T01:42:24Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 175
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T01:42:25Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 116
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T01:42:26Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 117
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-22T01:47:37Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 169
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-22T01:49:58Z",
+    "host": "sandbox",
+    "issue": 117
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-22T01:51:04Z",
+    "host": "sandbox",
+    "issue": 116
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-22T01:52:34Z",
+    "host": "sandbox",
+    "issue": 173
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-22T01:52:41Z",
+    "host": "sandbox",
+    "issue": 174
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-22T01:52:54Z",
+    "host": "sandbox",
+    "issue": 175
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-22T02:25:48Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 181
+  },
+  {
+    "agent": "pi",
+    "agent_model": "z-ai/glm-5.3-prime",
+    "at": "2026-11-22T09:49:54Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 173
+  },
+  {
+    "agent": "pi",
+    "agent_model": "z-ai/glm-5.3-prime",
+    "at": "2026-11-22T09:49:54Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 174
+  },
+  {
+    "agent": "pi",
+    "agent_model": null,
+    "at": "2026-11-22T10:04:36Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 160
+  },
+  {
+    "agent": "pi",
+    "agent_model": null,
+    "at": "2026-11-22T10:17:58Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 160
+  },
+  {
+    "agent": "pi",
+    "agent_model": null,
+    "at": "2026-11-22T10:23:48Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 176
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T10:26:29Z",
+    "host": "hp-crx360",
+    "issue": 186
+  },
+  {
+    "agent": "pi",
+    "agent_model": null,
+    "at": "2026-11-22T10:29:11Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 176
+  },
+  {
+    "agent": "pi",
+    "agent_model": null,
+    "at": "2026-11-22T10:31:09Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 179
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T10:31:10Z",
+    "host": "hp-crx360",
+    "issue": 177
+  },
+  {
+    "agent": "pi",
+    "agent_model": null,
+    "at": "2026-11-22T10:38:49Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 179
+  },
+  {
+    "agent": "pi",
+    "agent_model": null,
+    "at": "2026-11-22T10:39:47Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 201
+  },
+  {
+    "agent": "pi",
+    "agent_model": null,
+    "at": "2026-11-22T10:40:23Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 178
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-22T10:44:51Z",
+    "host": "hp-g2-32gb",
+    "issue": 201
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-22T10:44:52Z",
+    "host": "hp-g2-32gb",
+    "issue": 204
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-22T10:44:53Z",
+    "host": "hp-g2-32gb",
+    "issue": 205
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-22T10:44:53Z",
+    "host": "hp-g2-32gb",
+    "issue": 206
+  },
+  {
+    "agent": "pi",
+    "agent_model": null,
+    "at": "2026-11-22T10:46:01Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 178
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T15:12:59Z",
+    "host": "hp-crx360",
+    "issue": 191
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-22T18:23:13Z",
+    "host": "hp-g2-32gb",
+    "issue": 215
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-22T18:27:03Z",
+    "host": "hp-g2-32gb",
+    "issue": 215
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-22T18:58:11Z",
+    "host": "hp-g2-32gb",
+    "issue": 218
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-22T18:58:58Z",
+    "host": "hp-g2-32gb",
+    "issue": 218
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-22T19:07:23Z",
+    "host": "hp-g2-32gb",
+    "issue": 218
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T21:25:50Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 185
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-22T21:26:28Z",
+    "host": "hp-g2-32gb",
+    "issue": 218
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T21:42:51Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 222
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-22T21:52:52Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 224
+  },
+  {
+    "agent": "pi",
+    "agent_model": "claude (unspecified)",
+    "at": "2026-11-22T22:16:55Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 228
+  },
+  {
+    "agent": "pi",
+    "agent_model": "claude (unspecified)",
+    "at": "2026-11-22T22:22:57Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 187
+  },
+  {
+    "agent": "pi",
+    "agent_model": "claude (unspecified)",
+    "at": "2026-11-22T22:37:13Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 192
+  },
+  {
+    "agent": "pi",
+    "agent_model": "claude (unspecified)",
+    "at": "2026-11-22T23:05:31Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 232
+  },
+  {
+    "agent": "pi",
+    "agent_model": "claude (unspecified)",
+    "at": "2026-11-22T23:20:11Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 193
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-22T23:34:35Z",
+    "host": "sandbox",
+    "issue": 231
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-23T00:04:24Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 234
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:23:55Z",
+    "host": "hp-g2-32gb",
+    "issue": 184
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:23:55Z",
+    "host": "hp-g2-32gb",
+    "issue": 175
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:23:55Z",
+    "host": "hp-g2-32gb",
+    "issue": 183
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:23:59Z",
+    "host": "hp-g2-32gb",
+    "issue": 209
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:23:59Z",
+    "host": "hp-g2-32gb",
+    "issue": 110
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:23:59Z",
+    "host": "hp-g2-32gb",
+    "issue": 210
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:24:02Z",
+    "host": "hp-g2-32gb",
+    "issue": 194
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:24:02Z",
+    "host": "hp-g2-32gb",
+    "issue": 157
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:24:02Z",
+    "host": "hp-g2-32gb",
+    "issue": 26
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:24:07Z",
+    "host": "hp-g2-32gb",
+    "issue": 211
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:24:07Z",
+    "host": "hp-g2-32gb",
+    "issue": 219
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:24:07Z",
+    "host": "hp-g2-32gb",
+    "issue": 170
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-23T01:29:33Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 238
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:30:23Z",
+    "host": "hp-g2-32gb",
+    "issue": 172
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:31:21Z",
+    "host": "hp-g2-32gb",
+    "issue": 239
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:31:22Z",
+    "host": "hp-g2-32gb",
+    "issue": 240
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-23T01:32:17Z",
+    "host": "hp-g2-32gb",
+    "issue": 172
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-23T01:42:34Z",
+    "host": "hp-g2-32gb",
+    "issue": 173
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-23T02:06:09Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 242
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-23T03:06:34Z",
+    "host": "hp-g2-32gb",
+    "issue": 245
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-23T03:13:11Z",
+    "host": "hp-g2-32gb",
+    "issue": 246
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-23T23:15:53Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 251
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-23T23:28:52Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 209
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-24T13:11:56Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 255
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-24T15:14:25Z",
+    "host": "hp-crx360",
+    "issue": 255
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T01:31:47Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 256
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T01:31:48Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 257
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T01:31:49Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 258
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T01:31:50Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 259
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T01:31:56Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 213
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T01:31:57Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 249
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T01:31:58Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 184
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T01:31:59Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 194
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T01:32:00Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 214
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T01:32:01Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 117
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-27T03:16:33Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 260
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-27T03:16:40Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 256
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-27T03:16:46Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 258
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-27T03:16:46Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 257
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-27T03:16:51Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 259
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-27T03:16:52Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 261
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-27T03:16:57Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 263
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-27T03:16:57Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 262
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T04:05:28Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 256
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T04:31:40Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 256
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-11-27T04:35:18Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 256
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T04:47:10Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 256
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T05:19:09Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 257
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T05:19:18Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 258
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T05:19:26Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 259
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T05:19:34Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 261
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T05:19:46Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 262
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-27T05:20:58Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 263
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:11:36Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 238
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:11:37Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 249
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:11:39Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 129
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:11:40Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 224
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:11:40Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 221
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:12:59Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 267
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:13:03Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 268
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:34:05Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 269
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:34:06Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 270
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:34:07Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 129
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:56:31Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 258
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:56:32Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 219
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:56:34Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 124
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:56:35Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 271
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:56:36Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 249
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-27T16:56:37Z",
+    "host": "m4-mini-24gbi.local",
+    "issue": 214
+  },
+  {
+    "agent": "opencode",
+    "agent_model": "kimi-k3",
+    "at": "2026-11-27T17:43:42Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 258
+  },
+  {
+    "agent": "opencode",
+    "agent_model": "kimi-k3",
+    "at": "2026-11-27T18:00:35Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 266
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-28T16:54:44Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 260
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-28T19:14:52Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 282
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-28T19:22:10Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 284
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-28T23:59:09Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 272
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-29T00:11:57Z",
+    "host": "hp-g2-32gb",
+    "issue": 227
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-29T02:11:49Z",
+    "host": "acer-cr516g",
+    "issue": 285
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-29T02:13:13Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 269
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-29T02:15:40Z",
+    "host": "acer-cr516g",
+    "issue": 284
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-29T02:15:41Z",
+    "host": "acer-cr516g",
+    "issue": 260
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-29T02:16:14Z",
+    "host": "hp-g2-32gb",
+    "issue": 239
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-29T02:20:26Z",
+    "host": "acer-cr516g",
+    "issue": 254
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-29T02:26:39Z",
+    "host": "acer-cr516g",
+    "issue": 286
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-29T02:29:19Z",
+    "host": "hp-g2-32gb",
+    "issue": 270
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-29T02:30:03Z",
+    "host": "acer-cr516g",
+    "issue": 287
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-29T02:36:13Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 221
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-29T02:38:13Z",
+    "host": "acer-cr516g",
+    "issue": 289
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-29T02:46:14Z",
+    "host": "acer-cr516g",
+    "issue": 290
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-29T02:49:26Z",
+    "host": "hp-g2-32gb",
+    "issue": 273
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-29T16:46:33Z",
+    "host": "franz-optiplex-7050",
+    "issue": 293
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-29T16:52:18Z",
+    "host": "franz-optiplex-7050",
+    "issue": 294
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-29T16:57:44Z",
+    "host": "franz-optiplex-7050",
+    "issue": 293
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-29T18:10:56Z",
+    "host": "franz-optiplex-7050",
+    "issue": 294
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-29T18:14:59Z",
+    "host": "franz-optiplex-7050",
+    "issue": 304
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-29T19:32:10Z",
+    "host": "franz-optiplex-7050",
+    "issue": 302
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-29T21:19:44Z",
+    "host": "franz-optiplex-7050",
+    "issue": 306
+  },
+  {
+    "agent": "opencode",
+    "agent_model": null,
+    "at": "2026-11-30T01:13:10Z",
+    "host": "franz-optiplex-7050",
+    "issue": 306
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-30T01:33:01Z",
+    "host": "acer-cr516g",
+    "issue": 307
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-30T01:34:52Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 298
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-11-30T01:53:32Z",
+    "host": "acer-cr516g",
+    "issue": 312
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-30T01:53:37Z",
+    "host": "hp-g2-32gb",
+    "issue": 300
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-11-30T02:02:49Z",
+    "host": "acer-cr516g",
+    "issue": 313
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-11-30T02:08:06Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 298
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-12-05T01:07:13Z",
+    "host": "hp-g2-32gb",
+    "issue": 295
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T01:12:35Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 321
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T01:12:41Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 322
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T01:12:45Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 323
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-12-05T01:14:41Z",
+    "host": "hp-g2-32gb",
+    "issue": 288
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T01:16:09Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 321
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T01:22:44Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 319
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T01:29:46Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 329
+  },
+  {
+    "agent": null,
+    "agent_model": null,
+    "at": "2026-12-05T01:33:51Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 327
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T01:40:16Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 292
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T01:40:20Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 291
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T01:43:36Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 275
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-12-05T01:43:50Z",
+    "host": "hp-g2-32gb",
+    "issue": 314
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-12-05T02:00:01Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 326
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T02:02:38Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 183
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T02:07:04Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 183
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T02:16:11Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 183
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T02:34:44Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 288
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T03:08:49Z",
+    "host": "acer-cr516g",
+    "issue": 319
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T03:08:50Z",
+    "host": "acer-cr516g",
+    "issue": 327
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-12-05T03:23:39Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 335
+  },
+  {
+    "agent": "antigravity",
+    "agent_model": null,
+    "at": "2026-12-05T03:25:32Z",
+    "host": "pi5-8gb-5a7f55",
+    "issue": 330
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T13:39:23Z",
+    "host": "acer-cr516g",
+    "issue": 271
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T13:39:28Z",
+    "host": "acer-cr516g",
+    "issue": 334
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T13:42:32Z",
+    "host": "acer-cr516g",
+    "issue": 345
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T14:00:58Z",
+    "host": "acer-cr516g",
+    "issue": 346
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T14:01:02Z",
+    "host": "acer-cr516g",
+    "issue": 347
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T14:01:06Z",
+    "host": "acer-cr516g",
+    "issue": 348
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T14:01:07Z",
+    "host": "acer-cr516g",
+    "issue": 238
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T14:10:15Z",
+    "host": "acer-cr516g",
+    "issue": 349
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T14:10:28Z",
+    "host": "acer-cr516g",
+    "issue": 349
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T15:27:55Z",
+    "host": "franz-mbp-2016-m5p",
+    "issue": 350
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-12-05T16:38:17Z",
+    "host": "opti3010-16gb",
+    "issue": 159
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-12-05T16:43:16Z",
+    "host": "opti3010-16gb",
+    "issue": 159
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-12-05T16:51:47Z",
+    "host": "opti3010-16gb",
+    "issue": 159
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T16:54:20Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 350
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-12-05T16:57:06Z",
+    "host": "opti3010-16gb",
+    "issue": 344
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-12-05T17:09:24Z",
+    "host": "opti3010-16gb",
+    "issue": 338
+  },
+  {
+    "agent": "codex",
+    "agent_model": null,
+    "at": "2026-12-05T17:20:57Z",
+    "host": "opti3010-16gb",
+    "issue": 320
+  },
+  {
+    "agent": "claude-code",
+    "agent_model": null,
+    "at": "2026-12-05T17:21:10Z",
+    "host": "lenovo-cr14p-arm",
+    "issue": 352
+  }
+]

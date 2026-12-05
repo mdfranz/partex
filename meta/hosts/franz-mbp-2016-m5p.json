@@ -1,0 +1,798 @@
+{
+  "commits": [
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR43",
+      "sha": "8dcc39b753eecd8674c72445a357e703b3e366f1",
+      "subject": "Contracts: list-of-pair headers, finding subject, async ActiveCheck, PARTEX_ creds (#39)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR46",
+      "sha": "1f7224e0ab7e1e63d4af5aaf19bbf9e441fe44ac",
+      "subject": "CLI: review, runs, show, checks; exit codes, DB path, --logfire (#9)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR50",
+      "sha": "f89a13f38b6fbadc4cc7d1d9e6397d46779979d3",
+      "subject": "partex chat <run-id>: read-only reviewer over a saved run, gateway routing (#49)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR50",
+      "sha": "db34114df99420051a37cf55d5a18e226bb5ef20",
+      "subject": "partex chat: open with a briefing of the run (#49)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR50",
+      "sha": "54982896d3d49500b62ff607b341800c0fcbcbd1",
+      "subject": "partex chat: pause on the briefing before CLAI2 takes the screen (#49)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR50",
+      "sha": "4ea90f2ba53e063c3786f743d22e41c60ee3e05d",
+      "subject": "partex chat: list_evidence tool; pin CLAI2 settings (no Code Mode, agent's model) (#49)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR55",
+      "sha": "c3f2a77c8b643131efcf201e2e8406173053d45b",
+      "subject": "Scope matching: segment boundaries, more path interpretations, refuse double encoding (#36)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR56",
+      "sha": "b81025487b5d590cdb0e53aee65277bd1ecd93fd",
+      "subject": "Target capture: cap response bodies, body notes, mark target-issued cookies secret (#37)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR57",
+      "sha": "a7b8fe36b2bf0b1f7898a371cd75897bf60cf859",
+      "subject": "partex agent: iterative operator-directed probes from CLAI2, GET-only first slice (#54)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR57",
+      "sha": "d63148f538ecb5f87dee2379c85c4139922d6654",
+      "subject": "partex agent/chat: instruct terse, answer-first replies (#54)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR57",
+      "sha": "f28786881ac5de888d9c2418c63a98a452934cbd",
+      "subject": "partex agent: record llm_usage and audit read tools locally (#54)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR62",
+      "sha": "85b6f1ce6dbcdc682898a18c00810c5b99c629a8",
+      "subject": "partex report: cross-run rollup + llm_usage in show (#61)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR63",
+      "sha": "f0ffc304eb12e08868bf486be3037f3722b54405",
+      "subject": "Replace top-level allowlist with specific ignores; ignore local SQLite DBs; add probe.sh (#54)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR63",
+      "sha": "9bb4f350debd76bb8fcca35f7c31d9955e16c37a",
+      "subject": "Update PLAN.md (#54)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR63",
+      "sha": "d466064e0087750f3aecb539d68775a2b2fd9a98",
+      "subject": "Expose earlier same-target runs to agent/chat via list_runs; fix probe.sh on macOS (#54)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR66",
+      "sha": "40e0cf04a92613fc24c043b4d59fd2d653530131",
+      "subject": "probe.sh: command-line flags, authorization prompt, --resume (latest run)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR67",
+      "sha": "6d53c295c24dd93ce3d6a1461f4eb41d49487b65",
+      "subject": "Log spans to a local JSONL file by default for live/model commands (PLAN \u00a711.1)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR68",
+      "sha": "5301dd0029ef7a82e1470de884d391383df405f2",
+      "subject": "agent: operator-confirmed /scope add in a live session (#64)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR70",
+      "sha": "ab0a5d08d3a62eb6544d3ec5bdc5f3dd1e04bb8f",
+      "subject": "Rename probe.sh to partex.sh; add list command for saved runs"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR70",
+      "sha": "d59c754c27b01b1a5723629bfb3a8d6301e868d3",
+      "subject": "partex.sh: no Gateway route or Gateway key for full model strings (openai:...)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR75",
+      "sha": "58ad1e647ccef68364d3b1594c8da1989fede2f3",
+      "subject": "js-analysis: address review of #75"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR77",
+      "sha": "fd02f3da5e602a4c803c37e38f717aaabb3b5edb",
+      "subject": "Scope confirm: persist snapshot and audit atomically, fix loopback test; partex.sh list from any directory (#72, #73)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR77",
+      "sha": "27ba7128a25794e624a5c46f2dbafdca8b06de9b",
+      "subject": "CLAUDE.md: allow bundling small unrelated issues in one PR"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR82",
+      "sha": "d673d8e8155ae46350c5c43b57f9a54676742ef3",
+      "subject": "Opt-in acceptance of invalid TLS certificates (--insecure, tls.verify=false), recorded on the run (#71)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR82",
+      "sha": "aedaa38b0afad3d3ce9195c16c9ea08d2eb32952",
+      "subject": "Merge main; make the strict-TLS test message portable (macOS and Linux OpenSSL wording) (#71)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR85",
+      "sha": "69f0543bebe6c4a6baebdf4cf176ac0322868a78",
+      "subject": "partex sandboxes: detect which sandboxes this host can run (#84)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR87",
+      "sha": "b615ae147a75c7624bea30d8e406ad7f0d60e8d0",
+      "subject": "CI: run on Linux x86_64 and macOS; short path for the unix-socket test (#86)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR89",
+      "sha": "ad510dce21b6bc4980611f4d700c5cc2006d18f3",
+      "subject": "agent: operator-only /report and /secrets exports (#88)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR90",
+      "sha": "e93e294b6b8b87aa126595ab8bfcc7b0722a406d",
+      "subject": "Live runs: run passive checks over captured evidence in partex test and agent (#51)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR94",
+      "sha": "6338ff1ea98d92129a8287281e5a7fc5a1564046",
+      "subject": "version-disclosure: detect catch-all routes and record error pages as not exercised (#53)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR97",
+      "sha": "98dcb88729ffb9bf2c45fc34e2aca9e8064b8b73",
+      "subject": "Report: print coverage outcome and reason (was reading a nonexistent status field) (#88)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR99",
+      "sha": "fabe88a6332aed63f2df821607c6b8c9dcae1a7f",
+      "subject": "Agents: offer skills as deferred capabilities (load_capability) (#59)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR105",
+      "sha": "fee30a8fac4637c123e88abcea7811775e5b4d6d",
+      "subject": "agent: add Monty run_code guidance to the tester prompt (#103)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR106",
+      "sha": "37953cb2af98e77064fbd12746d618ff1c411563",
+      "subject": "agent: save_report host tool; turn off CLAI2's session namer (#104, #102)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:opencode:PR120",
+      "sha": "bc77088dcc71e4ff4bc5e5f242ee0b9bb6b38bc5",
+      "subject": "PLAN: engagement method policy, write budget, shared approval primitive (#119)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR122",
+      "sha": "8def11ba3dde81756426eb5a7c8a3ca14a440704",
+      "subject": "scope: authorized-URLs file (exact URL allowlist) for test/agent and partex.sh (#121)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR122",
+      "sha": "a1f0aaa812c83eda5bd7a1c50313b65ddca19b2e",
+      "subject": "partex.sh: -u makes <target-url> optional; resolve a relative URLs file before the cd (#121)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR122",
+      "sha": "7ead7eb3207b2041f4ebc83351dde6d7c96b5ba2",
+      "subject": "scope: URL list entries without a port cover 80 and 443 (#121)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR122",
+      "sha": "5a64bca2d65e9ec7be6d03a0ca58cf2cab37e2ba",
+      "subject": "scope: typed denials, rule-specific advice, and /scope add <url> with a URL list (#121)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR122",
+      "sha": "cf5132fad55af4e8abb992ec779d9bde47b30389",
+      "subject": "scope: --recursive treats every URL in the URLs file as a path prefix (#121)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR142",
+      "sha": "0e9b0c9d0c77f07a9d208ce9f9401672987b54e4",
+      "subject": "storage/agent: persist web_search research in SQLite (web_research, schema v3) (#113)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:codex:PR148",
+      "sha": "46dda27702c0ed5a97744c95e99b6a9bfa6f454b",
+      "subject": "Use a shared Partex state directory"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:codex:PR148",
+      "sha": "7a6d5fcecaacbf1fc44f1fef9068f0b8a08830bd",
+      "subject": "Isolate Partex chat history and test state"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR149",
+      "sha": "36e823f8dbfab18d39956f770986d5035b769dd7",
+      "subject": "header-security: cap listed URLs per grouped finding (#140); partex reports: neutralize terminal controls on a TTY (#141)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:antigravity:PR151",
+      "sha": "8b2f608612b98f11f5881fb8bfa5d508faa31042",
+      "subject": "S1: add OpenAPI subset resolver, api-contract-conformance check, and skill updates (#24)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:opencode:PR163",
+      "sha": "6ac19287d0bf75498efd7bf2076874d2adbac6ae",
+      "subject": "PLAN \u00a715: mark #53/#76 (M3) and #83/#59/#88 (M5) landed; snapshot reflects main (#162)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:antigravity:PR164",
+      "sha": "795204394cb7edda1e7dae5c6449050fda45fea0",
+      "subject": "api-inventory: register live-captured OpenAPI 3.0/3.1 specs as ConfigEvidence (#155)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:codex:PR168",
+      "sha": "00da03764922f50198d56e72c601dfe712927b47",
+      "subject": "Trace scoped target requests with the run ID (#58)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:opencode:PR169",
+      "sha": "714c47f8e1074abbb288f942c90a4600be23570c",
+      "subject": "authz-boundary check: BOLA/BFLA role-pair probing (#27)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:opencode:PR169",
+      "sha": "eeb416d742038d2d79b159adc6c4d3b4c1da8c1e",
+      "subject": "authz-boundary: review fixes \u2014 deterministic verify lead, safe-method gate, token id match"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR251",
+      "sha": "4a137abfa863eff3571692c35ae4b499264e00cb",
+      "subject": "budget: -n 0 means unlimited requests (max_rps still paces)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR251",
+      "sha": "ed0169a9b4d55529b3e5f3d3f19c5dae40063d1d",
+      "subject": "partex.sh: add --logfire to opt into remote trace export"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR251",
+      "sha": "a54855a7b035b0a787c66c8e8737cb61ef3c11ee",
+      "subject": "agent_adapter: close two prompt gaps seen in traces"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR251",
+      "sha": "a322198ff84579353d93d94e804cfee85a4f319f",
+      "subject": "agent: per-prompt turn limit in partex.sh (-L, default 40) and a pacing rule"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR251",
+      "sha": "97b154dd8989fffa3bf55601f9a746e34cc405ec",
+      "subject": "telemetry: keep model and tool content out of Logfire's default scrubber"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR251",
+      "sha": "3c12cbce67afe07765706347069a423277eface0",
+      "subject": "agent: --thinking sets the tester model's reasoning effort (partex.sh -T)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR251",
+      "sha": "3b9e1f03be08c1be9809effa974122bc75c99dd7",
+      "subject": "agent_adapter: nudge the tester when it repeats itself (DetectLoops)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR251",
+      "sha": "22d0d66b9d5fb6185140b097ba7d1dc2e971a5f0",
+      "subject": "models: max_requests must be an integer, so false no longer means unlimited"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:unmerged-2026-11-23",
+      "sha": "370d992d1d42f9dd4e2d33fba5b62fd92e0f8887",
+      "subject": "agent_adapter: attach Caching, RetryOnModelErrors and RepairToolArguments (#209)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR254",
+      "sha": "28baaba51463375f5809560a265b1e0da22c5f9a",
+      "subject": "partex.sh: --resume continues testing; --read-only keeps the chat-only mode (#253)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:codex:PR283",
+      "sha": "f3f176269170363438c6f78898deeff703d4359f",
+      "subject": "docs: add evidence-based architecture review"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR284",
+      "sha": "79417d184cce51b52d5242f04e204acdac108be6",
+      "subject": "approval: match secrets in any per-character URL encoding (#260)"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR318",
+      "sha": "b361ae06d96ded196ae5e8664c16eeb55e8d266a",
+      "subject": "Migrate type checking from pyright to ty"
+    },
+    {
+      "evidence": "summary \u00a73: git commit tool call matched by subject and time",
+      "session_id": "franz-mbp-2016-m5p:claude-code:PR318",
+      "sha": "2e8725584573bf719d56d169f85e5279a64b55f1",
+      "subject": "Upgrade locked dependencies within the 2-day cool-off"
+    }
+  ],
+  "generated_at": "2026-12-05",
+  "host": "franz-mbp-2016-m5p",
+  "note": "The summary publishes no session ids; one pseudo-session per PR row and agent. Rows listing two models keep both; #251 lists only its first 8 commits.",
+  "sessions": [
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR43",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-opus-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "Contracts: list-of-pair headers, finding subject, async ActiveCheck, PARTEX_ cre"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR46",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-opus-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "CLI: review, runs, show, checks; exit codes, DB path, --logfire (#9)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR50",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-opus-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "partex chat <run-id>: read-only reviewer + gateway model routing (#49)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR55",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-opus-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "Scope matching: segment boundaries, all path interpretations, refuse double enco"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR56",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-opus-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "Target capture: cap response bodies, body notes, mark target-issued cookies secr"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR57",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit (row lists several; per-commit model not given)",
+      "models": [
+        "claude-opus-4-8",
+        "claude-opus-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "partex agent: iterative operator-directed probes from CLAI2 (GET-only first slic"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR62",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-opus-4-8"
+      ],
+      "started_at": "2026-11-19",
+      "title": "partex report: cross-run rollup (findings, model spend, tool audit) + llm_usage "
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR63",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "partex agent: iterative operator-directed probes (#54)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR66",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "probe.sh: flags, authorization prompt, --resume"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR67",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "Log spans to a local JSONL file by default (PLAN \u00a711.1)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR68",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "agent: operator-confirmed /scope add in a live session (#64)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR70",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "Rename probe.sh to partex.sh; add list command"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR75",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "feat: full JS download and tree-sitter js-analysis check (#69)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR77",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-19",
+      "title": "Scope confirm: atomic persistence + hermetic test; partex.sh list from any direc"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR82",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-20",
+      "title": "Opt-in acceptance of invalid TLS certificates (--insecure), recorded on the run "
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR85",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-20",
+      "title": "partex sandboxes: detect which sandboxes this host can run (#84)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR87",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-20",
+      "title": "CI: run on Linux x86_64 and macOS; fix macOS socket-path test (#86)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR89",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-20",
+      "title": "agent: operator-only /report and /secrets exports (#88)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR90",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-20",
+      "title": "Live runs: run passive checks over captured evidence (#51)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR94",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-20",
+      "title": "version-disclosure: detect catch-all routes; record error pages as not exercised"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR97",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-20",
+      "title": "Fix /report crashing on coverage entries (#96)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR99",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-20",
+      "title": "Agents: offer skills as deferred capabilities (#59)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR105",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-20",
+      "title": "agent: add Monty run_code guidance to the tester prompt (#103)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR106",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-20",
+      "title": "agent: save_report host tool + turn off CLAI2 session namer (#104, #102)"
+    },
+    {
+      "agent": "opencode",
+      "id": "franz-mbp-2016-m5p:opencode:PR120",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "kimi-k3"
+      ],
+      "started_at": "2026-11-21",
+      "title": "PLAN: engagement method policy, write budget, and shared approval primitive"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR122",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-21",
+      "title": "scope: authorized-URLs file (exact URL allowlist)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR142",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-opus-5-5"
+      ],
+      "started_at": "2026-11-21",
+      "title": "storage/agent: persist web_search research in SQLite (web_research, schema v3)"
+    },
+    {
+      "agent": "codex",
+      "id": "franz-mbp-2016-m5p:codex:PR148",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit (row lists several; per-commit model not given)",
+      "models": [
+        "gpt-6-luna",
+        "gpt-6.2-sol"
+      ],
+      "started_at": "2026-11-21",
+      "title": "Use a shared Partex state directory"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR149",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-opus-5-5"
+      ],
+      "started_at": "2026-11-21",
+      "title": "header-security URL cap (#140); neutralize terminal controls in partex reports ("
+    },
+    {
+      "agent": "antigravity",
+      "id": "franz-mbp-2016-m5p:antigravity:PR151",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "gemini-4-carbon (medium)"
+      ],
+      "started_at": "2026-11-21",
+      "title": "S1: api-inventory \u2014 OpenAPI subset resolver and api-contract-conformance check"
+    },
+    {
+      "agent": "opencode",
+      "id": "franz-mbp-2016-m5p:opencode:PR163",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "deepseek-pro-latest"
+      ],
+      "started_at": "2026-11-21",
+      "title": "PLAN \u00a715: reconcile M3/M5 milestone status with landed work"
+    },
+    {
+      "agent": "antigravity",
+      "id": "franz-mbp-2016-m5p:antigravity:PR164",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "gemini-4-carbon (medium)"
+      ],
+      "started_at": "2026-11-21",
+      "title": "api-inventory: register live-captured OpenAPI specs as ConfigEvidence (#155)"
+    },
+    {
+      "agent": "codex",
+      "id": "franz-mbp-2016-m5p:codex:PR168",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit (row lists several; per-commit model not given)",
+      "models": [
+        "gpt-6-luna",
+        "gpt-6.2-sol"
+      ],
+      "started_at": "2026-11-21",
+      "title": "Trace scoped target requests with the run ID"
+    },
+    {
+      "agent": "opencode",
+      "id": "franz-mbp-2016-m5p:opencode:PR169",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit (row lists several; per-commit model not given)",
+      "models": [
+        "deepseek-pro-latest",
+        "glm-5.3"
+      ],
+      "started_at": "2026-11-22",
+      "title": "authz-boundary: BOLA/IDOR/BFLA role-pair probing (S2)"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR251",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-23",
+      "title": "Public-URL testing: unlimited requests, --logfire, turn limit, --thinking, loop "
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:unmerged-2026-11-23",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-23",
+      "title": "commits on unmerged/other branches"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR254",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-sonnet-5-5"
+      ],
+      "started_at": "2026-11-24",
+      "title": "partex.sh: --resume continues testing; --read-only for chat only (#253)"
+    },
+    {
+      "agent": "codex",
+      "id": "franz-mbp-2016-m5p:codex:PR283",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "gpt-6.2-sol"
+      ],
+      "started_at": "2026-11-27",
+      "title": "Document the evidence behind the operational architecture review"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR284",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-opus-5-5"
+      ],
+      "started_at": "2026-11-28",
+      "title": "approval: scrub engagement secrets from URLs in WriteAction display, audit rows,"
+    },
+    {
+      "agent": "claude-code",
+      "id": "franz-mbp-2016-m5p:claude-code:PR318",
+      "model_evidence": "summary \u00a73: model of the message that ran git commit",
+      "models": [
+        "claude-opus-5-5"
+      ],
+      "started_at": "2026-12-04",
+      "title": "Migrate type checking from pyright to ty; upgrade locked deps"
+    }
+  ],
+  "source": "transcribed from origin/agentsview-franz-mbp-2016-m5p:meta/agentsview-franz-mbp-2016-m5p.md"
+}

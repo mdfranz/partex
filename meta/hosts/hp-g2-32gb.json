@@ -1,0 +1,416 @@
+{
+  "commits": [
+    {
+      "evidence": "commit time inside this session's window in the hp summary inventory",
+      "session_id": "opencode:ses_e102fb861ffemG9FYCpWn4VXx9",
+      "sha": "eb7c0eef169443fabb6fefe1a27b424c9279ac7e",
+      "subject": "Document web app and API skill synthesis priorities"
+    },
+    {
+      "evidence": "commit time inside this session's window in the hp summary inventory",
+      "session_id": "opencode:ses_e102fb861ffemG9FYCpWn4VXx9",
+      "sha": "7941ff54ea245c078f22d010efe7699a1517d164",
+      "subject": "Consolidate skill synthesis and priorities into PARTX_SKILL_PLAN.md"
+    },
+    {
+      "evidence": "commit time inside this session's window in the hp summary inventory",
+      "session_id": "opencode:ses_e102fb861ffemG9FYCpWn4VXx9",
+      "sha": "5bbd05cb25e51821b399cef66ca02e440a7df073",
+      "subject": "Fold superseded-draft specifics into skill plan; add modes frontmatter field"
+    },
+    {
+      "evidence": "commit time inside this session's window in the hp summary inventory",
+      "session_id": "opencode:ses_e102fb861ffemG9FYCpWn4VXx9",
+      "sha": "e122c1bacce12c17f760123290daec87bc274799",
+      "subject": "Amend PLAN.md with approved skill-plan deltas D1, D2, D6"
+    },
+    {
+      "evidence": "commit time inside this session's window in the hp summary inventory",
+      "session_id": "antigravity-cli:e5bf28fa-c20f-4669-8965-4d48cef2eb64",
+      "sha": "13ec28f93fbe34f0e0e7680d1036ec8d5459b7c1",
+      "subject": "Add README.md with project overview, doc index, and source repo links"
+    },
+    {
+      "evidence": "commit time inside this session's window in the hp summary inventory",
+      "session_id": "antigravity-cli:e5bf28fa-c20f-4669-8965-4d48cef2eb64",
+      "sha": "bddfb164ba069ee15505b587f5da4ffe65e14cf7",
+      "subject": "Update PLAN.md and RUNTIME.md with provider routing, SQLite surface/coverage ledger, and harness CodeMode alignment"
+    },
+    {
+      "evidence": "commit time inside this session's window in the hp summary inventory",
+      "session_id": "opencode:ses_e0f6f08dcffeGihlCNULiH4sQ5",
+      "sha": "1088792ebbe3fee49e0ed80c4a87a965ff3546eb",
+      "subject": "Harden staged skills: license provenance, content gaps, check boundaries"
+    },
+    {
+      "evidence": "commit time inside this session's window in the hp summary inventory",
+      "session_id": "opencode:ses_e0f6f08dcffeGihlCNULiH4sQ5",
+      "sha": "45dfaa42455a1c2429a1630cfff4f2bc9114ffb5",
+      "subject": "Add DEPS.md; amend plan for three-path capture and browser harness (M7)"
+    },
+    {
+      "evidence": "commit time inside this session's window in the hp summary inventory",
+      "session_id": "codex:01a1f0c4-159e-7f20-922d-54d691137b29",
+      "sha": "74bfeeeb7d22f32486e068d8ea36e84e73016385",
+      "subject": "Add Python 3.14 package scaffold"
+    },
+    {
+      "evidence": "commit time inside this session's window in the hp summary inventory",
+      "session_id": "codex:01a1f0c4-159e-7f20-922d-54d691137b29",
+      "sha": "a2e3b826a2d727e687b6bc116eeba3d97ae903c6",
+      "subject": "Verify the offline wheel dependency isolation"
+    },
+    {
+      "evidence": "commit time inside this session's window in the hp summary inventory",
+      "session_id": "opencode:ses_e0f2d2a0dffe4cNUlRlolPIt3a",
+      "sha": "80e9c3038749adcbbb68c69a2d4482f673dfa9de",
+      "subject": "Complete M0: local path sources, httpx2 gate, greenfield check, CI"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e0ef10f32ffeEspFm4fFK1e8mw",
+      "sha": "87d0a56a6cda8bc295da66cc5bad6c124ad1216c",
+      "subject": "feat: core contracts \u2014 models, IDs, check protocols, redaction (#3)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e0ef10f32ffeEspFm4fFK1e8mw",
+      "sha": "4a3ac632230e62b41872b554f4acd18dea2bed49",
+      "subject": "feat: header-security passive check (#6)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e0f6f08dcffeGihlCNULiH4sQ5",
+      "sha": "8aa310675668d0cbc737626ef588a01391636967",
+      "subject": "Add engagement validation and scope matching (E1-E7, hostile-URL gate)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e0f6f08dcffeGihlCNULiH4sQ5",
+      "sha": "5bbe075da7a4dd2564eba3ac08c46ef5fd677ddb",
+      "subject": "Add scoped HTTP target client (send-time scope gate, DNS pinning, budgets)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e0f6f08dcffeGihlCNULiH4sQ5",
+      "sha": "efb34b0391a341f389f3d7360cd63878d99a4cc1",
+      "subject": "First live probe: partex test CLI, version-disclosure check, live engine path"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e0f6f08dcffeGihlCNULiH4sQ5",
+      "sha": "5b15af25ddacd37cede19331db22c5b4d39b7f48",
+      "subject": "Role-scoped client handles: one budget, one pin table, per-role sessions"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e0f6f08dcffeGihlCNULiH4sQ5",
+      "sha": "f05a00f1b32db9909fbd990f947ad461dec930b6",
+      "subject": "Verification runner: probe -> verify -> replay with verdicts and evidence"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e09db102fffe7DaEtFvdEmDg6X",
+      "sha": "20b3b05200f3d19a46a52014f4e24753cad28a3a",
+      "subject": "Bundle round-trip: partex import-har + export-bundle (#28)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e09db102fffe7DaEtFvdEmDg6X",
+      "sha": "ecefdc5ff29b99a34c915ef0887a405ae7f50653",
+      "subject": "docs: sync skill corpus with the current implementation"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e09db102fffe7DaEtFvdEmDg6X",
+      "sha": "fe5367b1892e7300eb74ec95a5a843ef296740d7",
+      "subject": "export-bundle: skip ArtifactEvidence with a reported count (#28, post-#69)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e09db102fffe7DaEtFvdEmDg6X",
+      "sha": "69f3f31c863b476b247d80858e60d089b405d963",
+      "subject": "docs/skills: index the js-analysis skill added by #69"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e09db102fffe7DaEtFvdEmDg6X",
+      "sha": "b290beb9ad00626d0f27d857b0035866e5bdf0a8",
+      "subject": "header-security + version-disclosure: precision, framing, aggregation (#38, #52, #80)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e09db102fffe7DaEtFvdEmDg6X",
+      "sha": "4974a7d9cc7ae776144c2378d08d4ed21a918420",
+      "subject": "docs: keep #81's fixture-banner corrections through the #91 rebase"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_e09db102fffe7DaEtFvdEmDg6X",
+      "sha": "72f17ad2b80d8f8edfaf092e7d50064943104204",
+      "subject": "Live probe seeding: bundle surface -> scoped candidates (#76)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "codex:01a1ff7b-3a1d-7aa2-9fb6-481aef5696b4",
+      "sha": "6c9d4bd4842797dcf2a5528b1869cde8423f346d",
+      "subject": "Add read-only access to saved run reports"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_dfb841453ffeAL72UKJV7mNdWV",
+      "sha": "c190bfc234c180ee79f3dc447657bf199aaeb4e8",
+      "subject": "scope: import nmap -oX scan output as authorized URL lists (#215)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_dfb841453ffeAL72UKJV7mNdWV",
+      "sha": "72550a46a7f29fac726d261c76ff24bdba0bf117",
+      "subject": "docs: README example \u2014 direct google: provider models for -m and web_search -S"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_dfb841453ffeAL72UKJV7mNdWV",
+      "sha": "d852ad8a3fa7a83820af47ba1dc651e31ec9e101",
+      "subject": "docs: README \u2014 authorizing targets from nmap scans (-N, partex nmap, /scope nmap) and url lists"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_dfb841453ffeAL72UKJV7mNdWV",
+      "sha": "d9516c58115728f69c58a10ffd0f118643a88755",
+      "subject": "models: operator opt-in Gemini safety-filter settings for google:/google-cloud: roles (#218)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_dfb841453ffeAL72UKJV7mNdWV",
+      "sha": "2d8c60748dd678153a4561a1a734b4ac03d684f7",
+      "subject": "engine: initial probe pass \u2014 one GET per active URL-list entry at startup (#215)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_dfb841453ffeAL72UKJV7mNdWV",
+      "sha": "c66550731fc54ed5e88f0e323a62073ca492a3f3",
+      "subject": "models: Gemini configurable content filters default OFF for google: roles (#218)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_dfb841453ffeAL72UKJV7mNdWV",
+      "sha": "8727dabd167456e8496f7282375a4ba0438aaac5",
+      "subject": "engine: show the initial probe pass live on a terminal (#215)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "opencode:ses_dfa08aa57ffeDAIUpQaWYzrK58",
+      "sha": "198e5f84c3c41265aaaf3ea7757831919c3abd66",
+      "subject": "docs: reconcile PLAN and README with main as of 2026-11-23 (#170, #172)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "antigravity-cli:79a967e3-c623-4e9f-8a3d-4cc0aa8271b6",
+      "sha": "325e7449d309edbb1496154ee0583e1b2f6aaaa4",
+      "subject": "privacy-signals: scan non-JS ArtifactEvidence and add ArtifactEvidence tests (#227)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "antigravity-cli:79a967e3-c623-4e9f-8a3d-4cc0aa8271b6",
+      "sha": "ef5aca18e2b3e0e59d72f351a12992f30877c209",
+      "subject": "har: reconstruct postData.params bodies, add exporter corpus, and report drop reasons (#239)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "antigravity-cli:79a967e3-c623-4e9f-8a3d-4cc0aa8271b6",
+      "sha": "0697d8ef2a6bb3ca43559269b8b795422e2c5a85",
+      "subject": "run_check: reuse matching in-run exchanges for active checks unless refresh=True (#270)"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "codex:01a243bc-f68a-7f93-af2f-8520db8b1217",
+      "sha": "e03823d461a3ecbeb4b2778b52a9a1e2280c0431",
+      "subject": "Preserve multipart framing in HAR imports"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "codex:01a243bc-f68a-7f93-af2f-8520db8b1217",
+      "sha": "f7319f8a3dab61157872eee941893caa49eba0d4",
+      "subject": "Scrub engagement credentials from captured URLs"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "codex:01a243bc-f68a-7f93-af2f-8520db8b1217",
+      "sha": "b2fb7e9dc74fe8ab436351334fca8212793d5214",
+      "subject": "Use shared verification for OpenAPI artifacts"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "codex:01a243bc-f68a-7f93-af2f-8520db8b1217",
+      "sha": "70f29b2788ab1e4b6b7cad66d11524b79bca4ae4",
+      "subject": "Require complete specifiers for JavaScript parse gaps"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "codex:01a243bc-f68a-7f93-af2f-8520db8b1217",
+      "sha": "e83c23a20387370ad383469ad6ebe4a1728f71aa",
+      "subject": "Serialize live scope and budget amendments"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "codex:01a243bc-f68a-7f93-af2f-8520db8b1217",
+      "sha": "c5878d6abc8276234e512dbaf47c23b205c8c96e",
+      "subject": "Redact credential echoes and bind approval to revisions"
+    },
+    {
+      "evidence": "summary: sessions behind the commit inventory",
+      "session_id": "codex:01a243bc-f68a-7f93-af2f-8520db8b1217",
+      "sha": "2fa765bfa26089ab4f8e63fea930c9f27d4be6d7",
+      "subject": "Preserve distinct role evidence when redacting cookies"
+    }
+  ],
+  "generated_at": "2026-12-05",
+  "host": "hp-g2-32gb",
+  "note": "0f9239b (Nov 18 22:00) is left out: opencode glm-5.3 and kimi-k3 sessions were both open.",
+  "sessions": [
+    {
+      "agent": "opencode",
+      "id": "opencode:ses_e102fb861ffemG9FYCpWn4VXx9",
+      "model_evidence": "inferred: opencode session IDs sort by start time; matched to the inventory row",
+      "models": [
+        "z-ai/glm-5.3"
+      ],
+      "started_at": "2026-11-18T17:59Z",
+      "title": "Git worktrees list"
+    },
+    {
+      "agent": "opencode",
+      "id": "opencode:ses_e0f6f08dcffeGihlCNULiH4sQ5",
+      "model_evidence": "summary health section (D/42)",
+      "models": [
+        "z-ai/glm-5.3"
+      ],
+      "started_at": "2026-11-18T21:29Z",
+      "title": "Review new skills files against existing ones"
+    },
+    {
+      "agent": "opencode",
+      "id": "opencode:ses_e0f5b0888ffeaRrln5HYQns7zw",
+      "model_evidence": "inferred: opencode session IDs sort by start time; matched to the inventory row",
+      "models": [
+        "moonshotai/kimi-k3"
+      ],
+      "started_at": "2026-11-18T21:51Z",
+      "title": "Active Python Clients and Browser Control"
+    },
+    {
+      "agent": "opencode",
+      "id": "opencode:ses_e0f2d2a0dffe4cNUlRlolPIt3a",
+      "model_evidence": "summary health section (C/67)",
+      "models": [
+        "z-ai/glm-5.3"
+      ],
+      "started_at": "2026-11-18T22:41Z",
+      "title": "Issue #1 progress"
+    },
+    {
+      "agent": "opencode",
+      "id": "opencode:ses_e0ef10f32ffeEspFm4fFK1e8mw",
+      "model_evidence": "summary health section (F/39)",
+      "models": [
+        "deepseek/deepseek-v4-pro"
+      ],
+      "started_at": "2026-11-18T23:47Z",
+      "title": "Review open issues for a starting point"
+    },
+    {
+      "agent": "opencode",
+      "id": "opencode:ses_e09db102fffe7DaEtFvdEmDg6X",
+      "model_evidence": "summary health section (D/49)",
+      "models": [
+        "z-ai/glm-5.3"
+      ],
+      "started_at": "2026-11-19T23:29Z",
+      "title": "Main sync and project status"
+    },
+    {
+      "agent": "opencode",
+      "id": "opencode:ses_dfb841453ffeAL72UKJV7mNdWV",
+      "model_evidence": "summary health section (D/50)",
+      "models": [
+        "z-ai/glm-5.3"
+      ],
+      "started_at": "2026-11-22T18:19Z",
+      "title": "Import Nmap scan targets"
+    },
+    {
+      "agent": "opencode",
+      "id": "opencode:ses_dfa08aa57ffeDAIUpQaWYzrK58",
+      "model_evidence": "inferred: opencode session IDs sort by start time; matched to the inventory row",
+      "models": [
+        "moonshotai/kimi-k3"
+      ],
+      "started_at": "2026-11-23T01:13Z",
+      "title": "PLAN.md offensive capabilities and merges"
+    },
+    {
+      "agent": "codex",
+      "id": "codex:01a1efc9-9ba3-7ac3-9821-27de84f06cf3",
+      "model_evidence": "all hp codex sessions used gpt-6.2-sol",
+      "models": [
+        "gpt-6.2-sol"
+      ],
+      "started_at": "2026-11-18",
+      "title": "bootstrap"
+    },
+    {
+      "agent": "codex",
+      "id": "codex:01a1f0c4-159e-7f20-922d-54d691137b29",
+      "model_evidence": "all hp codex sessions used gpt-6.2-sol",
+      "models": [
+        "gpt-6.2-sol"
+      ],
+      "started_at": "2026-11-18T22:26Z",
+      "title": "Verify Python 3.14 readiness"
+    },
+    {
+      "agent": "codex",
+      "id": "codex:01a1ff7b-3a1d-7aa2-9fb6-481aef5696b4",
+      "model_evidence": "all hp codex sessions used gpt-6.2-sol",
+      "models": [
+        "gpt-6.2-sol"
+      ],
+      "started_at": "2026-11-21T19:00Z",
+      "title": "saved run reports"
+    },
+    {
+      "agent": "codex",
+      "id": "codex:01a243bc-f68a-7f93-af2f-8520db8b1217",
+      "model_evidence": "all hp codex sessions used gpt-6.2-sol",
+      "models": [
+        "gpt-6.2-sol"
+      ],
+      "started_at": "2026-12-05T01:06Z",
+      "title": "Review recent issues"
+    },
+    {
+      "agent": "antigravity",
+      "id": "antigravity-cli:e5bf28fa-c20f-4669-8965-4d48cef2eb64",
+      "model_evidence": "summary inventory (parent of the three 20:28 subagents)",
+      "models": [
+        "gemini-4-argon (high)",
+        "gemini-4-hydrogen (medium)"
+      ],
+      "started_at": "2026-11-18T19:27Z",
+      "title": "create a new README.md"
+    },
+    {
+      "agent": "antigravity",
+      "id": "antigravity-cli:79a967e3-c623-4e9f-8a3d-4cc0aa8271b6",
+      "model_evidence": "inferred: the only hp antigravity session spanning Nov 28-29",
+      "models": [
+        "gemini-4-hydrogen (high)",
+        "gemini-4-neon (high)"
+      ],
+      "started_at": "2026-11-28T19:13Z",
+      "title": "pick up an issue and start working on it"
+    }
+  ],
+  "source": "transcribed from origin/agentsview-hp-g2-32gb:meta/agentsview-hp-g2-32gb.md"
+}
