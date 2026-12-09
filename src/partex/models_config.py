@@ -142,6 +142,20 @@ def normalize_gateway_base_url(route: str, env: MutableMapping[str, str] | None 
         environ[GATEWAY_BASE_URL_ENV] = normalized
 
 
+def _gateway_route_for_provider(provider: str) -> str:
+    """Return the Gateway URL route segment for a ``gateway/<provider>`` prefix."""
+    name = provider.removeprefix('gateway/')
+    return {
+        'google': 'google-vertex',
+        'google-cloud': 'google-vertex',
+        'openai-chat': 'openai',
+        'openai-responses': 'openai',
+        'chat': 'openai',
+        'responses': 'openai',
+        'converse': 'bedrock',
+    }.get(name, name)
+
+
 def resolve_model(model: str, *, gateway_route: str | None = None) -> Model | str:
     """Resolve ``--model`` (and optional ``--gateway-route``) to a pydantic-ai model or model string.
 
@@ -159,6 +173,9 @@ def resolve_model(model: str, *, gateway_route: str | None = None) -> Model | st
                 'or pass --gateway-route for a model served on a gateway route (e.g. zai-org/GLM-5.3 '
                 'with --gateway-route doubleword)'
             )
+        if model.startswith('gateway/'):
+            provider_part = model.split(':', 1)[0]
+            normalize_gateway_base_url(_gateway_route_for_provider(provider_part))
         return model
     route = gateway_route.strip().strip('/')
     if not route or '/' in route:
@@ -417,13 +434,14 @@ def resolve_decision_model(model: str, *, env: Mapping[str, str] | None = None) 
 
 
 def _is_google_model(model: Model | str) -> bool:
-    """Whether *model* is a generative Gemini request path: ``google:``/``google-cloud:`` or ``GoogleModel``.
+    """Whether *model* is a generative Gemini request path: ``google:``/``google-cloud:``,
+    ``gateway/google:``/``gateway/google-cloud:``, or ``GoogleModel``.
 
     ``google-decisions:`` / ``GoogleDecisionsModel`` is intentionally excluded: the Gemini Decisions
     endpoint accepts only ``{model, input, questions}`` with no ``safetySettings`` parameter (#256).
     """
     if isinstance(model, str):
-        return model.split(':', 1)[0] in ('google', 'google-cloud')
+        return model.split(':', 1)[0] in ('google', 'google-cloud', 'gateway/google', 'gateway/google-cloud')
     from pydantic_ai.models.google import GoogleModel
 
     return isinstance(model, GoogleModel)

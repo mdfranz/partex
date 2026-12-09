@@ -95,6 +95,15 @@ def test_normalize_leaves_other_urls_and_unset_alone() -> None:
     assert env[GATEWAY_BASE_URL_ENV] == 'https://gateway-us.pydantic.dev/proxy'
 
 
+@pytest.mark.parametrize('spec', ['gateway/google:gemini-2.5-flash', 'gateway/google-cloud:gemini-2.5-flash'])
+def test_gateway_google_model_normalizes_vertex_base_url(gateway_env: pytest.MonkeyPatch, spec: str) -> None:
+    gateway_env.setenv(GATEWAY_BASE_URL_ENV, 'https://gateway-us.pydantic.dev/proxy/google-vertex')
+    assert resolve_model(spec) == spec
+    import os
+
+    assert os.environ[GATEWAY_BASE_URL_ENV] == 'https://gateway-us.pydantic.dev/proxy'
+
+
 # ── Gemini configurable content filters (issue #218) ───────────────────────────
 
 
@@ -154,6 +163,8 @@ def test_safety_settings_resolve_for_every_google_spec_shape() -> None:
     expected = {'google_safety_settings': ALL_CATEGORIES_OFF}
     assert resolve_google_safety_settings('google:gemini-x', env={GOOGLE_SAFETY_ENV: 'off'}) == expected
     assert resolve_google_safety_settings('google-cloud:gemini-x', env={GOOGLE_SAFETY_ENV: 'off'}) == expected
+    assert resolve_google_safety_settings('gateway/google:gemini-x', env={GOOGLE_SAFETY_ENV: 'off'}) == expected
+    assert resolve_google_safety_settings('gateway/google-cloud:gemini-x', env={GOOGLE_SAFETY_ENV: 'off'}) == expected
     instance = GoogleModel.__new__(GoogleModel)  # no provider needed: only the type is checked
     assert resolve_google_safety_settings(instance, env={GOOGLE_SAFETY_ENV: 'off'}) == expected
 

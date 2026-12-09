@@ -156,9 +156,9 @@ def approval_request(action: WriteAction, call_id: str) -> AskUserRequest:
     )
 
 
-def decision_from(response: AskUserResponse) -> Decision:
+def decision_from(response: AskUserResponse | None) -> Decision:
     """Map the picker's answer: only an explicit approve option approves; anything else denies."""
-    if response.cancelled or not response.answers:
+    if response is None or response.cancelled or not response.answers:
         return Decision('deny', 'operator', 'the operator dismissed the approval question')
     answer = response.answers[0]
     if answer.custom_answer is not None:
@@ -181,7 +181,7 @@ def terminal_asker(host: Any) -> Asker:
     from pydantic_ai_pax.builtin_plugins.ask_user_menu import TerminalAnswerer
 
     class _WriteAnswerer(TerminalAnswerer):
-        async def ask_write(self, action: WriteAction) -> AskUserResponse:
+        async def ask_write(self, action: WriteAction) -> AskUserResponse | None:
             what = 'a request with credentials' if action.credentials else 'a state-changing request'
             held = Text(f'http_request waits for approval to send {what}:\n')
             held.append(action.describe())
