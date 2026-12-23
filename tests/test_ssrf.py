@@ -848,14 +848,39 @@ async def test_confirm_ssrf_cli_round_trip_exports_and_agent_tools(
     assert confirmed_json['already_confirmed'] is False
     assert confirmed_json['token'] == token
 
-    # Repeat confirmation is idempotent.
+    # Repeat confirmation is idempotent: the log line the finding already cites stays its evidence.
     exit_code = await anyio.to_thread.run_sync(
-        cli_main, ['confirm-ssrf', token, '--evidence', 'inline log repeat', '--db', str(db_path), '--json']
+        cli_main,
+        [
+            'confirm-ssrf',
+            token,
+            '--evidence',
+            f'2026-12-23T12:05:00Z outbound GET {token}',
+            '--db',
+            str(db_path),
+            '--json',
+        ],
     )
     assert exit_code == 0
     repeat_json = json.loads(capsys.readouterr().out)
     assert repeat_json['already_confirmed'] is True
     assert repeat_json['finding_id'] == confirmed_json['finding_id']
+    assert repeat_json['log_evidence_id'] == confirmed_json['log_evidence_id']
+
+    # A log line without the token confirms nothing, and nothing is stored for it.
+    other_token = leads[1][1]['token']
+    async with await RunStore.open(db_path) as store:
+        evidence_before = await store.evidence(result.run_id)
+        for rejected_token, rejected_log in (
+            (token, 'backend hit an unrelated url'),
+            (other_token, f'2026-12-23T12:06:00Z outbound GET {token}'),
+        ):
+            with pytest.raises(ValidationFailed) as exc_info:
+                await confirm_ssrf_lead(store, rejected_token, rejected_log, run_id=result.run_id)
+            assert exc_info.value.rule_code == 'ssrf-log-token-missing'
+        # The repeat stored no second log line, and the rejected lines stored no evidence or finding.
+        assert await store.evidence(result.run_id) == evidence_before
+        assert [f.check_id for f in await store.findings(result.run_id)] == ['ssrf-lead']
 
     # Verify finding, coverage, bundle round-trip, markdown report, and agent tool summary.
     async with await RunStore.open(db_path) as store:

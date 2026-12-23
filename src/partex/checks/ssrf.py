@@ -964,6 +964,15 @@ def _parse_lead_record(item: ConfigEvidence) -> dict[str, Any] | None:
     return data if isinstance(token, str) and token else None
 
 
+async def _cited_log_evidence_id(store: RunStore, run_id: str, finding: Finding) -> str:
+    """The log evidence an existing confirmation cites, or ``''`` when none is recorded."""
+    for cited in finding.evidence_ids:
+        item = await store.get_evidence(run_id, cited)
+        if isinstance(item, ConfigEvidence) and item.config.format == LOG_FORMAT:
+            return item.id
+    return ''
+
+
 async def confirm_ssrf_lead(
     store: RunStore,
     token: str,
@@ -973,9 +982,9 @@ async def confirm_ssrf_lead(
 ) -> ConfirmSsrfResult:
     """Promote a recorded ``ssrf-lead`` probe to a finding using operator-supplied log evidence (#365).
 
-    *token* must match a ``ConfigEvidence(format='ssrf-lead')`` record already stored in the run. The log
-    text is stored as ``ConfigEvidence(format='ssrf-log')`` and cited by the finding. Repeating confirmation
-    with the same token and evidence is idempotent.
+    *token* must match a ``ConfigEvidence(format='ssrf-lead')`` record already stored in the run, and the
+    log text must contain that token. The log text is stored as ``ConfigEvidence(format='ssrf-log')`` and
+    cited by the finding. Confirming an already-confirmed lead again is idempotent and stores nothing new.
     """
     clean_token = token.strip()
     if not clean_token:
@@ -1000,6 +1009,11 @@ async def confirm_ssrf_lead(
             rule_code='ssrf-lead-ambiguous',
         )
     matched_run_id, lead_ev, lead = matches[0]
+    if clean_token not in log_text:
+        # The token is what ties an operator's log line to this probe; a line without it confirms nothing.
+        raise ValidationFailed(
+            f'log evidence does not contain correlation token {clean_token!r}', rule_code='ssrf-log-token-missing'
+        )
     outer_ev_id = str(lead['outer_evidence_id'])
     source_ids = [str(eid) for eid in lead.get('source_evidence_ids', [])]
     subject = str(lead['subject'])
@@ -1008,15 +1022,6 @@ async def confirm_ssrf_lead(
     parameter = str(lead['parameter'])
     sent_at = str(lead['sent_at'])
 
-    log_ev = ConfigEvidence(
-        id='',
-        source=f'operator-log:{matched_run_id}:{source_label}',
-        config=ConfigExcerpt(path=f'ssrf-log/{clean_token}.log', format=LOG_FORMAT, content=log_text),
-    )
-    log_ev = log_ev.model_copy(update={'id': evidence_id(log_ev)})
-    await store.add_evidence(matched_run_id, log_ev)
-
-    cited = list(dict.fromkeys([outer_ev_id, lead_ev.id, log_ev.id, *source_ids]))
     title = 'Operator-confirmed server-side request (SSRF)'
     existing = next(
         (
@@ -1027,15 +1032,25 @@ async def confirm_ssrf_lead(
         None,
     )
     if existing is not None:
+        # Already confirmed: the log line the finding cites stays its evidence; a second line is not stored.
         return ConfirmSsrfResult(
             run_id=matched_run_id,
             token=clean_token,
             finding=existing,
-            log_evidence_id=log_ev.id,
+            log_evidence_id=await _cited_log_evidence_id(store, matched_run_id, existing),
             lead_evidence_id=lead_ev.id,
             outer_evidence_id=outer_ev_id,
             already_confirmed=True,
         )
+    log_ev = ConfigEvidence(
+        id='',
+        source=f'operator-log:{matched_run_id}:{source_label}',
+        config=ConfigExcerpt(path=f'ssrf-log/{clean_token}.log', format=LOG_FORMAT, content=log_text),
+    )
+    log_ev = log_ev.model_copy(update={'id': evidence_id(log_ev)})
+    await store.add_evidence(matched_run_id, log_ev)
+
+    cited = list(dict.fromkeys([outer_ev_id, lead_ev.id, log_ev.id, *source_ids]))
     fid = finding_id(CHECK_ID, subject, title, cited)
     finding = Finding(
         id=fid,
