@@ -73,6 +73,12 @@ def _finding(*evidence: Evidence, title: str = 'Missing HSTS') -> Finding:
     )
 
 
+def _replay(run_id: str, path: str) -> HttpEvidence:
+    """Evidence as ``partex verify`` captures it."""
+    item = _http(path).model_copy(update={'source': f'capture:{run_id}:verify'})
+    return item.model_copy(update={'id': evidence_id(item)})
+
+
 def _verification(finding: Finding, verdict: str, *requests: Evidence) -> Verification:
     ids = [e.id for e in requests]
     return Verification.model_validate(
@@ -362,11 +368,17 @@ async def test_closed_run_accepts_counted_verification_capture(tmp_store: RunSto
     if state == 'complete':
         await tmp_store.set_state(run_id, 'checks_complete')
     await tmp_store.set_state(run_id, state)
-    replay = _http('/replay').model_copy(update={'source': f'capture:{run_id}:verify'})
-    replay = replay.model_copy(update={'id': evidence_id(replay)})
+    replay = _replay(run_id, '/replay')
     with pytest.raises(StoreError) as exc:
         await tmp_store.add_evidence(run_id, replay)
     assert exc.value.rule_code == 'run-state'
+    other = _http('/not-a-replay')
+    with pytest.raises(StoreError) as exc:
+        await tmp_store.record_verification(run_id, _verification(finding, 'confirmed', other), [other])
+    assert exc.value.rule_code == 'run-state'
+    assert await tmp_store.get_evidence(run_id, other.id) is None
+    assert await tmp_store.verifications(run_id) == []
+
     assert await tmp_store.add_evidence(run_id, replay, count_request=True)
     assert (await tmp_store.get_run(run_id)).requests_spent == 1
 
@@ -566,7 +578,7 @@ async def test_add_evidence_can_count_its_request_in_the_same_transaction(tmp_st
 )
 async def test_record_verification_transitions_status(tmp_store: RunStore, verdict: str, status: str):
     run_id = await _run(tmp_store)
-    item, poc = _http('/'), _http('/poc')
+    item, poc = _http('/'), _replay(run_id, '/poc')
     finding = _finding(item)
     await tmp_store.add_evidence(run_id, item)
     await tmp_store.commit_findings(run_id, [finding])

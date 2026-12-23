@@ -895,10 +895,8 @@ class RunStore(_Reads):
 
         def write(conn: sqlite3.Connection) -> bool:
             # The verifier commits captures before it knows the verdict (§8).
-            if count_request and isinstance(item, HttpEvidence) and item.source == f'capture:{run_id}:verify':
-                _require_state(conn, run_id, _VERIFICATION_STATES)
-            else:
-                _require_state(conn, run_id, {'created'})
+            replay = count_request and _is_verify_replay(run_id, item)
+            _require_state(conn, run_id, _VERIFICATION_STATES if replay else {'created'})
             inserted = _insert_evidence(conn, run_id, item)
             if count_request:
                 # A state-changing exchange also counts against max_write_requests (#65), in the same transaction.
@@ -938,7 +936,7 @@ class RunStore(_Reads):
         """
 
         def write(conn: sqlite3.Connection) -> None:
-            _require_state(conn, run_id, _VERIFICATION_STATES)
+            run = _require_state(conn, run_id, _VERIFICATION_STATES)
             if (
                 conn.execute(
                     'SELECT 1 FROM findings WHERE run_id = ? AND finding_id = ?', (run_id, verification.finding_id)
@@ -954,7 +952,12 @@ class RunStore(_Reads):
                         f'verification {verification.id} does not cite evidence {item.id}',
                         rule_code='dangling-evidence',
                     )
-                _insert_evidence(conn, run_id, item)
+                # A closed run gains replay captures only, the same rule add_evidence applies.
+                inserted = _insert_evidence(conn, run_id, item)
+                if inserted and run.state != 'created' and not _is_verify_replay(run_id, item):
+                    raise StoreError(
+                        f'run {run_id} is {run.state}; only verify replay evidence can be added', rule_code='run-state'
+                    )
             _require_evidence(conn, run_id, verification.requests, f'verification {verification.id}')
             conn.execute(
                 'INSERT OR REPLACE INTO verifications (run_id, verification_id, finding_id, verdict, content, created_at) '
@@ -1132,6 +1135,10 @@ def _insert_engagement_row(conn: sqlite3.Connection, eng_id: str, engagement: En
             now,
         ),
     )
+
+
+def _is_verify_replay(run_id: str, item: Evidence) -> bool:
+    return isinstance(item, HttpEvidence) and item.source == f'capture:{run_id}:verify'
 
 
 def _require_state(conn: sqlite3.Connection, run_id: str, allowed: AbstractSet[str]) -> RunRecord:
