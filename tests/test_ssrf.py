@@ -19,7 +19,6 @@ from partex.checks.ssrf import (
     SsrfLeadCheck,
     UrlFetchCandidate,
     classify_url_lead,
-    confirm_ssrf_lead,
     plan_ssrf_candidates,
     prepare_ssrf_probe,
     replace_query_parameter,
@@ -28,7 +27,7 @@ from partex.checks.ssrf import (
 from partex.cli import main as cli_main
 from partex.credentials import CredentialStore
 from partex.engagement import validate_engagement
-from partex.engine import live_session, run_test
+from partex.engine import confirm_ssrf_lead, live_session, run_test
 from partex.errors import PartexError, ScopeViolation, ValidationFailed
 from partex.export import export_run_data
 from partex.har_io import export_bundle

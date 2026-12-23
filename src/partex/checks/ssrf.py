@@ -28,7 +28,7 @@ from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlun
 from ..bundle import MAX_CONTENT_BYTES
 from ..credentials import PLACEHOLDER
 from ..errors import BudgetExhausted, PartexError, ScopeViolation, ValidationFailed
-from ..ids import canonical_json, evidence_id, finding_id
+from ..ids import canonical_json, evidence_id
 from ..models import (
     REDACTED,
     ConfigEvidence,
@@ -43,7 +43,6 @@ from ..models import (
 )
 from ..openapi_resolver import HTTP_METHODS
 from ..scope import check_url, parse_scoped_url
-from ..storage import RunStore
 from ..target import is_replayable
 from . import TargetClient
 from .openapi_spec_review import (
@@ -69,7 +68,6 @@ __all__ = [
     'UrlFetchCandidate',
     'callback_scope_for',
     'classify_url_lead',
-    'confirm_ssrf_lead',
     'plan_ssrf_candidates',
     'prepare_ssrf_probe',
     'replace_query_parameter',
@@ -905,7 +903,7 @@ class SsrfLeadCheck:
         return None
 
 
-def _read_operator_log_evidence(evidence_input: str) -> tuple[str, str]:
+def read_operator_log_evidence(evidence_input: str) -> tuple[str, str]:
     """Load operator log evidence from a regular file path (bounded) or accept an inline log string.
 
     Returns ``(log_text, source_label)``. Raises ``ValidationFailed(rule_code='evidence-invalid')`` when a
@@ -950,7 +948,7 @@ def _read_operator_log_evidence(evidence_input: str) -> tuple[str, str]:
     return evidence_input, 'inline'
 
 
-def _parse_lead_record(item: ConfigEvidence) -> dict[str, Any] | None:
+def parse_lead_record(item: ConfigEvidence) -> dict[str, Any] | None:
     if item.config.format != LEAD_FORMAT:
         return None
     try:
@@ -964,109 +962,38 @@ def _parse_lead_record(item: ConfigEvidence) -> dict[str, Any] | None:
     return data if isinstance(token, str) and token else None
 
 
-async def _cited_log_evidence_id(store: RunStore, run_id: str, finding: Finding) -> str:
-    """The log evidence an existing confirmation cites, or ``''`` when none is recorded."""
-    for cited in finding.evidence_ids:
-        item = await store.get_evidence(run_id, cited)
-        if isinstance(item, ConfigEvidence) and item.config.format == LOG_FORMAT:
-            return item.id
-    return ''
+CONFIRMED_SSRF_TITLE = 'Operator-confirmed server-side request (SSRF)'
 
 
-async def confirm_ssrf_lead(
-    store: RunStore,
-    token: str,
-    evidence_input: str,
+def build_confirmed_ssrf_finding(
     *,
-    run_id: str | None = None,
-) -> ConfirmSsrfResult:
-    """Promote a recorded ``ssrf-lead`` probe to a finding using operator-supplied log evidence (#365).
-
-    *token* must match a ``ConfigEvidence(format='ssrf-lead')`` record already stored in the run, and the
-    log text must contain that token. The log text is stored as ``ConfigEvidence(format='ssrf-log')`` and
-    cited by the finding. Confirming an already-confirmed lead again is idempotent and stores nothing new.
-    """
-    clean_token = token.strip()
-    if not clean_token:
-        raise ValidationFailed('token must not be empty', rule_code='ssrf-token-invalid')
-    log_text, source_label = _read_operator_log_evidence(evidence_input)
-
-    search_runs = [run_id] if run_id is not None else [run.id for run in await store.list_runs()]
-    matches: list[tuple[str, ConfigEvidence, dict[str, Any]]] = []
-    for candidate_run_id in search_runs:
-        for item in await store.evidence(candidate_run_id):
-            if not isinstance(item, ConfigEvidence):
-                continue
-            lead = _parse_lead_record(item)
-            if lead is not None and lead['token'] == clean_token:
-                matches.append((candidate_run_id, item, lead))
-    if not matches:
-        raise PartexError(f'no ssrf-lead probe found for token {clean_token!r}', rule_code='ssrf-lead-not-found')
-    matched_runs = {match[0] for match in matches}
-    if len(matched_runs) > 1:
-        raise ValidationFailed(
-            f'token {clean_token!r} matched multiple runs ({", ".join(sorted(matched_runs))}); pass --run',
-            rule_code='ssrf-lead-ambiguous',
-        )
-    matched_run_id, lead_ev, lead = matches[0]
-    if clean_token not in log_text:
-        # The token is what ties an operator's log line to this probe; a line without it confirms nothing.
-        raise ValidationFailed(
-            f'log evidence does not contain correlation token {clean_token!r}', rule_code='ssrf-log-token-missing'
-        )
-    outer_ev_id = str(lead['outer_evidence_id'])
-    source_ids = [str(eid) for eid in lead.get('source_evidence_ids', [])]
+    finding_id: str,
+    lead: dict[str, Any],
+    token: str,
+    log_evidence_id: str,
+    cited_evidence_ids: list[str],
+) -> Finding:
+    """Build the finding record for an operator-log-confirmed ``ssrf-lead`` probe."""
     subject = str(lead['subject'])
     shape_name = str(lead['payload_shape'])
     payload_url = str(lead['payload_url'])
     parameter = str(lead['parameter'])
     sent_at = str(lead['sent_at'])
-
-    title = 'Operator-confirmed server-side request (SSRF)'
-    existing = next(
-        (
-            f
-            for f in await store.findings(matched_run_id)
-            if f.check_id == CHECK_ID and f.subject == subject and f.title == title
-        ),
-        None,
-    )
-    if existing is not None:
-        # Already confirmed: the log line the finding cites stays its evidence; a second line is not stored.
-        return ConfirmSsrfResult(
-            run_id=matched_run_id,
-            token=clean_token,
-            finding=existing,
-            log_evidence_id=await _cited_log_evidence_id(store, matched_run_id, existing),
-            lead_evidence_id=lead_ev.id,
-            outer_evidence_id=outer_ev_id,
-            already_confirmed=True,
-        )
-    log_ev = ConfigEvidence(
-        id='',
-        source=f'operator-log:{matched_run_id}:{source_label}',
-        config=ConfigExcerpt(path=f'ssrf-log/{clean_token}.log', format=LOG_FORMAT, content=log_text),
-    )
-    log_ev = log_ev.model_copy(update={'id': evidence_id(log_ev)})
-    await store.add_evidence(matched_run_id, log_ev)
-
-    cited = list(dict.fromkeys([outer_ev_id, lead_ev.id, log_ev.id, *source_ids]))
-    fid = finding_id(CHECK_ID, subject, title, cited)
-    finding = Finding(
-        id=fid,
+    return Finding(
+        id=finding_id,
         check_id=CHECK_ID,
         check_version=CHECK_VERSION,
         severity='medium',
         subject=subject,
-        title=title,
+        title=CONFIRMED_SSRF_TITLE,
         description=(
-            f'Operator log evidence ({log_ev.id}) confirmed correlation token {clean_token} sent via '
+            f'Operator log evidence ({log_evidence_id}) confirmed correlation token {token} sent via '
             f'parameter {parameter!r} using payload shape {shape_name!r} ({payload_url}) at {sent_at}. '
             'This establishes only what the supplied log line shows: that the target issued a request '
             'carrying the token. It does not by itself establish response contents, redirect following, '
             'or internal data exposure.'
         ),
-        evidence_ids=cited,
+        evidence_ids=cited_evidence_ids,
         remediation=(
             'Validate the fetched URL against an allowlist of schemes and hosts, resolve and pin the '
             'address before connecting, refuse loopback/private/link-local/metadata destinations, and '
@@ -1074,28 +1001,24 @@ async def confirm_ssrf_lead(
         ),
         status='reported',
     )
-    await store.commit_findings(matched_run_id, [finding])
-    await store.upsert_coverage(
-        matched_run_id,
-        [
-            CoverageEntry(
-                surface=f'{lead["method"]} {lead["url"]} ({parameter}, {shape_name})',
-                risk_area=_RISK_AREA,
-                outcome='reported',
-                source='check_observed',
-                evidence_ids=[outer_ev_id, lead_ev.id, log_ev.id],
-                reason=f'confirmed by operator log evidence {log_ev.id} for token {clean_token}',
-            )
-        ],
-    )
-    return ConfirmSsrfResult(
-        run_id=matched_run_id,
-        token=clean_token,
-        finding=finding,
-        log_evidence_id=log_ev.id,
-        lead_evidence_id=lead_ev.id,
-        outer_evidence_id=outer_ev_id,
-        already_confirmed=False,
+
+
+def build_confirmed_ssrf_coverage(
+    *,
+    lead: dict[str, Any],
+    token: str,
+    outer_evidence_id: str,
+    lead_evidence_id: str,
+    log_evidence_id: str,
+) -> CoverageEntry:
+    """Build the ``reported`` coverage entry for an operator-log-confirmed ``ssrf-lead`` probe."""
+    return CoverageEntry(
+        surface=f'{lead["method"]} {lead["url"]} ({lead["parameter"]}, {lead["payload_shape"]})',
+        risk_area=_RISK_AREA,
+        outcome='reported',
+        source='check_observed',
+        evidence_ids=[outer_evidence_id, lead_evidence_id, log_evidence_id],
+        reason=f'confirmed by operator log evidence {log_evidence_id} for token {token}',
     )
 
 

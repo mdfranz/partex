@@ -1000,7 +1000,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 
 def _cmd_confirm_ssrf(args: argparse.Namespace) -> int:
-    from .checks.ssrf import ConfirmSsrfResult, confirm_ssrf_lead
+    from .checks.ssrf import ConfirmSsrfResult
+    from .engine import confirm_ssrf_lead
 
     db_path = resolve_db_path(args.db)
     if not db_path.exists():
