@@ -445,15 +445,33 @@ def test_only_an_explicit_approve_option_approves(response: AskUserResponse, exp
 
 
 def test_terminal_asker_matches_the_pinned_pax_answerer_api() -> None:
-    """``terminal_asker`` subclasses ``TerminalAnswerer`` and calls its private ``_ask``; check both still exist."""
+    """``terminal_asker`` subclasses ``TerminalAnswerer`` and calls its private ``_answer``; check both still exist."""
     from pydantic_ai_pax.builtin_plugins.ask_user_menu import (
         TerminalAnswerer,
     )
 
-    ask = vars(TerminalAnswerer).get('_ask')
-    assert ask is not None, 'TerminalAnswerer._ask is gone; terminal_asker needs a new way to show a held write'
-    assert {'request', 'held'} <= set(inspect.signature(ask).parameters)
+    answer = vars(TerminalAnswerer).get('_answer')
+    assert answer is not None, 'TerminalAnswerer._answer is gone; terminal_asker needs a new way to show a held write'
+    assert {'request', 'approval', 'held'} <= set(inspect.signature(answer).parameters)
     assert {'full_screen', 'console'} <= set(inspect.signature(TerminalAnswerer.__init__).parameters)
+
+
+async def test_terminal_asker_reopens_a_picker_closed_unanswered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_ask`` returns ``None`` when a focus switch closes the picker; the write is asked again, not decided."""
+    from pydantic_ai_pax.builtin_plugins.ask_user_menu import (
+        TerminalAnswerer,
+    )
+
+    responses = [None, AskUserResponse(answers=(AskUserAnswer(header='Approve write?', selected=(DENY,)),))]
+
+    async def fake_ask(self: Any, request: Any, *, held: Any = None) -> AskUserResponse | None:
+        return responses.pop(0)
+
+    monkeypatch.setattr(TerminalAnswerer, '_ask', fake_ask)
+    ask = terminal_asker(_Host(True))
+    action = WriteAction.build('POST', 'https://app.test/api/orders', [], None, [])
+    assert await ask(action) == Decision('deny', 'operator', None)
+    assert not responses
 
 
 # ── the /scope plugin binds the terminal picker only when there is a terminal ──
