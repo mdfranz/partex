@@ -44,14 +44,16 @@ from ..models import (
     WRITE_METHODS,
     ArtifactEvidence,
     Finding,
+    Headers,
     HttpEvidence,
     Scope,
+    get_header,
     redact,
 )
 from ..registry import builtin_skill_root, load_skills
 from ..scope import check_url
 from ..storage import RunStore, run_reports_dir, write_report
-from ..target import preview_credentials
+from ..target import preview_credentials, preview_request_headers
 from .approval import WriteAction, WriteGate, scrub_secrets, scrub_secrets_counted
 from .search import WebSearcher
 from .tools import BRIEFING_TAG, REVIEWER_TOOLS, ReviewDeps, frame_untrusted
@@ -171,6 +173,14 @@ def _finding_row(finding: Finding) -> dict[str, Any]:
     }
 
 
+def _request_header_names(headers: dict[str, str] | None, wire_headers: Headers) -> list[str]:
+    """Keep caller-supplied names and disclose an implicit Cookie without listing other defaults."""
+    names = list(headers or {})
+    if 'cookie' not in map(str.lower, names) and get_header(wire_headers, 'Cookie') is not None:
+        names.append('Cookie')
+    return sorted(names)
+
+
 async def http_request(
     ctx: RunContext[TesterDeps],
     method: str,
@@ -237,6 +247,7 @@ async def http_request(
         reason = scrub_secrets(str(exc), secrets)
         await _audit(ctx, 'http_request', args, {'error': reason})
         raise ToolFailed(f'request failed: {reason}') from exc
+    args['header_names'] = _request_header_names(headers, evidence.http.request.headers)
     await _audit(ctx, 'http_request', args, {'evidence_id': evidence.id, 'status': evidence.http.response.status_code})
     return await _discovery_note(ctx) + frame_untrusted('http_exchange', _exchange_for_model(evidence, secrets))
 
@@ -286,7 +297,10 @@ async def _approve_write(
         await _audit(ctx, 'http_request', args, {'refused': 'budget', 'budget': which})
         raise ToolFailed(f'the engagement {which} budget is spent; nothing was sent')
 
-    action = WriteAction.build(verb, url, sorted(headers or {}), body, secrets, credentials=credentials)
+    # Cookie matching depends on the URL. Preview the jar without rebuilding caller headers or the body.
+    header_names = _request_header_names(headers, preview_request_headers(session.client, verb, url))
+    args['header_names'] = header_names
+    action = WriteAction.build(verb, url, header_names, body, secrets, credentials=credentials)
     decision = await ctx.deps.write_gate.decide(action)
     await _audit(
         ctx,
@@ -332,7 +346,9 @@ def scope_refusal_advice(exc: ScopeViolation) -> str:
     return 'You cannot change scope; this URL is outside the engagement rules (path, exclusion, or malformed).'
 
 
-async def _run_batch_item(session: LiveSession, item: BatchRequestItem, secrets: Sequence[str]) -> dict[str, Any]:
+async def _run_batch_item(
+    session: LiveSession, item: BatchRequestItem, secrets: Sequence[str], audit_args: dict[str, Any]
+) -> dict[str, Any]:
     verb = item.method.strip().upper()
     path_display = scrub_secrets(item.path, secrets)
     if verb not in SAFE_METHODS:
@@ -367,6 +383,7 @@ async def _run_batch_item(session: LiveSession, item: BatchRequestItem, secrets:
             'error': 'internal',
             'reason': scrub_secrets(f'{type(exc).__name__}: {exc}', secrets),
         }
+    audit_args['header_names'] = _request_header_names(item.headers, evidence.http.request.headers)
     return {'path': path_display, 'status': evidence.http.response.status_code, 'evidence_id': evidence.id}
 
 
@@ -392,10 +409,18 @@ async def http_request_batch(ctx: RunContext[TesterDeps], requests: list[BatchRe
     secrets = _session_secrets(session)
     limiter = anyio.CapacityLimiter(BATCH_CONCURRENCY)
     items: list[dict[str, Any] | None] = [None] * len(requests)
+    audit_requests = [
+        {
+            'method': item.method.strip().upper(),
+            'url': scrub_secrets(_batch_url(session, item), secrets),
+            'header_names': sorted(item.headers or {}),
+        }
+        for item in requests
+    ]
 
     async def _send_one(index: int, item: BatchRequestItem) -> None:
         async with limiter:
-            items[index] = await _run_batch_item(session, item, secrets)
+            items[index] = await _run_batch_item(session, item, secrets, audit_requests[index])
 
     async with anyio.create_task_group() as tg:
         for index, item in enumerate(requests):
@@ -407,21 +432,10 @@ async def http_request_batch(ctx: RunContext[TesterDeps], requests: list[BatchRe
     errored = sum(1 for row in resolved if 'error' in row)
     # Audit parity with http_request: every item's method, scrubbed url and header names, and its outcome
     # (header values never).
-    args = {
-        'count': len(requests),
-        'requests': [
-            {
-                'method': item.method.strip().upper(),
-                'url': scrub_secrets(_batch_url(session, item), secrets),
-                'header_names': sorted(item.headers or {}),
-            }
-            for item in requests
-        ],
-    }
     await _audit(
         ctx,
         'http_request_batch',
-        args,
+        {'count': len(requests), 'requests': audit_requests},
         {'total': len(requests), 'sent': sent, 'refused': refused, 'errored': errored, 'items': resolved},
     )
     return await _discovery_note(ctx) + frame_untrusted('http_exchange_batch', resolved)
