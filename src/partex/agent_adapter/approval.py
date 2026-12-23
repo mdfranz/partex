@@ -174,8 +174,9 @@ def decision_from(response: AskUserResponse) -> Decision:
 def terminal_asker(host: Any) -> Asker:
     """Ask in Pax's inline terminal picker on *host* (a ``PluginHost``), printing the full action first.
 
-    This subclasses Pax's ``TerminalAnswerer`` and calls its private ``_ask`` so a write approval reuses the same
-    inline picker and terminal hand-off as ``ask_user``. ``pydantic-ai-pax`` is locked in ``uv.lock``;
+    This subclasses Pax's ``TerminalAnswerer`` and calls its private ``_answer`` so a write approval reuses the same
+    inline picker and terminal hand-off as ``ask_user``, and reopens a picker that a focus switch closed
+    unanswered. ``pydantic-ai-pax`` is locked in ``uv.lock``;
     ``tests/test_write_approval.py`` fails loudly if a bump changes the API this relies on.
     """
     from pydantic_ai_pax.builtin_plugins.ask_user_menu import TerminalAnswerer
@@ -185,7 +186,8 @@ def terminal_asker(host: Any) -> Asker:
             what = 'a request with credentials' if action.credentials else 'a state-changing request'
             held = Text(f'http_request waits for approval to send {what}:\n')
             held.append(action.describe())
-            return await self._ask(approval_request(action, f'write-{id(action):x}'), held=held)
+            request = approval_request(action, f'write-{id(action):x}')
+            return await self._answer(request, approval=True, held=held)
 
     answerer = _WriteAnswerer(full_screen=host.full_screen, console=host.console)
 
