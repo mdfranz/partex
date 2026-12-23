@@ -75,6 +75,13 @@ class ActiveCheck(Protocol):
     ``probe(evidence, client, roles=<name → partex.roles.RoleHandle>)`` so the
     check can compare scoped identities (#27).  Checks that don't set the flag
     keep the two-argument signature.
+
+    A check may set ``observer_aware = True`` (#365).  The engine then builds the
+    operator's callback observer from trusted engagement configuration only
+    (``engagement.callbacks`` + ``scope.callback_hosts``), binds it before the run
+    row exists, and passes it as ``probe(evidence, client, observer=CallbackSpy,
+    scope=Scope, on_callback=<persist CallbackEvent → CallbackEvidence>)``.  The
+    check never constructs a provider or listener itself.
     """
 
     check_id: str

@@ -6,7 +6,8 @@ description: >-
 modes:
   - passive
   - active
-checks: []
+checks:
+  - ssrf-callback
 license: Apache-2.0
 metadata:
   author: partex
@@ -29,11 +30,15 @@ methodology (full citations and reviewed-source provenance are in `docs/skills/s
 
 ## Current capability boundary
 
-#196 ships a data-only playbook plus pure candidate/preflight functions. It does **not** register an
-active check, callback listener, agent network tool, finding, or verification recipe. Without an
-explicit operator-controlled callback provider and policy, remain in passive analysis and record
-`needs_follow_up`. Active callback evidence belongs to #365; response-only open redirect belongs to
-#366.
+`ssrf-callback` is an **explicitly selected** active check; it is never in a default check set. It probes
+only the safe `GET` query candidates the #196 planner produces, and only when the operator configured a
+callback observer (`engagement.callbacks.base_url` naming an env var that holds the base URL, plus
+`scope.callback_hosts` authorizing its host). The observer binds a loopback address only; partex never
+opens a public listener and has no built-in collaborator. Without that configuration the check is refused
+before any socket, sends nothing, and spends no budget.
+
+A finding requires a matching fresh-token callback event; everything else is `needs_follow_up`. Open
+redirect (response-only) belongs to #366 and is never reported by this check.
 
 ## Route the lead before testing it
 

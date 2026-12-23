@@ -7,7 +7,12 @@ returns safe-GET candidates and explicit skips. `prepare_ssrf_probe` only constr
 when both the outer scope and independent operator callback scope are supplied. Neither function opens
 a socket or spends budget.
 
-## Eligible first active shape (#365)
+## Eligible first active shape (#365) — shipped as `ssrf-callback`
+
+The active check `ssrf-callback` implements this shape. It is explicitly selected (never a default),
+requires `engagement.callbacks.base_url` (an env var name holding the observer base URL) and
+`scope.callback_hosts`, and binds a loopback-only observer. Every non-match outcome below is recorded
+as `needs_follow_up` coverage, never `no_issue_found`.
 
 - One concrete `GET` query-parameter candidate at a time.
 - One operator-controlled HTTP(S) callback with a fresh unguessable path/token per probe.

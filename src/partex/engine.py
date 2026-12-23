@@ -40,11 +40,13 @@ from .bundle import MAX_CONTENT_BYTES, load_bundle
 from .checks import HeaderInput, PassiveCheck
 from .engagement import MANIFEST_NAME, check_credentials_available, load_engagement
 from .errors import BudgetExhausted, PartexError, ScopeViolation, ValidationFailed
-from .ids import finding_id
+from .ids import evidence_id, finding_id
 from .models import (
     SAFE_METHODS,
     WRITE_METHODS,
     ArtifactEvidence,
+    CallbackEvent,
+    CallbackEvidence,
     ConfigEvidence,
     CoverageEntry,
     Engagement,
@@ -65,6 +67,7 @@ from .scope import apply_urls, as_prefix, check_url, entry_url, extend_scope, pa
 from .storage import RunState, RunStore, run_artifact_dir
 from .target import (
     DEFAULT_MAX_ASSET_BYTES,
+    CallbackSpy,
     RequestBudget,
     ScopedHttpClient,
     check_method_policy,
@@ -619,6 +622,15 @@ async def run_test(
     except _GateRefused as exc:
         return await invalid(exc.rule_code or 'engagement-invalid', str(exc))
 
+    # #365: an observer-aware check gets its callback observer from trusted operator configuration only.
+    # Resolved and bound before the run row exists, so a refused configuration opens no socket and spends nothing.
+    observer: CallbackSpy | None = None
+    if any(getattr(check, 'observer_aware', False) for check in active):
+        try:
+            observer = _start_callback_observer(engagement)
+        except _GateRefused as exc:
+            return await invalid(exc.rule_code or 'callback-observer-invalid', str(exc))
+
     seed_plan: SeedPlan | None = None
     if seed_bundle is not None:
         try:
@@ -663,6 +675,16 @@ async def run_test(
         role_client_handles = role_handles(
             engagement, on_capture=on_capture, source=f'capture:{run_id}', budget=budget, pins=pins
         )
+
+    async def on_callback(event: CallbackEvent) -> CallbackEvidence:
+        # A callback event is evidence of its own kind: committed like a capture and made citable by
+        # linking it to the outer probe through the token the check issued, never by copying its content.
+        evidence = CallbackEvidence(id='', source=f'callback:{run_id}', callback=event)
+        evidence = evidence.model_copy(update={'id': evidence_id(evidence)})
+        await store.add_evidence(run_id, evidence)
+        captured.append(evidence)
+        return evidence
+
     seeded = 0
     seed_skipped = 0
     try:
@@ -713,6 +735,16 @@ async def run_test(
                     replayable = [item for item in captured if is_replayable(item)]  # probes resend what they get
                     if getattr(check, 'role_aware', False):
                         drafts = await check.probe(replayable, client, roles=role_client_handles)
+                    elif getattr(check, 'observer_aware', False):
+                        if observer is None:
+                            raise CheckFailed(check.check_id, 'observer-aware check ran without a callback observer')
+                        drafts = await check.probe(
+                            replayable,
+                            client,
+                            observer=observer,
+                            scope=engagement.scope,
+                            on_callback=on_callback,
+                        )
                     elif refresh:
                         drafts = await check.probe(replayable, client)
                     else:
@@ -803,6 +835,38 @@ async def run_test(
         for handle in role_client_handles.values():
             await handle.client.aclose()
         await client.aclose()
+        if observer is not None:
+            observer.aclose()
+
+
+def _start_callback_observer(engagement: Engagement) -> CallbackSpy:
+    """Resolve the operator's callback base URL from its env var and bind the loopback observer (#365).
+
+    Only ``engagement.callbacks`` (variable **names**) and ``scope.callback_hosts`` decide the destination;
+    nothing in target evidence or a model can. A missing variable, a host the operator did not authorize,
+    or a non-loopback bind is refused before any socket opens.
+    """
+    variable = engagement.callbacks.get('base_url')
+    if variable is None:
+        raise _GateRefused(
+            'engagement.callbacks.base_url must name the env var holding the callback base URL',
+            rule_code='callback-observer-missing',
+        )
+    base_url = os.environ.get(variable, '')
+    if not base_url:
+        raise _GateRefused(f'callback env var {variable!r} is not set', rule_code='credential-missing')
+    if not engagement.scope.callback_hosts:
+        raise _GateRefused(
+            'scope.callback_hosts is empty: no callback observation is authorized', rule_code='scope-invalid'
+        )
+    try:
+        spy = CallbackSpy(base_url, engagement.scope.callback_hosts)
+        spy.start()
+    except ScopeViolation as exc:
+        raise _GateRefused(str(exc), rule_code=exc.rule_code or 'scope-invalid') from exc
+    except OSError as exc:
+        raise _GateRefused(f'cannot bind the callback observer: {exc}', rule_code='callback-bind') from exc
+    return spy
 
 
 def _derive_openapi_from_artifact(item: ArtifactEvidence) -> ConfigEvidence | None:

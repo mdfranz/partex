@@ -172,6 +172,7 @@ def check_credentials_available(engagement: Engagement, env: Mapping[str, str] |
     env = os.environ if env is None else env
     referenced = {var for var in engagement.credentials.values()}
     referenced.update(engagement.roles.values())
+    referenced.update(engagement.callbacks.values())
     return sorted(var for var in referenced if var not in env)
 
 

@@ -38,10 +38,11 @@ observer failure, wrong parser behavior, and bounded-budget exhaustion all leave
 
 ## Replay
 
-Callback-aware replay belongs to #365. It needs a fresh token and observation window, exclusion of old
-events, and newly persisted callback evidence. A hardened target with a working observer may be
-`not_reproduced`; observer failure is `inconclusive`. Until that protocol exists, emit no blind-SSRF
-verification recipe and never substitute an HTTP-only recipe that cannot observe the proof.
+Callback-aware replay shipped with #365 (`partex verify` on an `ssrf-callback` finding): it issues a fresh
+token, opens a new observation window that excludes every earlier event by arrival sequence, and persists
+the new callback evidence. A hardened target with a working observer is `not_reproduced`; an observer that
+cannot start, a transport error, or budget exhaustion is `inconclusive`. `ssrf-callback` never emits an
+HTTP-only `verify_recipe`: replaying the outer request alone cannot observe the proof.
 
 Confirm only the demonstrated primitive. Severity is assessed separately from proof strength; do not
 claim internal access, metadata exposure, credential theft, or RCE without corresponding evidence.

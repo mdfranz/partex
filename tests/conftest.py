@@ -29,7 +29,7 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.models.wrapper import WrapperModel
 
 # Later issues append 'tests.plugins.<module>' entries here without editing fixture bodies.
-pytest_plugins: list[str] = ['plugins.store', 'plugins.target_app', 'plugins.decision']
+pytest_plugins: list[str] = ['plugins.store', 'plugins.target_app', 'plugins.decision', 'plugins.ssrf_servers']
 
 
 class HermeticNetworkError(RuntimeError):

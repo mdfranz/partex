@@ -17,6 +17,7 @@ from .export import SEVERITY_RANK
 from .models import (
     REDACTED,
     ArtifactEvidence,
+    CallbackEvidence,
     CoverageEntry,
     Evidence,
     Finding,
@@ -490,6 +491,8 @@ def build_targets_rollup(
                     acc.js_count += 1
                 if not ev.tls_verified:
                     acc.tls_unverified = True
+            elif isinstance(ev, CallbackEvidence):
+                continue  # an operator-observed callback (#365) belongs to no target origin
             else:
                 cfg_key = canonical_origin(ev.config.path) if '://' in ev.config.path else None
                 if cfg_key is None and '://' in ev.source:

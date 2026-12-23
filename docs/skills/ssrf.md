@@ -1,15 +1,20 @@
 # Research: `ssrf` (Server-Side Request Forgery)
 
 - **Priority / Slice:** Data-only playbook and pure candidate planner (issue #196);
-  operator-controlled callback observation and active canary probing belong to #365, and
-  response-only open-redirect probing belongs to #366.
+  operator-controlled callback observation, active canary probing, persisted callback
+  evidence, and fresh-token verification (issue #365, shipped); response-only
+  open-redirect probing belongs to #366.
 - **Skill Path:** `skills/ssrf/SKILL.md` (`reference/lead-discovery.md`,
   `reference/probe-matrix.md`, `reference/verification-criteria.md`,
   `reference/guardrails.md`)
-- **Check ID & Protocol:** None yet (`checks: []`). No active check, callback listener,
-  transport, finding, or verification recipe is registered in #196. Passive lead discovery
-  consumes `openapi-spec-review` declarations and replayable `HttpEvidence`; `js-analysis`
-  provides corroboration only.
+- **Check ID & Protocol:** `ssrf-callback` (active, explicitly selected, `observer_aware`).
+  It consumes the #196 planner's safe `GET` candidates, probes through the scoped
+  `TargetClient`, and confirms only with a fresh-token callback observed by the
+  operator-configured loopback `CallbackSpy` (`target.py`, the one socket-owning module).
+  Findings cite both the outer exchange and a `callback_event` evidence record; verification
+  is callback-aware (fresh token, fresh window) and never emits an HTTP-only recipe.
+  Passive lead discovery consumes `openapi-spec-review` declarations and replayable
+  `HttpEvidence`; `js-analysis` provides corroboration only.
 - **Standards & References:**
   - **OWASP WSTG v4.2:**
     - [WSTG-INPV-19 — Testing for Server-Side Request Forgery](https://owasp.org/www-project-web-security-testing-guide/v42/4-Web_Application_Security_Testing/07-Input_Validation_Testing/19-Testing_for_Server-Side_Request_Forgery)
@@ -343,7 +348,7 @@ evidence.
 
 ## 6. Adversarial Test Matrix & Follow-Up Fixture-Triad Blueprint (#365 / #366)
 
-### Current hermetic coverage (`tests/test_ssrf.py`, 21 tests)
+### Current hermetic coverage (`tests/test_ssrf.py`, 43 tests)
 
 - Duplicate/blank/encoded query parameters and selected-value removal.
 - Strong/weak name classification and `ssrf` / `open-redirect` separation.
@@ -357,10 +362,16 @@ evidence.
 - Callback canonicalization and independent scope refusal **before** query mutation.
 - Fragment, placeholder, double-encoded placeholder, redaction, semicolon, field-count,
   malformed-escape, invalid-UTF-8, forged-candidate, and `open-redirect` refusal.
-- Data-only skill loading via `build_registry` with `checks: []` and all four references
-  present.
+- Data-only skill loading via `build_registry` with `checks: ['ssrf-callback']` and all four
+  references present.
+- #365 live matrix on two loopback servers (`tests/plugins/ssrf_servers.py`): blind retrieval,
+  synchronous retrieval plus marker, reflection-only, fixed-fetch, stale-token, redirect not
+  followed, open redirect without fetch, delayed callback past the window, hardened replay,
+  observer failure, outer/callback refusal-before-send, captured-secret exclusion, budget
+  exhaustion, `CallbackEvidence` store/bundle round trips and redaction, and the observer's
+  refusal of unauthorized or non-loopback binds.
 
-### Fixture-triad blueprint for #365 (two loopback servers + callback observer)
+### Fixture-triad blueprint for #365 (two loopback servers + callback observer) — implemented
 
 1. **Clean & false-positive-resistant cases (zero SSRF findings):**
    - Reflection-only endpoint echoing the callback URL/marker with no callback event.

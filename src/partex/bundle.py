@@ -36,7 +36,7 @@ from pydantic import BaseModel, ConfigDict, Discriminator, Field, TypeAdapter, V
 
 from .errors import ValidationFailed
 from .ids import canonical_json, evidence_id, sha256_hex
-from .models import ConfigEvidence, ConfigExcerpt, Evidence, HttpEvidence, HttpExchange
+from .models import CallbackEvent, CallbackEvidence, ConfigEvidence, ConfigExcerpt, Evidence, HttpEvidence, HttpExchange
 
 MANIFEST_NAME = 'bundle.json'
 SCHEMA_VERSION = 1
@@ -92,9 +92,19 @@ class _ConfigRecord(BaseModel):
     secret_fields: list[str] = Field(default_factory=list[str])
 
 
-type _EvidenceRecord = Annotated[_HttpRecord | _ConfigRecord, Discriminator('kind')]
+class _CallbackRecord(BaseModel):
+    """An operator-observed callback event (#365); correlation facts only, never the raw token or content."""
 
-_record_adapter: TypeAdapter[_HttpRecord | _ConfigRecord] = TypeAdapter(_EvidenceRecord)
+    model_config = ConfigDict(extra='forbid')
+
+    kind: Literal['callback_event']
+    callback: CallbackEvent
+    secret_fields: list[str] = Field(default_factory=list[str])
+
+
+type _EvidenceRecord = Annotated[_HttpRecord | _ConfigRecord | _CallbackRecord, Discriminator('kind')]
+
+_record_adapter: TypeAdapter[_HttpRecord | _ConfigRecord | _CallbackRecord] = TypeAdapter(_EvidenceRecord)
 
 
 # ── Result ────────────────────────────────────────────────────────────────────
@@ -233,6 +243,10 @@ def _parse_evidence(relative: str, raw: bytes) -> Evidence:
         if isinstance(record, _HttpRecord):
             _check_http_caps(relative, record.http)
             item = HttpEvidence(id='', source=relative, http=record.http, secret_fields=record.secret_fields)
+        elif isinstance(record, _CallbackRecord):
+            item = CallbackEvidence(
+                id='', source=relative, callback=record.callback, secret_fields=record.secret_fields
+            )
         else:
             _check_content_cap(relative, 'config.content', record.config.content)
             item = ConfigEvidence(id='', source=relative, config=record.config, secret_fields=record.secret_fields)

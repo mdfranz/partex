@@ -11,17 +11,33 @@ response probing belongs to #366 and can reuse :func:`replace_query_parameter`.
 
 import hashlib
 import re
-from collections.abc import Iterator, Sequence
+import secrets
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal, cast
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 from ..credentials import PLACEHOLDER
-from ..errors import ScopeViolation
-from ..models import REDACTED, ConfigEvidence, Evidence, HttpEvidence, Scope, get_header
+from ..errors import BudgetExhausted, PartexError, ScopeViolation
+from ..models import (
+    REDACTED,
+    CallbackEvent,
+    CallbackEvidence,
+    ConfigEvidence,
+    CoverageEntry,
+    Evidence,
+    Finding,
+    FindingDraft,
+    HttpEvidence,
+    Scope,
+    VerificationRecipe,
+    get_header,
+)
 from ..openapi_resolver import HTTP_METHODS
 from ..scope import check_url, parse_scoped_url
-from ..target import is_replayable
+from ..target import DEFAULT_CALLBACK_WINDOW, CallbackSpy, is_replayable, token_digest
+from . import TargetClient
 from .openapi_spec_review import (
     _deref_local,
     _expand_server_url,
@@ -32,16 +48,19 @@ from .openapi_spec_review import (
 )
 
 __all__ = [
+    'CHECK_ID',
     'LeadKind',
     'PreparedSsrfProbe',
     'SkipReason',
     'SkippedUrlFetchLead',
+    'SsrfCallbackCheck',
     'SsrfCandidatePlan',
     'UrlFetchCandidate',
     'classify_url_lead',
     'plan_ssrf_candidates',
     'prepare_ssrf_probe',
     'replace_query_parameter',
+    'ssrf_callback_check',
 ]
 
 type LeadKind = Literal['ssrf', 'open-redirect']
@@ -565,3 +584,248 @@ def prepare_ssrf_probe(
         raise ScopeViolation(f'candidate URL has an invalid query: {exc}', rule_code='scope-invalid') from exc
     check_url(scope, probe_url)
     return PreparedSsrfProbe(candidate=candidate, url=probe_url, callback_url=canonical_callback)
+
+
+# ── Active callback-evidenced check (#365) ────────────────────────────────────
+
+CHECK_ID = 'ssrf-callback'
+CHECK_VERSION = '1.0'
+CHECK_TITLE = 'Callback-Confirmed Server-Side Request Forgery'
+CHECK_DESCRIPTION = (
+    'Send one safe GET per URL-fetch candidate with a fresh operator-callback token and report SSRF only '
+    'when the operator observer records the matching inbound callback within the observation window.'
+)
+_RISK_AREA = 'ssrf-callback'
+_CALLBACK_SEGMENT = 'hit'
+"""Fixed first segment of every intended callback path; the fresh token is the second segment."""
+_MAX_PROBES_PER_CHECK = 20
+"""Bounded probe circuit breaker; exhaustion is ``needs_follow_up``, never a clean result."""
+
+type CallbackCommit = Callable[[CallbackEvent], Awaitable[CallbackEvidence]]
+"""Persist one observed callback event and return its evidence record (with its ``ev_`` id)."""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec='milliseconds')
+
+
+def callback_path(token: str) -> str:
+    """The intended callback path for *token*: the token is the final segment, so the observer hashes it."""
+    return f'/{_CALLBACK_SEGMENT}/{token}'
+
+
+def callback_scope_for(scope: Scope, callback_base_url: str) -> Scope:
+    """The independent callback authorization: ``callback_hosts`` plus the port of the operator's base URL.
+
+    Target ``hosts`` and ``ports`` never migrate into callback authority. A scope with no callback hosts
+    authorizes nothing (every candidate is refused before any send). The port is the one the operator put
+    in the configured base URL, so authorizing the observer is one explicit operator decision.
+    """
+    if not scope.callback_hosts:
+        return Scope(hosts=['callback-not-authorized.invalid'])
+    parts = urlsplit(callback_base_url)
+    port = parts.port if parts.port is not None else (443 if parts.scheme == 'https' else 80)
+    return Scope(hosts=list(scope.callback_hosts), ports=[port])
+
+
+class SsrfCallbackCheck:
+    """Explicitly selected active check; never part of the default active set.
+
+    The observer is handed in by the engine from trusted operator configuration (``Engagement.callbacks``
+    and ``scope.callback_hosts``); the check never derives a callback destination from target evidence or
+    model output, never opens a listener, and sends only through the scoped ``TargetClient``. A finding
+    requires a matching :class:`CallbackEvent`; every other outcome — no callback, observer failure, target
+    timeout or transport error, budget exhaustion — records ``needs_follow_up`` coverage and never
+    ``no_issue_found``.
+    """
+
+    check_id = CHECK_ID
+    version = CHECK_VERSION
+    title = CHECK_TITLE
+    description = CHECK_DESCRIPTION
+    observer_aware = True
+
+    def __init__(self, *, window: float = DEFAULT_CALLBACK_WINDOW, token_bytes: int = 32) -> None:
+        self._window = window
+        self._token_bytes = token_bytes
+
+    def applies_to(self, evidence: Sequence[Evidence]) -> bool:
+        return any(isinstance(item, (HttpEvidence, ConfigEvidence)) for item in evidence)
+
+    async def probe(
+        self,
+        evidence: Sequence[Evidence],
+        client: TargetClient,
+        *,
+        observer: CallbackSpy | None = None,
+        scope: Scope | None = None,
+        on_callback: CallbackCommit | None = None,
+    ) -> list[FindingDraft]:
+        """Probe every safe ``ssrf`` candidate once; a draft exists only with a matching callback event."""
+        if observer is None or scope is None or on_callback is None:
+            raise PartexError(
+                'ssrf-callback requires an operator-configured callback observer '
+                '(engagement.callbacks + scope.callback_hosts); nothing was sent',
+                rule_code='callback-observer-missing',
+            )
+        callback_scope = callback_scope_for(scope, observer.base_url)
+        plan = plan_ssrf_candidates(evidence, scope)
+        self._pending: list[CoverageEntry] = []
+        drafts: list[FindingDraft] = []
+        ssrf_candidates = [candidate for candidate in plan.candidates if candidate.lead_kind == 'ssrf']
+        for skip in plan.skipped:
+            if skip.lead_kind != 'ssrf':
+                continue  # open-redirect leads belong to #366
+            self._pending.append(
+                _inconclusive(skip.operation, skip.evidence_id, f'{skip.reason}: {skip.detail or skip.parameter}')
+            )
+        for index, candidate in enumerate(ssrf_candidates):
+            if index >= _MAX_PROBES_PER_CHECK:
+                for leftover in ssrf_candidates[index:]:
+                    self._pending.append(
+                        _inconclusive(leftover.operation, leftover.evidence_ids[0], 'probe-limit-reached')
+                    )
+                break
+            draft = await self._probe_one(candidate, client, observer, scope, callback_scope, on_callback)
+            if draft is not None:
+                drafts.append(draft)
+        return drafts
+
+    def coverage(self, evidence: Sequence[Evidence]) -> list[CoverageEntry]:
+        """The ledger rows ``probe`` accumulated; empty when ``probe`` did not run."""
+        pending = getattr(self, '_pending', None)
+        return list(pending) if pending else []
+
+    async def _probe_one(
+        self,
+        candidate: UrlFetchCandidate,
+        client: TargetClient,
+        observer: CallbackSpy,
+        scope: Scope,
+        callback_scope: Scope,
+        on_callback: CallbackCommit,
+    ) -> FindingDraft | None:
+        """Refusal-before-send covers both URLs; then one GET, then a bounded wait for the matching callback."""
+        token = secrets.token_urlsafe(self._token_bytes)
+        callback_url = f'{observer.base_url}{callback_path(token)}'
+        try:
+            prepared = prepare_ssrf_probe(candidate, scope, callback_url=callback_url, callback_scope=callback_scope)
+        except ScopeViolation as exc:
+            self._pending.append(_inconclusive(candidate.operation, candidate.evidence_ids[0], f'refused: {exc}'))
+            return None
+        after_seq = observer.last_seq()
+        digest = token_digest(token)
+        intended = callback_path(token)
+        try:
+            outer = await client.request('GET', prepared.url)
+        except BudgetExhausted as exc:
+            self._pending.append(
+                _inconclusive(candidate.operation, candidate.evidence_ids[0], f'budget exhausted: {exc}')
+            )
+            raise
+        except PartexError as exc:
+            self._pending.append(
+                _inconclusive(candidate.operation, candidate.evidence_ids[0], f'transport error: {exc}')
+            )
+            return None
+        try:
+            event = await observer.wait_for_match(digest, intended, after_seq=after_seq, window=self._window)
+        except (OSError, RuntimeError) as exc:  # observer failure is inconclusive, never a negative result
+            self._pending.append(
+                _inconclusive(candidate.operation, outer.id, f'observer failure: {type(exc).__name__}')
+            )
+            return None
+        if event is None:
+            self._pending.append(
+                _inconclusive(candidate.operation, outer.id, f'no callback within {self._window:g}s window')
+            )
+            return None
+        persisted = await on_callback(event)
+        marker = self._response_marker(outer)
+        return FindingDraft(
+            check_id=CHECK_ID,
+            check_version=CHECK_VERSION,
+            severity='medium',
+            subject=f'{candidate.method} {candidate.url} ({candidate.parameter})',
+            title='Server-side request to an operator-controlled callback URL',
+            description=(
+                f'The target fetched the operator callback {intended} after a request to the selected '
+                f'parameter {candidate.parameter!r}; the fresh-token callback was observed at '
+                f'{persisted.callback.observed_at} from {persisted.callback.source_address}.'
+                + (' A canary response marker was also reflected, supporting synchronous retrieval.' if marker else '')
+                + ' This proves server-side retrieval of the callback only; redirect following, internal '
+                'reachability, and data exposure are not established.'
+            ),
+            evidence_ids=[outer.id, persisted.id, *candidate.evidence_ids],
+            remediation=(
+                'Validate the fetched URL against an allowlist of schemes and hosts, resolve and pin the '
+                'address before connecting, refuse loopback/private/link-local/metadata destinations, and '
+                'apply the restriction after every redirect.'
+            ),
+        )
+
+    def _response_marker(self, outer: HttpEvidence) -> bool:
+        """A callback URL echoed in the outer response body supports (never replaces) the callback event."""
+        body = outer.http.response.body
+        return body is not None and _CALLBACK_SEGMENT in body and '/hit/' in body
+
+    def verify_recipe(self, finding: Finding, evidence: Sequence[Evidence]) -> VerificationRecipe | None:
+        """No HTTP-only recipe: a blind callback cannot be observed by replaying the outer request alone."""
+        return None
+
+    async def verify_callback(
+        self,
+        finding: Finding,
+        original: Sequence[Evidence],
+        client: TargetClient,
+        observer: CallbackSpy,
+        scope: Scope,
+        on_callback: CallbackCommit,
+    ) -> Literal['confirmed', 'not_reproduced', 'inconclusive']:
+        """Re-verify with a fresh token and window, excluding every event from the original probe.
+
+        A hardened target with a working observer is ``not_reproduced``; an observer that fails is
+        ``inconclusive``, as is any transport or budget failure.
+        """
+        callback_scope = callback_scope_for(scope, observer.base_url)
+        originals = [item for item in original if isinstance(item, HttpEvidence)]
+        original_candidates = plan_ssrf_candidates(originals, scope).candidates
+        subject = finding.subject
+        candidate = next((c for c in original_candidates if f'{c.method} {c.url} ({c.parameter})' == subject), None)
+        if candidate is None:
+            return 'inconclusive'
+        token = secrets.token_urlsafe(self._token_bytes)
+        callback_url = f'{observer.base_url}{callback_path(token)}'
+        try:
+            prepared = prepare_ssrf_probe(candidate, scope, callback_url=callback_url, callback_scope=callback_scope)
+        except ScopeViolation:
+            return 'inconclusive'
+        after_seq = observer.last_seq()
+        try:
+            await client.request('GET', prepared.url)
+        except BudgetExhausted, PartexError:
+            return 'inconclusive'
+        try:
+            event = await observer.wait_for_match(
+                token_digest(token), callback_path(token), after_seq=after_seq, window=self._window
+            )
+        except OSError, RuntimeError:
+            return 'inconclusive'
+        if event is None:
+            return 'not_reproduced'
+        await on_callback(event)
+        return 'confirmed'
+
+
+def _inconclusive(surface: str, evidence_id: str, reason: str) -> CoverageEntry:
+    return CoverageEntry(
+        surface=surface,
+        risk_area=_RISK_AREA,
+        outcome='needs_follow_up',
+        source='check_observed',
+        evidence_ids=[evidence_id],
+        reason=reason,
+    )
+
+
+ssrf_callback_check = SsrfCallbackCheck()

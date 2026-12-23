@@ -29,9 +29,10 @@ class CredentialStore:
 
     @classmethod
     def from_engagement(cls, engagement: Engagement, env: Mapping[str, str] | None = None) -> CredentialStore:
-        """Every variable ``credentials`` and ``roles`` name that is set; unset ones are the run gate's business."""
+        """Every variable ``credentials``, ``roles``, and ``callbacks`` names that is set; unset ones are the
+        run gate's business. A callback base URL is held like a credential so capture redacts it (#365)."""
         environment = os.environ if env is None else env
-        names = (*engagement.credentials.values(), *engagement.roles.values())
+        names = (*engagement.credentials.values(), *engagement.roles.values(), *engagement.callbacks.values())
         return cls({name: environment.get(name, '') for name in names})
 
     def __repr__(self) -> str:

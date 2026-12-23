@@ -29,6 +29,7 @@ js-analysis = "partex.checks.js_analysis:js_analysis_check"
 openapi-spec-review = "partex.checks.openapi_spec_review:openapi_spec_review_check"
 privacy-signals = "partex.checks.privacy_signals:privacy_signals_check"
 server-error = "partex.checks.server_error:server_error_check"
+ssrf-callback = "partex.checks.ssrf:ssrf_callback_check"
 version-disclosure = "partex.checks.version_disclosure:version_disclosure_check"
 
 # Supply-chain cool-off: only resolve registry artifacts uploaded at least 2 days ago, so a

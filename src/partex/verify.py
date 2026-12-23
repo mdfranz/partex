@@ -21,16 +21,22 @@ its current status.  Verification never deletes a finding: both transitions
 retain the original evidence and the replay evidence.
 """
 
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
+import anyio
+
 from .credentials import PLACEHOLDER
+from .engagement import load_engagement
 from .engine import installed_checks
 from .errors import BudgetExhausted, PartexError, ScopeViolation, ValidationFailed
-from .ids import verification_id
+from .ids import evidence_id, verification_id
 from .models import (
+    CallbackEvent,
+    CallbackEvidence,
     Engagement,
     Evidence,
     Finding,
@@ -41,7 +47,7 @@ from .models import (
     get_header,
 )
 from .storage import RunStore
-from .target import ScopedHttpClient
+from .target import CallbackSpy, ScopedHttpClient
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +128,7 @@ async def run_verification(
     authorized: bool,
     registry: Mapping[str, Any] | None = None,
     user_agent: str | None = None,
+    callback_base_url: str | None = None,
 ) -> VerifyResult:
     """Replay the finding's recipe and record the verdict.
 
@@ -154,6 +161,35 @@ async def run_verification(
     check = checks.get(finding.check_id)
     if check is None:
         raise PartexError(f'check {finding.check_id!r} is not registered', rule_code='unknown-check')
+    # #365: a callback-evidenced finding is re-verified with a fresh token and a fresh observation window; an
+    # HTTP-only recipe can never observe the proof, so this path runs instead of the recipe replay. The callback
+    # destination comes from the same trusted source the run used: the engagement manifest names the env var,
+    # and the environment supplies the value. Never target evidence or a model.
+    verify_callback = getattr(check, 'verify_callback', None)
+    if verify_callback is not None and callable(verify_callback):
+        if callback_base_url is None and run.input_kind == 'engagement':
+            try:
+                manifest = await anyio.to_thread.run_sync(load_engagement, run.input_ref)
+            except ValidationFailed:
+                manifest = None
+            if manifest is not None and (variable := manifest.callbacks.get('base_url')) is not None:
+                callback_base_url = os.environ.get(variable, '')
+        return await _run_callback_verification(
+            verify_callback,
+            finding,
+            original_evidence,
+            run,
+            store,
+            run_id,
+            _engagement_from_snapshot(
+                run.scope_snapshot,
+                _origin_of(original),
+                tls_unverified=not original.tls_verified,
+                user_agent=user_agent or _replayable_user_agent(original),
+            ),
+            callback_base_url=callback_base_url,
+        )
+
     recipe = check.verify_recipe(finding, original_evidence)
     if recipe is None:
         raise PartexError(
@@ -167,6 +203,7 @@ async def run_verification(
         tls_unverified=not original.tls_verified,
         user_agent=user_agent or _replayable_user_agent(original),
     )
+    replays: list[Evidence] = []
     replays: list[Evidence] = []
 
     async def on_capture(evidence: HttpEvidence) -> None:
@@ -267,10 +304,118 @@ async def run_verification(
     )
 
 
+async def _run_callback_verification(
+    verify_callback: Any,
+    finding: Finding,
+    original_evidence: Sequence[Evidence],
+    run: Any,
+    store: RunStore,
+    run_id: str,
+    engagement: Engagement,
+    *,
+    callback_base_url: str | None,
+) -> VerifyResult:
+    """Fresh-token callback replay (#365): the observer and the outer request are both re-run.
+
+    The observer binds only on a loopback address the run's ``scope_snapshot.callback_hosts`` authorizes.
+    Every original event is excluded by construction: the fresh token differs, so only a new inbound request
+    can match. A working observer with no new callback is ``not_reproduced``; observer failure is
+    ``inconclusive``.
+    """
+    callback_hosts = list(run.scope_snapshot.callback_hosts) if run.scope_snapshot is not None else []
+    try:
+        observer = CallbackSpy(callback_base_url or '', callback_hosts)
+    except ScopeViolation as exc:
+        return await _record(
+            store,
+            run_id,
+            finding,
+            [],
+            verdict='inconclusive',
+            replayable=False,
+            detail=f'callback observer is not configured for verification: {exc}',
+            counterevidence='no observer was available; this is not evidence about the target',
+            requests_spent=0,
+            transition=False,
+        )
+    try:
+        observer.start()
+    except OSError as exc:
+        return await _record(
+            store,
+            run_id,
+            finding,
+            [],
+            verdict='inconclusive',
+            replayable=False,
+            detail=f'callback observer could not start: {exc}',
+            counterevidence='no observer was available; this is not evidence about the target',
+            requests_spent=0,
+            transition=False,
+        )
+    replays: list[Evidence] = []
+
+    async def on_capture(evidence: HttpEvidence) -> None:
+        await store.add_evidence(run_id, evidence, count_request=True)
+        replays.append(evidence)
+
+    async def on_callback(event: CallbackEvent) -> CallbackEvidence:
+        evidence = CallbackEvidence(id='', source=f'callback:{run_id}:verify', callback=event)
+        evidence = evidence.model_copy(update={'id': evidence_id(evidence)})
+        await store.add_evidence(run_id, evidence)
+        replays.append(evidence)
+        return evidence
+
+    client = ScopedHttpClient(engagement, source=f'capture:{run_id}:verify', on_capture=on_capture)
+    try:
+        verdict = await verify_callback(finding, original_evidence, client, observer, engagement.scope, on_callback)
+    finally:
+        await client.aclose()
+        observer.aclose()
+    if verdict == 'confirmed':
+        return await _record(
+            store,
+            run_id,
+            finding,
+            replays,
+            verdict='confirmed',
+            replayable=True,
+            detail=f'fresh-token callback re-observed for {finding.subject}',
+            counterevidence='a new callback for a fresh token arrived inside a new observation window',
+            requests_spent=client.requests_spent,
+            transition=True,
+        )
+    if verdict == 'not_reproduced':
+        return await _record(
+            store,
+            run_id,
+            finding,
+            replays,
+            verdict='not_reproduced',
+            replayable=True,
+            detail=f'no callback for a fresh token within the window for {finding.subject}',
+            counterevidence='the observer was healthy and the outer request completed; absence is evidence of a fix',
+            requests_spent=client.requests_spent,
+            transition=True,
+        )
+    return await _record(
+        store,
+        run_id,
+        finding,
+        replays,
+        verdict='inconclusive',
+        replayable=False,
+        detail=f'fresh-token verification was inconclusive for {finding.subject}',
+        counterevidence='observer, transport, or budget failure is not evidence about the target',
+        requests_spent=client.requests_spent,
+        transition=False,
+    )
+
+
 async def _load_cited(store: RunStore, run_id: str, finding: Finding) -> list[Evidence]:
     evidence: list[Evidence] = []
-    for evidence_id in finding.evidence_ids:
-        item = await store.get_evidence(run_id, evidence_id)
+    for cited_id in finding.evidence_ids:
+        item = await store.get_evidence(run_id, cited_id)
         if item is not None:
             evidence.append(item)
     return evidence
