@@ -34,15 +34,7 @@ from pydantic_ai.models.decision import DecisionHandOff
 from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.settings import ModelSettings
 
-from ..models import (
-    REDACTED,
-    ArtifactEvidence,
-    CallbackEvidence,
-    ConfigEvidence,
-    Evidence,
-    HttpEvidence,
-    redact,
-)
+from ..models import REDACTED, ArtifactEvidence, ConfigEvidence, Evidence, HttpEvidence, redact
 from ..models_config import DecisionModelConfig
 from ..telemetry import suppress_unconfigured_warning
 from .tools import UNTRUSTED_TAG
@@ -142,7 +134,7 @@ def frame_decision_excerpt(
     """
     if max_chars < 1:
         raise ValueError(f'max_chars must be positive, got {max_chars}')
-    if isinstance(data, (HttpEvidence, ConfigEvidence, ArtifactEvidence, CallbackEvidence)):
+    if isinstance(data, (HttpEvidence, ConfigEvidence, ArtifactEvidence)):
         body = json.dumps(redact(data).model_dump(mode='json'), indent=2, sort_keys=True)
     elif isinstance(data, Mapping):
         body = json.dumps(dict(data), indent=2, sort_keys=True, default=str)

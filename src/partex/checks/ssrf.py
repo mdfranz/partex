@@ -5,30 +5,37 @@ OpenAPI declarations and replayable observed exchanges into stable, safe-GET que
 A candidate is only a lead, never a finding. Preparing a probe additionally requires an explicitly supplied
 operator callback URL and an independent callback scope; nothing is derived from target evidence.
 
-The active callback observer, callback evidence, and verification protocol belong to #365. Open-redirect
-response probing belongs to #366 and can reuse :func:`replace_query_parameter`.
+The rescoped #365 active check (``ssrf-lead``) consumes only the safe-GET ``ssrf`` candidates from this
+planner, sends a small capped set of token-bearing payload shapes through ``ScopedHttpClient``, emits no
+findings on its own, and records tokenised ``needs_follow_up`` leads as ``ConfigEvidence(format='ssrf-lead')``
+so an operator can correlate backend/egress logs and promote a confirmed lead with ``partex confirm-ssrf``.
+Automatic callback observers and fresh-token replay belong to #369; open-redirect response probing belongs
+to #366 and can reuse :func:`replace_query_parameter`.
 """
 
 import hashlib
+import json
 import re
 import secrets
+import stat
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
+from ..bundle import MAX_CONTENT_BYTES
 from ..credentials import PLACEHOLDER
-from ..errors import BudgetExhausted, PartexError, ScopeViolation
+from ..errors import BudgetExhausted, PartexError, ScopeViolation, ValidationFailed
+from ..ids import canonical_json, evidence_id, finding_id
 from ..models import (
     REDACTED,
-    CallbackEvent,
-    CallbackEvidence,
     ConfigEvidence,
+    ConfigExcerpt,
     CoverageEntry,
     Evidence,
     Finding,
-    FindingDraft,
     HttpEvidence,
     Scope,
     VerificationRecipe,
@@ -36,7 +43,8 @@ from ..models import (
 )
 from ..openapi_resolver import HTTP_METHODS
 from ..scope import check_url, parse_scoped_url
-from ..target import DEFAULT_CALLBACK_WINDOW, CallbackSpy, is_replayable, token_digest
+from ..storage import RunStore
+from ..target import is_replayable
 from . import TargetClient
 from .openapi_spec_review import (
     _deref_local,
@@ -49,18 +57,24 @@ from .openapi_spec_review import (
 
 __all__ = [
     'CHECK_ID',
+    'DEFAULT_PAYLOAD_SHAPES',
+    'ConfirmSsrfResult',
     'LeadKind',
+    'PayloadShape',
     'PreparedSsrfProbe',
     'SkipReason',
     'SkippedUrlFetchLead',
-    'SsrfCallbackCheck',
     'SsrfCandidatePlan',
+    'SsrfLeadCheck',
     'UrlFetchCandidate',
+    'callback_scope_for',
     'classify_url_lead',
+    'confirm_ssrf_lead',
     'plan_ssrf_candidates',
     'prepare_ssrf_probe',
     'replace_query_parameter',
-    'ssrf_callback_check',
+    'ssrf_lead_check',
+    'validate_canary_base_url',
 ]
 
 type LeadKind = Literal['ssrf', 'open-redirect']
@@ -537,7 +551,11 @@ def _canonical_callback(callback_url: str, callback_scope: Scope) -> str:
             'callback URL contains a credential placeholder or redaction marker', rule_code='scope-invalid'
         )
     check_url(callback_scope, callback_url)
-    if urlsplit(callback_url).fragment:
+    try:
+        parts = urlsplit(callback_url)
+    except ValueError as exc:
+        raise ScopeViolation(f'callback URL is unparseable: {exc}', rule_code='scope-invalid') from exc
+    if parts.fragment:
         raise ScopeViolation('callback URL fragment is not sent in an HTTP request', rule_code='scope-invalid')
     try:
         _query_pairs(callback_url)
@@ -586,68 +604,160 @@ def prepare_ssrf_probe(
     return PreparedSsrfProbe(candidate=candidate, url=probe_url, callback_url=canonical_callback)
 
 
-# ── Active callback-evidenced check (#365) ────────────────────────────────────
+# ── Active tokenised lead probing and operator confirmation (#365) ────────────
 
-CHECK_ID = 'ssrf-callback'
+CHECK_ID = 'ssrf-lead'
 CHECK_VERSION = '1.0'
-CHECK_TITLE = 'Callback-Confirmed Server-Side Request Forgery'
+CHECK_TITLE = 'Tokenised SSRF Lead Probing'
 CHECK_DESCRIPTION = (
-    'Send one safe GET per URL-fetch candidate with a fresh operator-callback token and report SSRF only '
-    'when the operator observer records the matching inbound callback within the observation window.'
+    'Send bounded safe-GET probes carrying unique correlation tokens and small fixed payload shapes per '
+    'URL-fetch candidate, recording needs_follow_up leads for operator backend/egress log confirmation. '
+    'Emits no findings on its own and never dials internal, metadata, or canary URLs.'
 )
-_RISK_AREA = 'ssrf-callback'
-_CALLBACK_SEGMENT = 'hit'
-"""Fixed first segment of every intended callback path; the fresh token is the second segment."""
+_RISK_AREA = 'ssrf-lead'
+LEAD_FORMAT = 'ssrf-lead'
+LOG_FORMAT = 'ssrf-log'
+_CANARY_SEGMENT = 'partex-ssrf'
+_TOKEN_PREFIX = 'ptx_ssrf_'
+_MAX_SHAPES_PER_CANDIDATE = 4
+"""Hard cap on payload shapes per candidate (optional operator canary + 3 built-in string shapes)."""
 _MAX_PROBES_PER_CHECK = 20
 """Bounded probe circuit breaker; exhaustion is ``needs_follow_up``, never a clean result."""
 
-type CallbackCommit = Callable[[CallbackEvent], Awaitable[CallbackEvidence]]
-"""Persist one observed callback event and return its evidence record (with its ``ev_`` id)."""
+type EvidenceCommit = Callable[[Evidence], Awaitable[None]]
+"""Persist one evidence record (``ConfigEvidence(format='ssrf-lead')``) immediately after a probe."""
+
+
+@dataclass(frozen=True, slots=True)
+class PayloadShape:
+    """One bounded token-bearing payload URL template sent to the target as data (never dialed by partex)."""
+
+    name: str
+    template: str
+
+
+DEFAULT_PAYLOAD_SHAPES: tuple[PayloadShape, ...] = (
+    PayloadShape('loopback-http', f'http://127.0.0.1/{_CANARY_SEGMENT}/{{token}}'),
+    PayloadShape('private-rfc1918', f'http://10.255.255.1/{_CANARY_SEGMENT}/{{token}}'),
+    PayloadShape('cloud-metadata', 'http://169.254.169.254/latest/meta-data/?partex_token={token}'),
+)
+"""Fixed non-dialed payload shapes for operator log correlation; no fuzzing, wordlists, or sweeps."""
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmSsrfResult:
+    """Outcome of promoting a recorded ``ssrf-lead`` probe with operator-supplied log evidence."""
+
+    run_id: str
+    token: str
+    finding: Finding
+    log_evidence_id: str
+    lead_evidence_id: str
+    outer_evidence_id: str
+    already_confirmed: bool
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec='milliseconds')
 
 
-def callback_path(token: str) -> str:
-    """The intended callback path for *token*: the token is the final segment, so the observer hashes it."""
-    return f'/{_CALLBACK_SEGMENT}/{token}'
-
-
 def callback_scope_for(scope: Scope, callback_base_url: str) -> Scope:
-    """The independent callback authorization: ``callback_hosts`` plus the port of the operator's base URL.
+    """The independent canary authorization: ``callback_hosts`` plus the port of the operator's base URL.
 
-    Target ``hosts`` and ``ports`` never migrate into callback authority. A scope with no callback hosts
-    authorizes nothing (every candidate is refused before any send). The port is the one the operator put
-    in the configured base URL, so authorizing the observer is one explicit operator decision.
+    Target ``hosts`` and ``ports`` never migrate into canary authority. A scope with no ``callback_hosts``
+    authorizes nothing. Malformed authorities raise :class:`ScopeViolation` (``scope-invalid``).
     """
     if not scope.callback_hosts:
         return Scope(hosts=['callback-not-authorized.invalid'])
-    parts = urlsplit(callback_base_url)
-    port = parts.port if parts.port is not None else (443 if parts.scheme == 'https' else 80)
+    try:
+        parts = urlsplit(callback_base_url)
+        port = parts.port if parts.port is not None else (443 if parts.scheme == 'https' else 80)
+    except ValueError as exc:
+        raise ScopeViolation(f'callback base URL has an invalid authority: {exc}', rule_code='scope-invalid') from exc
     return Scope(hosts=list(scope.callback_hosts), ports=[port])
 
 
-class SsrfCallbackCheck:
-    """Explicitly selected active check; never part of the default active set.
+def validate_canary_base_url(base_url: str, scope: Scope) -> tuple[str, Scope]:
+    """Validate an operator-supplied canary base URL independently of target scope.
 
-    The observer is handed in by the engine from trusted operator configuration (``Engagement.callbacks``
-    and ``scope.callback_hosts``); the check never derives a callback destination from target evidence or
-    model output, never opens a listener, and sends only through the scoped ``TargetClient``. A finding
-    requires a matching :class:`CallbackEvent`; every other outcome — no callback, observer failure, target
-    timeout or transport error, budget exhaustion — records ``needs_follow_up`` coverage and never
-    ``no_issue_found``.
+    Preserves the configured scheme, host, non-default port, and path prefix. Rejects queries, fragments,
+    userinfo, placeholders, redaction markers, malformed authorities, and hosts outside ``scope.callback_hosts``.
+    """
+    if not base_url or not base_url.strip():
+        raise ScopeViolation('callback base URL must not be empty', rule_code='scope-invalid')
+    callback_scope = callback_scope_for(scope, base_url)
+    canonical = _canonical_callback(base_url, callback_scope)
+    if urlsplit(canonical).query:
+        raise ScopeViolation('callback base URL must not include a query string', rule_code='scope-invalid')
+    return canonical.rstrip('/'), callback_scope
+
+
+def _check_safe_candidate_invariants(candidate: UrlFetchCandidate) -> None:
+    decoded_candidate = unquote(unquote(candidate.url))
+    try:
+        candidate_parts = urlsplit(candidate.url)
+    except ValueError as exc:
+        raise ScopeViolation(f'candidate URL is unparseable: {exc}', rule_code='scope-invalid') from exc
+    if (
+        candidate.method != 'GET'
+        or not candidate.parameter
+        or PLACEHOLDER.search(decoded_candidate)
+        or REDACTED in decoded_candidate
+        or candidate_parts.fragment
+        or '{' in candidate_parts.path
+        or '}' in candidate_parts.path
+    ):
+        raise ScopeViolation('candidate violates safe-GET/replayable URL invariants', rule_code='scope-invalid')
+
+
+def _payload_shapes(canary_base_url: str | None, scope: Scope) -> tuple[list[PayloadShape], Scope | None]:
+    shapes: list[PayloadShape] = []
+    callback_scope: Scope | None = None
+    if canary_base_url:
+        canonical_canary, callback_scope = validate_canary_base_url(canary_base_url, scope)
+        shapes.append(PayloadShape('operator-canary', f'{canonical_canary}/{_CANARY_SEGMENT}/{{token}}'))
+    shapes.extend(DEFAULT_PAYLOAD_SHAPES)
+    return shapes[:_MAX_SHAPES_PER_CANDIDATE], callback_scope
+
+
+def _lead_surface(candidate: UrlFetchCandidate, shape_name: str) -> str:
+    return f'{candidate.operation} ({candidate.parameter}, {shape_name})'
+
+
+def _inconclusive(surface: str, evidence_ids: Sequence[str], reason: str) -> CoverageEntry:
+    return CoverageEntry(
+        surface=surface,
+        risk_area=_RISK_AREA,
+        outcome='needs_follow_up',
+        source='check_observed',
+        evidence_ids=list(evidence_ids),
+        reason=reason,
+    )
+
+
+class SsrfLeadCheck:
+    """Explicitly selected active check (#365); never part of the default active set.
+
+    Sends bounded safe-GET probes carrying fresh correlation tokens and small fixed payload shapes through
+    ``ScopedHttpClient``. Opens no listener, dials no canary or internal address, and emits **no findings**
+    on its own. Every probe records a ``ConfigEvidence(format='ssrf-lead')`` record and a
+    ``needs_follow_up`` coverage row; ``partex confirm-ssrf <token> --evidence <log>`` promotes a matching
+    lead once the operator supplies backend/egress log evidence.
+
+    Raw correlation tokens are stored intentionally so the operator can search backend/egress logs for them.
+    Credentials, headers, and captured-secret values are never copied into lead records.
     """
 
     check_id = CHECK_ID
     version = CHECK_VERSION
     title = CHECK_TITLE
     description = CHECK_DESCRIPTION
-    observer_aware = True
+    lead_aware = True
 
-    def __init__(self, *, window: float = DEFAULT_CALLBACK_WINDOW, token_bytes: int = 32) -> None:
-        self._window = window
+    def __init__(self, *, token_bytes: int = 12, max_probes: int = _MAX_PROBES_PER_CHECK) -> None:
         self._token_bytes = token_bytes
+        self._max_probes = max_probes
+        self._pending: list[CoverageEntry] = []
 
     def applies_to(self, evidence: Sequence[Evidence]) -> bool:
         return any(isinstance(item, (HttpEvidence, ConfigEvidence)) for item in evidence)
@@ -657,175 +767,321 @@ class SsrfCallbackCheck:
         evidence: Sequence[Evidence],
         client: TargetClient,
         *,
-        observer: CallbackSpy | None = None,
         scope: Scope | None = None,
-        on_callback: CallbackCommit | None = None,
-    ) -> list[FindingDraft]:
-        """Probe every safe ``ssrf`` candidate once; a draft exists only with a matching callback event."""
-        if observer is None or scope is None or on_callback is None:
+        canary_base_url: str | None = None,
+        on_evidence: EvidenceCommit | None = None,
+    ) -> list[Any]:
+        """Probe each safe ``ssrf`` candidate with capped tokenised shapes; returns ``[]`` (no auto-findings)."""
+        if scope is None or on_evidence is None:
             raise PartexError(
-                'ssrf-callback requires an operator-configured callback observer '
-                '(engagement.callbacks + scope.callback_hosts); nothing was sent',
-                rule_code='callback-observer-missing',
+                'ssrf-lead requires scope and evidence-commit context from the engine; nothing was sent',
+                rule_code='ssrf-lead-context-missing',
             )
-        callback_scope = callback_scope_for(scope, observer.base_url)
+        self._pending = []
+        shapes, callback_scope = _payload_shapes(canary_base_url, scope)
         plan = plan_ssrf_candidates(evidence, scope)
-        self._pending: list[CoverageEntry] = []
-        drafts: list[FindingDraft] = []
-        ssrf_candidates = [candidate for candidate in plan.candidates if candidate.lead_kind == 'ssrf']
         for skip in plan.skipped:
             if skip.lead_kind != 'ssrf':
                 continue  # open-redirect leads belong to #366
             self._pending.append(
-                _inconclusive(skip.operation, skip.evidence_id, f'{skip.reason}: {skip.detail or skip.parameter}')
+                _inconclusive(
+                    f'{skip.operation} ({skip.parameter})',
+                    [skip.evidence_id],
+                    f'{skip.reason}: {skip.detail or skip.parameter}',
+                )
             )
-        for index, candidate in enumerate(ssrf_candidates):
-            if index >= _MAX_PROBES_PER_CHECK:
-                for leftover in ssrf_candidates[index:]:
+        ssrf_candidates = [candidate for candidate in plan.candidates if candidate.lead_kind == 'ssrf']
+        queue = [(candidate, shape) for candidate in ssrf_candidates for shape in shapes]
+        for index, (candidate, shape) in enumerate(queue):
+            if index >= self._max_probes:
+                for leftover_candidate, leftover_shape in queue[index:]:
                     self._pending.append(
-                        _inconclusive(leftover.operation, leftover.evidence_ids[0], 'probe-limit-reached')
+                        _inconclusive(
+                            _lead_surface(leftover_candidate, leftover_shape.name),
+                            [leftover_candidate.evidence_ids[0]],
+                            'probe-limit-reached',
+                        )
                     )
                 break
-            draft = await self._probe_one(candidate, client, observer, scope, callback_scope, on_callback)
-            if draft is not None:
-                drafts.append(draft)
-        return drafts
+            try:
+                await self._probe_one(candidate, shape, client, scope, callback_scope, on_evidence)
+            except BudgetExhausted as exc:
+                self._pending.append(
+                    _inconclusive(
+                        _lead_surface(candidate, shape.name),
+                        [candidate.evidence_ids[0]],
+                        f'budget exhausted: {exc}',
+                    )
+                )
+                for leftover_candidate, leftover_shape in queue[index + 1 :]:
+                    self._pending.append(
+                        _inconclusive(
+                            _lead_surface(leftover_candidate, leftover_shape.name),
+                            [leftover_candidate.evidence_ids[0]],
+                            'budget exhausted: not sent',
+                        )
+                    )
+                raise
+        return []
 
     def coverage(self, evidence: Sequence[Evidence]) -> list[CoverageEntry]:
         """The ledger rows ``probe`` accumulated; empty when ``probe`` did not run."""
-        pending = getattr(self, '_pending', None)
-        return list(pending) if pending else []
+        return list(self._pending)
 
     async def _probe_one(
         self,
         candidate: UrlFetchCandidate,
+        shape: PayloadShape,
         client: TargetClient,
-        observer: CallbackSpy,
         scope: Scope,
-        callback_scope: Scope,
-        on_callback: CallbackCommit,
-    ) -> FindingDraft | None:
-        """Refusal-before-send covers both URLs; then one GET, then a bounded wait for the matching callback."""
-        token = secrets.token_urlsafe(self._token_bytes)
-        callback_url = f'{observer.base_url}{callback_path(token)}'
+        callback_scope: Scope | None,
+        on_evidence: EvidenceCommit,
+    ) -> None:
+        token = f'{_TOKEN_PREFIX}{secrets.token_hex(self._token_bytes)}'
+        payload_url = shape.template.format(token=token)
+        surface = _lead_surface(candidate, shape.name)
         try:
-            prepared = prepare_ssrf_probe(candidate, scope, callback_url=callback_url, callback_scope=callback_scope)
+            if shape.name == 'operator-canary':
+                if callback_scope is None:
+                    raise ScopeViolation('operator canary scope is missing', rule_code='scope-invalid')
+                prepared = prepare_ssrf_probe(candidate, scope, callback_url=payload_url, callback_scope=callback_scope)
+                probe_url = prepared.url
+                recorded_payload = prepared.callback_url
+            else:
+                _check_safe_candidate_invariants(candidate)
+                check_url(scope, candidate.url)
+                try:
+                    probe_url = replace_query_parameter(candidate.url, candidate.parameter, payload_url)
+                except ValueError as exc:
+                    raise ScopeViolation(
+                        f'candidate URL has an invalid query: {exc}', rule_code='scope-invalid'
+                    ) from exc
+                check_url(scope, probe_url)
+                recorded_payload = payload_url
         except ScopeViolation as exc:
-            self._pending.append(_inconclusive(candidate.operation, candidate.evidence_ids[0], f'refused: {exc}'))
-            return None
-        after_seq = observer.last_seq()
-        digest = token_digest(token)
-        intended = callback_path(token)
+            self._pending.append(_inconclusive(surface, [candidate.evidence_ids[0]], f'refused: {exc}'))
+            return
+        sent_at = _now()
         try:
-            outer = await client.request('GET', prepared.url)
-        except BudgetExhausted as exc:
-            self._pending.append(
-                _inconclusive(candidate.operation, candidate.evidence_ids[0], f'budget exhausted: {exc}')
-            )
+            outer = await client.request('GET', probe_url)
+        except BudgetExhausted:
             raise
         except PartexError as exc:
-            self._pending.append(
-                _inconclusive(candidate.operation, candidate.evidence_ids[0], f'transport error: {exc}')
-            )
-            return None
-        try:
-            event = await observer.wait_for_match(digest, intended, after_seq=after_seq, window=self._window)
-        except (OSError, RuntimeError) as exc:  # observer failure is inconclusive, never a negative result
-            self._pending.append(
-                _inconclusive(candidate.operation, outer.id, f'observer failure: {type(exc).__name__}')
-            )
-            return None
-        if event is None:
-            self._pending.append(
-                _inconclusive(candidate.operation, outer.id, f'no callback within {self._window:g}s window')
-            )
-            return None
-        persisted = await on_callback(event)
-        marker = self._response_marker(outer)
-        return FindingDraft(
-            check_id=CHECK_ID,
-            check_version=CHECK_VERSION,
-            severity='medium',
-            subject=f'{candidate.method} {candidate.url} ({candidate.parameter})',
-            title='Server-side request to an operator-controlled callback URL',
-            description=(
-                f'The target fetched the operator callback {intended} after a request to the selected '
-                f'parameter {candidate.parameter!r}; the fresh-token callback was observed at '
-                f'{persisted.callback.observed_at} from {persisted.callback.source_address}.'
-                + (' A canary response marker was also reflected, supporting synchronous retrieval.' if marker else '')
-                + ' This proves server-side retrieval of the callback only; redirect following, internal '
-                'reachability, and data exposure are not established.'
-            ),
-            evidence_ids=[outer.id, persisted.id, *candidate.evidence_ids],
-            remediation=(
-                'Validate the fetched URL against an allowlist of schemes and hosts, resolve and pin the '
-                'address before connecting, refuse loopback/private/link-local/metadata destinations, and '
-                'apply the restriction after every redirect.'
+            self._pending.append(_inconclusive(surface, [candidate.evidence_ids[0]], f'transport error: {exc}'))
+            return
+        lead_payload = {
+            'token': token,
+            'payload_shape': shape.name,
+            'payload_url': recorded_payload,
+            'method': candidate.method,
+            'url': candidate.url,
+            'parameter': candidate.parameter,
+            'subject': f'{candidate.method} {candidate.url} ({candidate.parameter})',
+            'outer_evidence_id': outer.id,
+            'source_evidence_ids': list(candidate.evidence_ids),
+            'sent_at': sent_at,
+        }
+        lead_ev = ConfigEvidence(
+            id='',
+            source=f'ssrf-lead:{outer.id}',
+            config=ConfigExcerpt(
+                path=f'ssrf-lead/{token}',
+                format=LEAD_FORMAT,
+                content=canonical_json(lead_payload).decode(),
             ),
         )
-
-    def _response_marker(self, outer: HttpEvidence) -> bool:
-        """A callback URL echoed in the outer response body supports (never replaces) the callback event."""
-        body = outer.http.response.body
-        return body is not None and _CALLBACK_SEGMENT in body and '/hit/' in body
+        lead_ev = lead_ev.model_copy(update={'id': evidence_id(lead_ev)})
+        await on_evidence(lead_ev)
+        self._pending.append(
+            _inconclusive(
+                surface,
+                [outer.id, lead_ev.id],
+                f'token={token} shape={shape.name} sent_at={sent_at}; confirm with partex confirm-ssrf {token} --evidence <log>',
+            )
+        )
 
     def verify_recipe(self, finding: Finding, evidence: Sequence[Evidence]) -> VerificationRecipe | None:
-        """No HTTP-only recipe: a blind callback cannot be observed by replaying the outer request alone."""
+        """No HTTP-only recipe: log-confirmed SSRF cannot be verified by replaying the outer request alone."""
         return None
 
-    async def verify_callback(
-        self,
-        finding: Finding,
-        original: Sequence[Evidence],
-        client: TargetClient,
-        observer: CallbackSpy,
-        scope: Scope,
-        on_callback: CallbackCommit,
-    ) -> Literal['confirmed', 'not_reproduced', 'inconclusive']:
-        """Re-verify with a fresh token and window, excluding every event from the original probe.
 
-        A hardened target with a working observer is ``not_reproduced``; an observer that fails is
-        ``inconclusive``, as is any transport or budget failure.
-        """
-        callback_scope = callback_scope_for(scope, observer.base_url)
-        originals = [item for item in original if isinstance(item, HttpEvidence)]
-        original_candidates = plan_ssrf_candidates(originals, scope).candidates
-        subject = finding.subject
-        candidate = next((c for c in original_candidates if f'{c.method} {c.url} ({c.parameter})' == subject), None)
-        if candidate is None:
-            return 'inconclusive'
-        token = secrets.token_urlsafe(self._token_bytes)
-        callback_url = f'{observer.base_url}{callback_path(token)}'
+def _read_operator_log_evidence(evidence_input: str) -> tuple[str, str]:
+    """Load operator log evidence from a regular file path (bounded) or accept an inline log string.
+
+    Returns ``(log_text, source_label)``. Raises ``ValidationFailed(rule_code='evidence-invalid')`` when a
+    file is non-regular, empty, oversized, or invalid UTF-8, or when an inline string is blank or oversized.
+    """
+    is_path = False
+    candidate_path: Path | None = None
+    if '\n' not in evidence_input and '\r' not in evidence_input and '\x00' not in evidence_input:
         try:
-            prepared = prepare_ssrf_probe(candidate, scope, callback_url=callback_url, callback_scope=callback_scope)
-        except ScopeViolation:
-            return 'inconclusive'
-        after_seq = observer.last_seq()
+            path = Path(evidence_input)
+            if path.exists():
+                is_path = True
+                candidate_path = path
+        except OSError:
+            is_path = False
+    if is_path and candidate_path is not None:
         try:
-            await client.request('GET', prepared.url)
-        except BudgetExhausted, PartexError:
-            return 'inconclusive'
+            info = candidate_path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValidationFailed(
+                    f'evidence file {candidate_path} is not a regular file', rule_code='evidence-invalid'
+                )
+            if info.st_size > MAX_CONTENT_BYTES:
+                raise ValidationFailed(f'evidence file exceeds {MAX_CONTENT_BYTES} bytes', rule_code='evidence-invalid')
+            with candidate_path.open('rb') as handle:
+                raw = handle.read(MAX_CONTENT_BYTES + 1)
+        except OSError as exc:
+            raise ValidationFailed(f'cannot read evidence file: {exc}', rule_code='evidence-invalid') from exc
+        if len(raw) > MAX_CONTENT_BYTES:
+            raise ValidationFailed(f'evidence file exceeds {MAX_CONTENT_BYTES} bytes', rule_code='evidence-invalid')
         try:
-            event = await observer.wait_for_match(
-                token_digest(token), callback_path(token), after_seq=after_seq, window=self._window
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError as exc:
+            raise ValidationFailed('evidence file is not valid UTF-8', rule_code='evidence-invalid') from exc
+        if not text.strip():
+            raise ValidationFailed('evidence file must not be empty', rule_code='evidence-invalid')
+        return text, candidate_path.name
+    if not evidence_input.strip():
+        raise ValidationFailed('log evidence must not be empty', rule_code='evidence-invalid')
+    if len(evidence_input.encode('utf-8')) > MAX_CONTENT_BYTES:
+        raise ValidationFailed(f'log evidence exceeds {MAX_CONTENT_BYTES} bytes', rule_code='evidence-invalid')
+    return evidence_input, 'inline'
+
+
+def _parse_lead_record(item: ConfigEvidence) -> dict[str, Any] | None:
+    if item.config.format != LEAD_FORMAT:
+        return None
+    try:
+        parsed = json.loads(item.config.content)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    data = cast(dict[str, Any], parsed)
+    token = data.get('token')
+    return data if isinstance(token, str) and token else None
+
+
+async def confirm_ssrf_lead(
+    store: RunStore,
+    token: str,
+    evidence_input: str,
+    *,
+    run_id: str | None = None,
+) -> ConfirmSsrfResult:
+    """Promote a recorded ``ssrf-lead`` probe to a finding using operator-supplied log evidence (#365).
+
+    *token* must match a ``ConfigEvidence(format='ssrf-lead')`` record already stored in the run. The log
+    text is stored as ``ConfigEvidence(format='ssrf-log')`` and cited by the finding. Repeating confirmation
+    with the same token and evidence is idempotent.
+    """
+    clean_token = token.strip()
+    if not clean_token:
+        raise ValidationFailed('token must not be empty', rule_code='ssrf-token-invalid')
+    log_text, source_label = _read_operator_log_evidence(evidence_input)
+
+    search_runs = [run_id] if run_id is not None else [run.id for run in await store.list_runs()]
+    matches: list[tuple[str, ConfigEvidence, dict[str, Any]]] = []
+    for candidate_run_id in search_runs:
+        for item in await store.evidence(candidate_run_id):
+            if not isinstance(item, ConfigEvidence):
+                continue
+            lead = _parse_lead_record(item)
+            if lead is not None and lead['token'] == clean_token:
+                matches.append((candidate_run_id, item, lead))
+    if not matches:
+        raise PartexError(f'no ssrf-lead probe found for token {clean_token!r}', rule_code='ssrf-lead-not-found')
+    matched_runs = {match[0] for match in matches}
+    if len(matched_runs) > 1:
+        raise ValidationFailed(
+            f'token {clean_token!r} matched multiple runs ({", ".join(sorted(matched_runs))}); pass --run',
+            rule_code='ssrf-lead-ambiguous',
+        )
+    matched_run_id, lead_ev, lead = matches[0]
+    outer_ev_id = str(lead['outer_evidence_id'])
+    source_ids = [str(eid) for eid in lead.get('source_evidence_ids', [])]
+    subject = str(lead['subject'])
+    shape_name = str(lead['payload_shape'])
+    payload_url = str(lead['payload_url'])
+    parameter = str(lead['parameter'])
+    sent_at = str(lead['sent_at'])
+
+    log_ev = ConfigEvidence(
+        id='',
+        source=f'operator-log:{matched_run_id}:{source_label}',
+        config=ConfigExcerpt(path=f'ssrf-log/{clean_token}.log', format=LOG_FORMAT, content=log_text),
+    )
+    log_ev = log_ev.model_copy(update={'id': evidence_id(log_ev)})
+    await store.add_evidence(matched_run_id, log_ev)
+
+    cited = list(dict.fromkeys([outer_ev_id, lead_ev.id, log_ev.id, *source_ids]))
+    title = 'Operator-confirmed server-side request (SSRF)'
+    existing = next(
+        (
+            f
+            for f in await store.findings(matched_run_id)
+            if f.check_id == CHECK_ID and f.subject == subject and f.title == title
+        ),
+        None,
+    )
+    if existing is not None:
+        return ConfirmSsrfResult(
+            run_id=matched_run_id,
+            token=clean_token,
+            finding=existing,
+            log_evidence_id=log_ev.id,
+            lead_evidence_id=lead_ev.id,
+            outer_evidence_id=outer_ev_id,
+            already_confirmed=True,
+        )
+    fid = finding_id(CHECK_ID, subject, title, cited)
+    finding = Finding(
+        id=fid,
+        check_id=CHECK_ID,
+        check_version=CHECK_VERSION,
+        severity='medium',
+        subject=subject,
+        title=title,
+        description=(
+            f'Operator log evidence ({log_ev.id}) confirmed correlation token {clean_token} sent via '
+            f'parameter {parameter!r} using payload shape {shape_name!r} ({payload_url}) at {sent_at}. '
+            'This establishes only what the supplied log line shows: that the target issued a request '
+            'carrying the token. It does not by itself establish response contents, redirect following, '
+            'or internal data exposure.'
+        ),
+        evidence_ids=cited,
+        remediation=(
+            'Validate the fetched URL against an allowlist of schemes and hosts, resolve and pin the '
+            'address before connecting, refuse loopback/private/link-local/metadata destinations, and '
+            'apply the restriction after every redirect.'
+        ),
+        status='reported',
+    )
+    await store.commit_findings(matched_run_id, [finding])
+    await store.upsert_coverage(
+        matched_run_id,
+        [
+            CoverageEntry(
+                surface=f'{lead["method"]} {lead["url"]} ({parameter}, {shape_name})',
+                risk_area=_RISK_AREA,
+                outcome='reported',
+                source='check_observed',
+                evidence_ids=[outer_ev_id, lead_ev.id, log_ev.id],
+                reason=f'confirmed by operator log evidence {log_ev.id} for token {clean_token}',
             )
-        except OSError, RuntimeError:
-            return 'inconclusive'
-        if event is None:
-            return 'not_reproduced'
-        await on_callback(event)
-        return 'confirmed'
-
-
-def _inconclusive(surface: str, evidence_id: str, reason: str) -> CoverageEntry:
-    return CoverageEntry(
-        surface=surface,
-        risk_area=_RISK_AREA,
-        outcome='needs_follow_up',
-        source='check_observed',
-        evidence_ids=[evidence_id],
-        reason=reason,
+        ],
+    )
+    return ConfirmSsrfResult(
+        run_id=matched_run_id,
+        token=clean_token,
+        finding=finding,
+        log_evidence_id=log_ev.id,
+        lead_evidence_id=lead_ev.id,
+        outer_evidence_id=outer_ev_id,
+        already_confirmed=False,
     )
 
 
-ssrf_callback_check = SsrfCallbackCheck()
+ssrf_lead_check = SsrfLeadCheck()

@@ -187,52 +187,7 @@ class ArtifactEvidence(BaseModel):
         return self
 
 
-class CallbackEvent(BaseModel):
-    """One inbound request a target made to the operator's callback observer (#365).
-
-    Only correlation facts are kept. The raw token is never stored (``token_sha256`` lets the owning probe
-    match it without disclosing it), and no request header, query, or body is recorded: callback content is
-    target-influenced and must not be copied into evidence.
-    """
-
-    model_config = ConfigDict(extra='forbid')
-
-    token_sha256: str
-    """Lowercase hex SHA-256 of the fresh probe token; the observer matches on this, never the raw value."""
-    path: str
-    """Intended callback path (the token's own segment), as requested."""
-    event_type: Literal['http', 'dns'] = 'http'
-    method: str = 'GET'
-    observed_at: str
-    """ISO-8601 UTC timestamp; a match must fall after the probe started (staleness is excluded by time)."""
-    source_address: str
-    seq: int = 0
-    """Arrival order at the observer. A probe matches only events with ``seq`` greater than the sequence it
-    saw when it started, which is immune to clock skew or coarse timestamps."""
-
-
-class CallbackEvidence(BaseModel):
-    """A callback event observed by the operator-controlled listener, persisted as run evidence (#365).
-
-    ``id`` derives from ``kind`` + ``callback`` (§12). ``source`` names the observer; the owning check links the
-    event to its outer probe by the token hash it issued.
-    """
-
-    model_config = ConfigDict(extra='forbid')
-
-    id: str
-    kind: Literal['callback_event'] = 'callback_event'
-    source: str
-    callback: CallbackEvent
-    secret_fields: list[str] = Field(default_factory=list)
-
-    @model_validator(mode='after')
-    def _secret_fields_resolve(self) -> Self:
-        _validate_secret_fields(self)
-        return self
-
-
-type Evidence = HttpEvidence | ConfigEvidence | ArtifactEvidence | CallbackEvidence
+type Evidence = HttpEvidence | ConfigEvidence | ArtifactEvidence
 
 EvidenceType = Annotated[Evidence, Discriminator('kind')]
 
@@ -365,10 +320,10 @@ class Scope(BaseModel):
     """Exact URL allowlist (#121); empty means no URL-level restriction. Left out of dumps while empty."""
     ports: Annotated[list[int], Field(default_factory=list)]
     callback_hosts: list[str] = Field(default_factory=list, exclude_if=lambda hosts: not hosts)
-    """Hosts the operator's callback observer may run on (#365), authorized **independently** of ``hosts``:
-    target scope never implies callback authority, and the canary need not be in target scope.
-    Empty (left out of dumps) means no callback observation is authorized; ``ssrf-callback`` then refuses
-    before sending anything. Validated with the same host rules as ``hosts``."""
+    """Hosts authorized for an operator-supplied SSRF canary (#365, #369), **independent** of ``hosts``:
+    target scope never implies canary authority, and the canary need not be in target scope.
+    Empty (left out of dumps) means no operator canary URL is authorized; ``ssrf-lead`` still runs its
+    non-dialed string payload shapes. Validated with the same host rules as ``hosts``."""
     max_rps: Annotated[int, Field(gt=0)] = 5
     max_requests: Annotated[int, Field(ge=0, strict=True)] = 2000
     """Request budget for the engagement; 0 means unlimited (``max_rps`` still paces every send).
@@ -466,9 +421,10 @@ class Engagement(BaseModel):
     credentials: dict[str, str] = Field(default_factory=dict)
     roles: dict[str, str] = Field(default_factory=dict)
     callbacks: dict[str, str] = Field(default_factory=dict)
-    """Callback observer settings by environment-variable **name** (#365), like ``credentials``: the manifest
-    names the variable (``{"base_url": "PARTEX_CALLBACK_BASE_URL"}``), the value never lives in the file,
-    the run row, or the model. Only trusted operator configuration supplies a callback destination.
+    """Optional operator canary/callback settings by environment-variable **name** (#365, #369), validated to
+    ``PARTEX_[A-Z0-9_]+`` like ``credentials`` (e.g. ``{"base_url": "PARTEX_CALLBACK_BASE_URL"}``). The value
+    never lives in the manifest or run row, and is kept outside ``CredentialStore`` so ``{{cred:...}}``
+    templates cannot send it as a credential.
     """
     suggested_checks: list[str] = Field(default_factory=list)
 
@@ -577,7 +533,7 @@ def _step(container: Any, part: _PathPart) -> Any:
     raise ValueError(f'step {part!r} does not resolve')
 
 
-def _validate_secret_fields(evidence: HttpEvidence | ConfigEvidence | ArtifactEvidence | CallbackEvidence) -> None:
+def _validate_secret_fields(evidence: HttpEvidence | ConfigEvidence | ArtifactEvidence) -> None:
     """Every ``secret_fields`` path must parse and name a string value of this evidence.
 
     Checked at construction so :func:`redact` can never meet a path it cannot apply: a secret
@@ -590,8 +546,6 @@ def _validate_secret_fields(evidence: HttpEvidence | ConfigEvidence | ArtifactEv
         payload = 'http'
     elif isinstance(evidence, ConfigEvidence):
         payload = 'config'
-    elif isinstance(evidence, CallbackEvidence):
-        payload = 'callback'
     else:
         payload = 'artifact'
     for path in evidence.secret_fields:

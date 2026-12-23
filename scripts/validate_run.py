@@ -32,7 +32,7 @@ from partex.agent_adapter.decide import (
 )
 from partex.cli import resolve_db_path
 from partex.errors import PartexError
-from partex.models import CallbackEvidence, ConfigEvidence, Evidence, Finding, HttpEvidence, redact
+from partex.models import ConfigEvidence, Evidence, Finding, HttpEvidence, redact
 from partex.models_config import DECISION_MODEL_ENV, DecisionModelConfig, ModelConfigError, resolve_decision_model
 from partex.storage import CoverageEntry, RunReader, RunRecord
 from partex.telemetry import (
@@ -149,8 +149,6 @@ def _build_discovery_summary(snapshot: RunSnapshot) -> dict[str, Any]:
         elif isinstance(item, ConfigEvidence):
             if 'openapi' in item.config.format.lower() or 'openapi' in item.config.path.lower():
                 has_openapi = True
-        elif isinstance(item, CallbackEvidence):
-            continue  # operator-observed callback (#365): not target content
         else:
             if (item.artifact.content_type and 'javascript' in item.artifact.content_type.lower()) or (
                 item.artifact.url.endswith('.js')
@@ -202,8 +200,6 @@ def _finding_context_payload(finding: Finding, evidence_by_id: dict[str, Evidenc
                     'content_excerpt': redacted.config.content[:800],
                 }
             )
-        elif isinstance(redacted, CallbackEvidence):
-            linked.append({'id': redacted.id, 'kind': 'callback_event', 'path': redacted.callback.path})
         else:
             linked.append(
                 {

@@ -76,12 +76,13 @@ class ActiveCheck(Protocol):
     check can compare scoped identities (#27).  Checks that don't set the flag
     keep the two-argument signature.
 
-    A check may set ``observer_aware = True`` (#365).  The engine then builds the
-    operator's callback observer from trusted engagement configuration only
-    (``engagement.callbacks`` + ``scope.callback_hosts``), binds it before the run
-    row exists, and passes it as ``probe(evidence, client, observer=CallbackSpy,
-    scope=Scope, on_callback=<persist CallbackEvent → CallbackEvidence>)``.  The
-    check never constructs a provider or listener itself.
+    A check may set ``lead_aware = True`` (#365).  The engine then passes the
+    engagement ``scope``, an optional validated operator canary URL from
+    ``engagement.callbacks`` + ``scope.callback_hosts`` (kept outside
+    ``CredentialStore``), and ``on_evidence=<persist Evidence>`` as
+    ``probe(evidence, client, scope=Scope, canary_base_url=str | None,
+    on_evidence=...)``.  The check emits no automatic findings and opens no
+    listener; partial coverage is committed even on ``BudgetExhausted``.
     """
 
     check_id: str

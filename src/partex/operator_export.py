@@ -120,11 +120,6 @@ def render_markdown_report(payload: dict[str, Any], run_id: str) -> str:
             )
         elif item['kind'] == 'artifact':
             detail = f'{item["artifact"]["url"]} ({item["artifact"]["size_bytes"]} bytes, sha256 {item["artifact"]["sha256"][:12]})'
-        elif item['kind'] == 'callback_event':
-            detail = (
-                f'callback {item["callback"]["event_type"]} {item["callback"]["method"]} {item["callback"]["path"]} '
-                f'from {item["callback"]["source_address"]} at {item["callback"]["observed_at"]}'
-            )
         else:
             detail = item.get('config', {}).get('path', '')
         lines.append(f'| {item["id"]} | {item["kind"]} | {_cell(detail)} |')

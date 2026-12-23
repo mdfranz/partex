@@ -31,22 +31,19 @@ callback.  ``target.py`` never writes storage.
 
 import codecs
 import hashlib
-import http.server
 import importlib.metadata
 import ipaddress
 import json
 import os
 import re
 import socket
-import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, Self, cast
+from typing import Literal, Self
 from urllib.parse import parse_qsl, quote, quote_plus, unquote, urljoin, urlsplit
 
 import anyio
@@ -55,7 +52,7 @@ import logfire
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
-from partex.bundle import MAX_CONTENT_BYTES, MAX_URL_BYTES
+from partex.bundle import MAX_CONTENT_BYTES
 from partex.checks import HeaderInput
 from partex.credentials import PLACEHOLDER, CredentialStore
 from partex.engagement import Engagement
@@ -66,7 +63,6 @@ from partex.models import (
     SAFE_METHODS,
     ArtifactAsset,
     ArtifactEvidence,
-    CallbackEvent,
     Evidence,
     Headers,
     HttpEvidence,
@@ -94,8 +90,6 @@ DEFAULT_SOURCE = 'capture:local'
 _RUN_CAPTURE_SOURCE = re.compile(r'capture:(run_[0-9a-f]{32})(?::.*)?')
 DEFAULT_TIMEOUT = httpx2.Timeout(30.0)
 DEFAULT_MAX_ASSET_BYTES = 20 * 1024 * 1024  # 20 MiB ceiling for full-body asset downloads
-DEFAULT_CALLBACK_WINDOW = 5.0
-"""Seconds an SSRF probe waits for a fresh-token callback before recording an inconclusive outcome (#365)."""
 
 # A response body that is not valid UTF-8, or is dominated by non-printable
 # bytes, is captured as headers only (PLAN §4.3: binary bytes are never
@@ -1022,166 +1016,3 @@ def preview_request_headers(
 ) -> Headers:
     """Compute the wire headers ``client.request()`` would send without opening a socket."""
     return client._preview_headers(method, url, headers=headers, body=body)
-
-
-# ── Operator-controlled callback observer (#365) ──────────────────────────────
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat(timespec='milliseconds')
-
-
-def token_digest(token: str) -> str:
-    """SHA-256 of a probe token, the only form of it kept anywhere persistent or in memory beyond the probe."""
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-class _CallbackServer(http.server.ThreadingHTTPServer):
-    """The spy's socket: typed holder for the spy the handler records into."""
-
-    daemon_threads = True
-
-    def __init__(self, address: tuple[str, int], spy: CallbackSpy) -> None:
-        super().__init__(address, _CallbackHandler)
-        self.spy = spy
-
-
-class _CallbackHandler(http.server.BaseHTTPRequestHandler):
-    """Records correlation facts only: never a header, query, or body (callback content is target-influenced)."""
-
-    server_version = 'PartexCallback/1.0'
-    sys_version = ''
-
-    def do_GET(self) -> None:
-        self._record()
-
-    def do_HEAD(self) -> None:
-        self._record()
-
-    def do_POST(self) -> None:
-        length = int(self.headers.get('content-length') or 0)
-        if length:
-            # Drain without storing: an inbound body is discarded, not evidence.
-            self.rfile.read(min(length, MAX_CONTENT_BYTES))
-        self._record()
-
-    def _record(self) -> None:
-        spy = cast('_CallbackServer', self.server).spy
-        path = urlsplit(self.path).path[:MAX_URL_BYTES]
-        # The probe token is the final path segment of the intended callback path; only its hash is kept.
-        segment = path.rstrip('/').rpartition('/')[2]
-        spy.record(
-            CallbackEvent(
-                token_sha256=token_digest(unquote(segment)) if segment else '',
-                path=path,
-                event_type='http',
-                method=self.command,
-                observed_at=_utc_now_iso(),
-                source_address=self.client_address[0],
-            )
-        )
-        payload = b'{"ok": true}'
-        self.send_response(200)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, format: str, *args: object) -> None:
-        pass  # keep run output clean
-
-
-class CallbackSpy:
-    """A loopback HTTP listener that records inbound target callbacks as :class:`CallbackEvent` facts.
-
-    This is the only listener partex opens, and only when trusted operator configuration names a callback
-    base URL (``Engagement.callbacks`` → an env var) **and** ``scope.callback_hosts`` authorizes its host.
-    The bind address is always loopback: a deployment exposes it through an operator-controlled reverse
-    proxy, never by having partex bind a public interface. Constructing one sends nothing and spends no
-    budget; a refused configuration raises :class:`ScopeViolation` before the socket exists.
-
-    ``record`` runs on the server thread; ``events``/``wait_for_match`` are called from the engine.
-    """
-
-    def __init__(self, base_url: str, callback_hosts: Sequence[str]) -> None:
-        parts = urlsplit(base_url)
-        host = parts.hostname or ''
-        port = parts.port if parts.port is not None else (443 if parts.scheme == 'https' else 80)
-        if parts.scheme not in {'http', 'https'} or not host:
-            raise ScopeViolation(f'callback base URL must be absolute http(s): {base_url!r}', rule_code='scope-invalid')
-        if normalize_host(host) not in {normalize_host(candidate) for candidate in callback_hosts}:
-            raise ScopeViolation(
-                f'callback host {host!r} is not authorized by scope.callback_hosts', rule_code='scope-invalid'
-            )
-        # Loopback-only bind. A hostname cannot be proven loopback without resolving it (and a name could
-        # resolve anywhere), so only a literal loopback address is accepted; ``localhost`` is pinned.
-        literal = host if host not in {'localhost', 'localhost.localdomain'} else '127.0.0.1'
-        try:
-            loopback = ipaddress.ip_address(literal.strip('[]')).is_loopback
-        except ValueError:
-            loopback = False
-        if not loopback:
-            raise ScopeViolation(
-                f'callback observer may only bind a loopback address, not {host!r}', rule_code='scope-invalid'
-            )
-        self.base_url = base_url.rstrip('/')
-        self._port = port
-        self._lock = threading.Lock()
-        self._events: list[CallbackEvent] = []
-        self._seq = 0
-        self._server: _CallbackServer | None = None
-
-    def start(self) -> None:
-        """Bind and serve on a daemon thread. Idempotent."""
-        with self._lock:
-            if self._server is not None:
-                return
-            server = _CallbackServer(('127.0.0.1', self._port), self)
-            thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
-            thread.start()
-            self._server = server
-            self._address = server.server_address
-            self.base_url = f'http://127.0.0.1:{server.server_address[1]}'  # real port when 0 was requested
-
-    def record(self, event: CallbackEvent) -> None:
-        """Store one observed event (called from the server thread) with the next sequence number."""
-        with self._lock:
-            self._seq += 1
-            self._events.append(event.model_copy(update={'seq': self._seq}))
-
-    def last_seq(self) -> int:
-        """The sequence number of the newest event; a probe snapshots this before it sends."""
-        with self._lock:
-            return self._seq
-
-    def events(self, *, after_seq: int = 0) -> tuple[CallbackEvent, ...]:
-        """Observed events in arrival order, optionally only those with ``seq`` greater than *after_seq*."""
-        with self._lock:
-            items = tuple(self._events)
-        return tuple(item for item in items if item.seq > after_seq)
-
-    async def wait_for_match(
-        self, token_sha256: str, path: str, *, after_seq: int, window: float = DEFAULT_CALLBACK_WINDOW
-    ) -> CallbackEvent | None:
-        """Await the first callback for *token_sha256* at *path* arriving after sequence *after_seq*.
-
-        Matching is on the hashed token and intended path, and excludes every event that had already arrived
-        when the probe started, so a stale or unrelated event can never confirm a fresh probe. Returns ``None``
-        when the window closes with no match (which is inconclusive, never a negative result).
-        """
-        deadline = time.monotonic() + window
-        while True:
-            for event in self.events(after_seq=after_seq):
-                if event.token_sha256 == token_sha256 and event.path == path:
-                    return event
-            if time.monotonic() >= deadline:
-                return None
-            await anyio.sleep(0.05)
-
-    def aclose(self) -> None:
-        """Stop serving and release the socket."""
-        with self._lock:
-            server, self._server = self._server, None
-        if server is not None:
-            server.shutdown()
-            server.server_close()

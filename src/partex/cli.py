@@ -342,6 +342,21 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument('--json', action='store_true', help='JSON output even on a TTY')
     verify.set_defaults(handler=_cmd_verify)
 
+    confirm_ssrf = subparsers.add_parser(
+        'confirm-ssrf',
+        parents=[with_db],
+        help='promote a recorded ssrf-lead token to a finding using operator backend/egress log evidence (#365)',
+    )
+    confirm_ssrf.add_argument('token', help='correlation token recorded by ssrf-lead (e.g. ptx_ssrf_...)')
+    confirm_ssrf.add_argument(
+        '--evidence',
+        required=True,
+        help='inline log line or path to a regular UTF-8 log file showing the target requested the token',
+    )
+    confirm_ssrf.add_argument('--run', dest='run_id', default=None, help='run ID (optional when token is unique)')
+    confirm_ssrf.add_argument('--json', action='store_true', help='JSON output even on a TTY')
+    confirm_ssrf.set_defaults(handler=_cmd_confirm_ssrf)
+
     chat = subparsers.add_parser(
         'chat', parents=[with_db], help='read-only review chat over a saved run (Pax terminal)'
     )
@@ -981,6 +996,41 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         print(f'detail: {result.detail}')
         print(f'counterevidence: {result.counterevidence}')
     # A recorded verdict is a completed command (§6): confirmed, not_reproduced and inconclusive all exit 0.
+    return EXIT_OK
+
+
+def _cmd_confirm_ssrf(args: argparse.Namespace) -> int:
+    from .checks.ssrf import ConfirmSsrfResult, confirm_ssrf_lead
+
+    db_path = resolve_db_path(args.db)
+    if not db_path.exists():
+        raise PartexError(f'database not found: {db_path}', rule_code='store-missing')
+
+    async def go() -> ConfirmSsrfResult:
+        async with await RunStore.open(db_path) as store:
+            return await confirm_ssrf_lead(store, args.token, args.evidence, run_id=args.run_id)
+
+    result = anyio.run(go)
+    if _wants_json(args.json):
+        _print_json(
+            {
+                'run_id': result.run_id,
+                'token': result.token,
+                'finding_id': result.finding.id,
+                'subject': result.finding.subject,
+                'severity': result.finding.severity,
+                'status': result.finding.status,
+                'log_evidence_id': result.log_evidence_id,
+                'lead_evidence_id': result.lead_evidence_id,
+                'outer_evidence_id': result.outer_evidence_id,
+                'already_confirmed': result.already_confirmed,
+            }
+        )
+    else:
+        state = 'already confirmed' if result.already_confirmed else 'confirmed'
+        print(f'ssrf lead {result.token}: {state} as {result.finding.id} in {result.run_id}')
+        print(f'subject: {result.finding.subject}')
+        print(f'evidence: outer={result.outer_evidence_id} lead={result.lead_evidence_id} log={result.log_evidence_id}')
     return EXIT_OK
 
 

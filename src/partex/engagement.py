@@ -84,6 +84,7 @@ def validate_engagement(data: Any) -> Engagement:
     # ever sees them.
     _validate_env_var_map(manifest.get('credentials'), 'credentials', require_distinct=False)
     _validate_env_var_map(manifest.get('roles'), 'roles', require_distinct=True)
+    _validate_env_var_map(manifest.get('callbacks'), 'callbacks', require_distinct=False)
     # Structural backstop: map pydantic failures onto the E-rule failure modes.
     try:
         engagement = Engagement.model_validate(manifest)
@@ -153,7 +154,7 @@ def _rule_code_for(exc: ValidationError) -> str:
         return 'engagement-version'
     if 'authorization' in locations:
         return 'unauthorized'
-    if 'credentials' in locations or 'roles' in locations:
+    if 'credentials' in locations or 'roles' in locations or 'callbacks' in locations:
         return 'credential-invalid'
     if 'tls' in locations:
         return 'tls-invalid'

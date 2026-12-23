@@ -24,7 +24,9 @@ model fetch.
 ## Prohibited defaults
 
 - No public collaborator/OAST service or third-party callback destination.
-- No cloud metadata, link-local/private/internal target, loopback target, or internal port/range sweep.
+- Never dial cloud metadata, link-local/private/internal targets, loopback targets, or internal port/range
+  sweeps from partex. (In `ssrf-lead`, loopback/RFC1918/metadata-style URLs are non-dialed string
+  payload shapes sent only to the in-scope target operation for operator log correlation; #365.)
 - No `file`, `gopher`, `dict`, LDAP, SMB, or other non-HTTP scheme workflow.
 - No credential retrieval, DNS/data exfiltration, unrelated internal reads, persistence, RCE, or attack
   chaining.

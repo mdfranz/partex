@@ -40,13 +40,11 @@ from .bundle import MAX_CONTENT_BYTES, load_bundle
 from .checks import HeaderInput, PassiveCheck
 from .engagement import MANIFEST_NAME, check_credentials_available, load_engagement
 from .errors import BudgetExhausted, PartexError, ScopeViolation, ValidationFailed
-from .ids import evidence_id, finding_id
+from .ids import finding_id
 from .models import (
     SAFE_METHODS,
     WRITE_METHODS,
     ArtifactEvidence,
-    CallbackEvent,
-    CallbackEvidence,
     ConfigEvidence,
     CoverageEntry,
     Engagement,
@@ -67,7 +65,6 @@ from .scope import apply_urls, as_prefix, check_url, entry_url, extend_scope, pa
 from .storage import RunState, RunStore, run_artifact_dir
 from .target import (
     DEFAULT_MAX_ASSET_BYTES,
-    CallbackSpy,
     RequestBudget,
     ScopedHttpClient,
     check_method_policy,
@@ -622,14 +619,14 @@ async def run_test(
     except _GateRefused as exc:
         return await invalid(exc.rule_code or 'engagement-invalid', str(exc))
 
-    # #365: an observer-aware check gets its callback observer from trusted operator configuration only.
-    # Resolved and bound before the run row exists, so a refused configuration opens no socket and spends nothing.
-    observer: CallbackSpy | None = None
-    if any(getattr(check, 'observer_aware', False) for check in active):
+    # #365: a lead-aware check may carry an optional operator-configured canary host.
+    # Validated before the run row exists so a refused canary sends nothing and spends no budget.
+    canary_base_url: str | None = None
+    if any(getattr(check, 'lead_aware', False) for check in active):
         try:
-            observer = _start_callback_observer(engagement)
+            canary_base_url = _resolve_canary_base_url(engagement)
         except _GateRefused as exc:
-            return await invalid(exc.rule_code or 'callback-observer-invalid', str(exc))
+            return await invalid(exc.rule_code or 'scope-invalid', str(exc))
 
     seed_plan: SeedPlan | None = None
     if seed_bundle is not None:
@@ -676,14 +673,10 @@ async def run_test(
             engagement, on_capture=on_capture, source=f'capture:{run_id}', budget=budget, pins=pins
         )
 
-    async def on_callback(event: CallbackEvent) -> CallbackEvidence:
-        # A callback event is evidence of its own kind: committed like a capture and made citable by
-        # linking it to the outer probe through the token the check issued, never by copying its content.
-        evidence = CallbackEvidence(id='', source=f'callback:{run_id}', callback=event)
-        evidence = evidence.model_copy(update={'id': evidence_id(evidence)})
-        await store.add_evidence(run_id, evidence)
-        captured.append(evidence)
-        return evidence
+    async def on_evidence(item: Evidence) -> None:
+        # Non-HTTP check evidence (e.g. ssrf-lead records, #365) commits immediately like captures.
+        await store.add_evidence(run_id, item)
+        captured.append(item)
 
     seeded = 0
     seed_skipped = 0
@@ -735,15 +728,13 @@ async def run_test(
                     replayable = [item for item in captured if is_replayable(item)]  # probes resend what they get
                     if getattr(check, 'role_aware', False):
                         drafts = await check.probe(replayable, client, roles=role_client_handles)
-                    elif getattr(check, 'observer_aware', False):
-                        if observer is None:
-                            raise CheckFailed(check.check_id, 'observer-aware check ran without a callback observer')
+                    elif getattr(check, 'lead_aware', False):
                         drafts = await check.probe(
                             replayable,
                             client,
-                            observer=observer,
                             scope=engagement.scope,
-                            on_callback=on_callback,
+                            canary_base_url=canary_base_url,
+                            on_evidence=on_evidence,
                         )
                     elif refresh:
                         drafts = await check.probe(replayable, client)
@@ -757,7 +748,8 @@ async def run_test(
                         )
                         drafts = await check.probe(replayable, probe_client)
                 except BudgetExhausted:
-                    # Rule 5: exhaustion ends active work cleanly, not as failure.
+                    # Rule 5: exhaustion ends active work cleanly, preserving any coverage the check recorded.
+                    coverage.extend(await _record_coverage(store, run_id, check, captured))
                     budget_exhausted = True
                     break
                 except ScopeViolation as exc:
@@ -835,38 +827,32 @@ async def run_test(
         for handle in role_client_handles.values():
             await handle.client.aclose()
         await client.aclose()
-        if observer is not None:
-            observer.aclose()
 
 
-def _start_callback_observer(engagement: Engagement) -> CallbackSpy:
-    """Resolve the operator's callback base URL from its env var and bind the loopback observer (#365).
+def _resolve_canary_base_url(engagement: Engagement) -> str | None:
+    """Resolve and validate the optional operator canary base URL from ``engagement.callbacks`` (#365).
 
-    Only ``engagement.callbacks`` (variable **names**) and ``scope.callback_hosts`` decide the destination;
-    nothing in target evidence or a model can. A missing variable, a host the operator did not authorize,
-    or a non-loopback bind is refused before any socket opens.
+    Returns ``None`` when no canary is configured (built-in non-dialed payload shapes still run). When
+    ``callbacks.base_url`` is configured, the env var must be set and authorized by ``scope.callback_hosts``;
+    nothing in target evidence or model output can supply or widen it. Kept outside ``CredentialStore``.
     """
     variable = engagement.callbacks.get('base_url')
     if variable is None:
-        raise _GateRefused(
-            'engagement.callbacks.base_url must name the env var holding the callback base URL',
-            rule_code='callback-observer-missing',
-        )
+        return None
     base_url = os.environ.get(variable, '')
     if not base_url:
         raise _GateRefused(f'callback env var {variable!r} is not set', rule_code='credential-missing')
     if not engagement.scope.callback_hosts:
         raise _GateRefused(
-            'scope.callback_hosts is empty: no callback observation is authorized', rule_code='scope-invalid'
+            'scope.callback_hosts is empty: no operator canary host is authorized', rule_code='scope-invalid'
         )
+    from .checks.ssrf import validate_canary_base_url
+
     try:
-        spy = CallbackSpy(base_url, engagement.scope.callback_hosts)
-        spy.start()
+        canonical, _ = validate_canary_base_url(base_url, engagement.scope)
     except ScopeViolation as exc:
         raise _GateRefused(str(exc), rule_code=exc.rule_code or 'scope-invalid') from exc
-    except OSError as exc:
-        raise _GateRefused(f'cannot bind the callback observer: {exc}', rule_code='callback-bind') from exc
-    return spy
+    return canonical
 
 
 def _derive_openapi_from_artifact(item: ArtifactEvidence) -> ConfigEvidence | None:
@@ -1461,7 +1447,24 @@ class LiveSession:
         try:
             if callable(getattr(check, 'probe', None)):
                 replayable = [item for item in evidence if is_replayable(item)]  # probes resend what they get
-                if refresh:
+                if getattr(check, 'lead_aware', False):
+                    try:
+                        canary_base_url = _resolve_canary_base_url(self.engagement)
+                    except _GateRefused as exc:
+                        raise CheckFailed(check_id, str(exc)) from exc
+
+                    async def on_evidence(item: Evidence) -> None:
+                        await self._store.add_evidence(self.run_id, item)
+                        self.captured.append(item)
+
+                    drafts = await check.probe(
+                        replayable,
+                        self.client,
+                        scope=self.engagement.scope,
+                        canary_base_url=canary_base_url,
+                        on_evidence=on_evidence,
+                    )
+                elif refresh:
                     drafts = await check.probe(replayable, self.client)
                 else:
                     probe_client = _ReusingProbeClient(
@@ -1475,6 +1478,7 @@ class LiveSession:
             else:
                 drafts = await anyio.to_thread.run_sync(check.review, evidence)
         except BudgetExhausted:
+            await _record_coverage(self._store, self.run_id, check, self.captured)
             raise
         except ScopeViolation as exc:
             raise CheckFailed(check_id, f'probe left the engagement scope: {exc}') from exc
