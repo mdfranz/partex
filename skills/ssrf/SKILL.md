@@ -23,9 +23,9 @@ Treat SSRF analysis as three separate activities: **passive lead discovery**, **
 authorization planning**, and **callback-evidenced confirmation**. Never collapse them into a
 parameter-name finding or an exploitation chain.
 
-**Standards:** OWASP API7:2023, CWE-918, RFC 3986, RFC 9110, OWASP SSRF Prevention Cheat Sheet,
-and the PortSwigger SSRF methodology (full citations and reviewed-source provenance are in
-`docs/skills/ssrf.md`).
+**Standards:** OWASP API7:2023, OWASP WSTG-INPV-19, OWASP ASVS v5.0 V1.3.6, CWE-918, RFC 3986,
+WHATWG URL, RFC 9110, RFC 6890, OWASP SSRF Prevention Cheat Sheet, and the PortSwigger SSRF
+methodology (full citations and reviewed-source provenance are in `docs/skills/ssrf.md`).
 
 ## Current capability boundary
 
