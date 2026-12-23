@@ -158,13 +158,48 @@ async def test_an_approved_write_is_sent_counted_and_audited(
         f'{target_server.base_url}/api/orders',
         '{"sku": "A-1"}',
     )
+    assert 'headers:' not in action.describe()
 
     run = await tmp_store.get_run(run_id)
     assert run.write_requests_spent == 1 and run.requests_spent == len(target_server.requests)
     (approval,) = await _calls(tmp_store, run_id, 'write_approval')
     assert approval.result == {'decision': 'approve', 'source': 'operator', 'reason': None}
+    assert approval.args['header_names'] == []
     assert approval.args['body_sha256'] and approval.args['body_chars'] == 14
     assert 'A-1' not in json.dumps(approval.args)  # the audit row never holds the body
+
+
+async def test_session_cookie_appears_by_header_name_in_approval_and_request_audits(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    operator = FakeOperator(Decision('approve', 'operator'))
+    marker = 'fixture-session-cookie'
+    batch = (
+        'http_request_batch',
+        {
+            'requests': [
+                {'method': 'GET', 'path': '/api/x'},
+                {'method': 'GET', 'path': '/api/y', 'headers': {'cookie': 'override=fixture-override'}},
+            ]
+        },
+    )
+    async with live_session(_engagement_dir(tmp_path, target_server, **WRITES), tmp_store, authorized=True) as session:
+        await session.request('GET', f'{target_server.base_url}/set-cookie?value={marker}')
+        write_result, batch_result = await _drive(session, tmp_store, WriteGate(ask=operator), [POST_ORDER, batch])
+        run_id = session.run_id
+
+    assert write_result.outcome != 'failed' and batch_result.outcome != 'failed'
+    assert _writes(target_server)[0]['cookie_header'] == f'role_marker={marker}'
+    (action,) = operator.asked
+    prompt = action.describe()
+    assert 'headers: Cookie' in prompt.splitlines()
+    (approval,) = await _calls(tmp_store, run_id, 'write_approval')
+    (request,) = await _calls(tmp_store, run_id, 'http_request')
+    (batch_audit,) = await _calls(tmp_store, run_id, 'http_request_batch')
+    assert approval.args['header_names'] == request.args['header_names'] == ['Cookie']
+    assert [item['header_names'] for item in batch_audit.args['requests']] == [['Cookie'], ['cookie']]
+    audit = prompt + json.dumps([call.args for call in (approval, request, batch_audit)])
+    assert marker not in audit and 'fixture-override' not in audit
 
 
 async def test_a_denied_write_sends_nothing_and_tells_the_model_why(
