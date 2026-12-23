@@ -853,6 +853,18 @@ def test_agent_passes_options_through(
     assert 'run_session' in err
 
 
+def test_agent_from_without_checks_uses_resume_defaults(
+    capsys: pytest.CaptureFixture[str], db: Path, tmp_path: Path, agent_calls: list[dict[str, object]]
+) -> None:
+    run_id = review_run_id(capsys, db, VALID_BUNDLE)
+    code, _, _ = run(
+        capsys, 'agent', str(tmp_path / 'eng'), '--authorized', '--model', 'test', '--from', run_id, '--db', str(db)
+    )
+    assert code == cli.EXIT_OK
+    (call,) = agent_calls
+    assert call['from_run'] == run_id and call['checks'] is None and call['briefing'] is True
+
+
 def test_agent_unknown_from_run_exits_1_before_the_model(
     capsys: pytest.CaptureFixture[str],
     db: Path,

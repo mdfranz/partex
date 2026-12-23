@@ -1438,17 +1438,19 @@ async def live_session(
     allow_methods: Sequence[str] = (),
     max_writes: int | None = None,
     checks: Sequence[str] = (),
+    initial_pass: bool = True,
     registry: Mapping[str, Any] | None = None,
 ) -> AsyncGenerator[LiveSession]:
     """Open a new live run, do the deterministic pass, and yield it for operator-directed work.
 
     Same gates as :func:`run_test`, before any socket (a refusal records an ``invalid`` run and raises
     :class:`LiveSessionRefused`). Then a baseline capture of ``target.base_url`` and the selected active
-    *checks*, as ``partex test`` does. On exit the run becomes ``checks_complete``, or ``checks_failed``
+    *checks*, as ``partex test`` does, unless *initial_pass* is false. On exit the run becomes
+    ``checks_complete``, or ``checks_failed``
     with the error if the block raised; finalizing is shielded from cancellation.
     """
     registry = installed_checks() if registry is None else registry
-    selected = select_live_checks(registry, checks) if checks else []
+    selected = select_live_checks(registry, checks) if initial_pass and checks else []
     selected_ids = tuple(check.check_id for check in selected)
     try:
         engagement = await _check_live_gates(
@@ -1486,26 +1488,29 @@ async def live_session(
     session = LiveSession(run_id=run_id, engagement=engagement, registry=registry, store=store)
     with bind_run_id(run_id):
         try:
-            await session.request('GET', engagement.target.base_url)
-            # #215 initial probe pass: one GET per active URL-list entry, before the checks, so
-            # passive review covers every imported host:port and active checks see all of it.
-            if engagement.scope.urls:
-                probe_outcomes: dict[str, str] = {}
-                await probe_url_entries(
-                    partial(session.request, 'GET'),
-                    entries=engagement.scope.urls,
-                    base_url=engagement.target.base_url,
-                    outcomes=probe_outcomes,
-                )
-                if probe_outcomes:
-                    await store.record_tool_call(
-                        run_id, 'initial_probe', {'total': len(probe_outcomes)}, {'outcomes': probe_outcomes}
+            if initial_pass:
+                await session.request('GET', engagement.target.base_url)
+                # #215 initial probe pass: one GET per active URL-list entry, before the checks, so
+                # passive review covers every imported host:port and active checks see all of it.
+                if engagement.scope.urls:
+                    probe_outcomes: dict[str, str] = {}
+                    await probe_url_entries(
+                        partial(session.request, 'GET'),
+                        entries=engagement.scope.urls,
+                        base_url=engagement.target.base_url,
+                        outcomes=probe_outcomes,
                     )
-            active, passive = order_for_live_run(selected)
-            for check in (*active, *passive):  # probes first, so passive checks also see their traffic
-                if check.applies_to(session.captured):
-                    await session.run_check(check.check_id)
-            await session.refresh_discovery()  # a baseline that is itself a spec or asset feeds discovery right away
+                    if probe_outcomes:
+                        await store.record_tool_call(
+                            run_id, 'initial_probe', {'total': len(probe_outcomes)}, {'outcomes': probe_outcomes}
+                        )
+                active, passive = order_for_live_run(selected)
+                for check in (*active, *passive):  # probes first, so passive checks also see their traffic
+                    if check.applies_to(session.captured):
+                        await session.run_check(check.check_id)
+                await (
+                    session.refresh_discovery()
+                )  # a baseline that is itself a spec or asset feeds discovery right away
             yield session
         except BaseException as exc:
             with anyio.CancelScope(shield=True):
