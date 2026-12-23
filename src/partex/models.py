@@ -319,6 +319,11 @@ class Scope(BaseModel):
     urls: list[str] = Field(default_factory=list, exclude_if=lambda urls: not urls)
     """Exact URL allowlist (#121); empty means no URL-level restriction. Left out of dumps while empty."""
     ports: Annotated[list[int], Field(default_factory=list)]
+    callback_hosts: list[str] = Field(default_factory=list, exclude_if=lambda hosts: not hosts)
+    """Hosts authorized for an operator-supplied SSRF canary (#365, #369), **independent** of ``hosts``:
+    target scope never implies canary authority, and the canary need not be in target scope.
+    Empty (left out of dumps) means no operator canary URL is authorized; ``ssrf-lead`` still runs its
+    non-dialed string payload shapes. Validated with the same host rules as ``hosts``."""
     max_rps: Annotated[int, Field(gt=0)] = 5
     max_requests: Annotated[int, Field(ge=0, strict=True)] = 2000
     """Request budget for the engagement; 0 means unlimited (``max_rps`` still paces every send).
@@ -415,6 +420,12 @@ class Engagement(BaseModel):
     authorization: Authorization
     credentials: dict[str, str] = Field(default_factory=dict)
     roles: dict[str, str] = Field(default_factory=dict)
+    callbacks: dict[str, str] = Field(default_factory=dict)
+    """Optional operator canary/callback settings by environment-variable **name** (#365, #369), validated to
+    ``PARTEX_[A-Z0-9_]+`` like ``credentials`` (e.g. ``{"base_url": "PARTEX_CALLBACK_BASE_URL"}``). The value
+    never lives in the manifest or run row, and is kept outside ``CredentialStore`` so ``{{cred:...}}``
+    templates cannot send it as a credential.
+    """
     suggested_checks: list[str] = Field(default_factory=list)
 
 

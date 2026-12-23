@@ -36,12 +36,17 @@ observer failure, wrong parser behavior, and bounded-budget exhaustion all leave
 - stale, unrelated, or tester-originated callbacks only;
 - repeated identical errors or exhausted probe limits.
 
-## Replay
+## Confirmation and replay
 
-Callback-aware replay belongs to #365. It needs a fresh token and observation window, exclusion of old
-events, and newly persisted callback evidence. A hardened target with a working observer may be
-`not_reproduced`; observer failure is `inconclusive`. Until that protocol exists, emit no blind-SSRF
-verification recipe and never substitute an HTTP-only recipe that cannot observe the proof.
+#365 ships **operator log confirmation** (`partex confirm-ssrf <token> --evidence <log-line-or-file>`):
+the supplied log snippet/file is stored as `ConfigEvidence(format='ssrf-log')` and promotes the matching
+`ssrf-lead` record to a finding citing the outer probe, lead record, and log evidence. A log line proves
+only that the target issued a request carrying the token; it does not establish response contents,
+redirect following, or internal data exposure. Absence of a log line leaves the lead `needs_follow_up`,
+never `no_issue_found`.
+
+`ssrf-lead` never emits an HTTP-only `verify_recipe` (replaying the outer request alone cannot observe
+backend logs). Automatic external callback observation and fresh-token replay belong to #369.
 
 Confirm only the demonstrated primitive. Severity is assessed separately from proof strength; do not
 claim internal access, metadata exposure, credential theft, or RCE without corresponding evidence.

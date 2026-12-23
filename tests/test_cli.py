@@ -554,6 +554,7 @@ def test_checks_json(capsys: pytest.CaptureFixture[str]) -> None:
         'openapi-spec-review': 'passive',
         'privacy-signals': 'passive',
         'server-error': 'passive',
+        'ssrf-lead': 'active',
         'version-disclosure': 'active',
     }
 

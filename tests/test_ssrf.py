@@ -1,20 +1,36 @@
-"""Pure SSRF lead planning and authorization preflight (issue #196)."""
+"""SSRF lead planning and preflight (issue #196); tokenised lead probing and log confirmation (issue #365)."""
 
+import http.server
 import json
+import threading
+from collections.abc import Iterator
 from dataclasses import replace
-from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from pathlib import Path
+from typing import Any, cast
+from urllib.parse import parse_qs, parse_qsl, urlparse, urlsplit
 
+import anyio
 import pytest
 
+from partex.agent_adapter.tools import _evidence_summary
+from partex.bundle import MAX_CONTENT_BYTES, load_bundle
 from partex.checks.ssrf import (
+    DEFAULT_PAYLOAD_SHAPES,
+    SsrfLeadCheck,
     UrlFetchCandidate,
     classify_url_lead,
     plan_ssrf_candidates,
     prepare_ssrf_probe,
     replace_query_parameter,
+    validate_canary_base_url,
 )
-from partex.errors import ScopeViolation
+from partex.cli import main as cli_main
+from partex.credentials import CredentialStore
+from partex.engagement import validate_engagement
+from partex.engine import confirm_ssrf_lead, live_session, run_test
+from partex.errors import PartexError, ScopeViolation, ValidationFailed
+from partex.export import export_run_data
+from partex.har_io import export_bundle
 from partex.ids import evidence_id
 from partex.models import (
     ConfigEvidence,
@@ -25,7 +41,9 @@ from partex.models import (
     HttpResponse,
     Scope,
 )
+from partex.operator_export import render_markdown_report
 from partex.registry import build_registry
+from partex.storage import RunStore
 
 
 def _scope(*hosts: str) -> Scope:
@@ -424,11 +442,499 @@ def test_replace_query_parameter_handles_blank_duplicates_and_encoded_delimiters
     ]
 
 
-def test_ssrf_skill_loads_as_data_only_with_no_registered_check() -> None:
+def test_ssrf_skill_loads_as_data_only_and_names_the_explicit_check() -> None:
     registry = build_registry(checks={})
     skill = registry.skills['ssrf']
-    assert skill.checks == ()
+    assert skill.checks == ('ssrf-lead',)
     assert skill.modes == ('passive', 'active')
     assert not any(diagnostic.level == 'error' and diagnostic.skill == 'ssrf' for diagnostic in registry.diagnostics)
     references = {path.name for path in (skill.directory / 'reference').glob('*.md')}
     assert references == {'guardrails.md', 'lead-discovery.md', 'probe-matrix.md', 'verification-criteria.md'}
+
+
+# ── #365: tokenised SSRF lead probing and operator log confirmation ───────────
+
+
+class _RecordingTargetHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        server = cast('_RecordingTargetServer', self.server)
+        parsed = urlparse(self.path)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        server.requests.append({'path': parsed.path, 'query': query, 'raw_query': parsed.query})
+        body = b'{"ok": true}'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+class _RecordingTargetServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(('127.0.0.1', 0), _RecordingTargetHandler)
+        self.requests: list[dict[str, Any]] = []
+
+    @property
+    def port(self) -> int:
+        return int(self.server_address[1])
+
+    @property
+    def base_url(self) -> str:
+        return f'http://127.0.0.1:{self.port}'
+
+
+@pytest.fixture
+def recording_target() -> Iterator[_RecordingTargetServer]:
+    server = _RecordingTargetServer()
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _write_engagement(
+    tmp_path: Path,
+    target_url: str,
+    *,
+    callback_hosts: list[str] | None = None,
+    callbacks: dict[str, str] | None = None,
+    max_requests: int = 100,
+    hosts: list[str] | None = None,
+) -> Path:
+    directory = tmp_path / 'engagement'
+    directory.mkdir(exist_ok=True)
+    scope: dict[str, Any] = {
+        'hosts': hosts if hosts is not None else ['127.0.0.1'],
+        'path_prefixes': ['/'],
+        'ports': [urlparse(target_url).port],
+        'max_rps': 64,
+        'max_requests': max_requests,
+    }
+    if callback_hosts is not None:
+        scope['callback_hosts'] = callback_hosts
+    manifest: dict[str, Any] = {
+        'schema_version': 1,
+        'target': {'name': 'ssrf-lead-fixture', 'base_url': target_url},
+        'scope': scope,
+        'authorization': {'attestation': 'local loopback fixture', 'operator': 'test'},
+        'suggested_checks': ['ssrf-lead'],
+    }
+    if callbacks is not None:
+        manifest['callbacks'] = callbacks
+    (directory / 'engagement.json').write_text(json.dumps(manifest))
+    return directory
+
+
+def _write_seed_bundle(tmp_path: Path, base_url: str, *paths: str) -> Path:
+    bundle = tmp_path / 'seed'
+    bundle.mkdir(exist_ok=True)
+    records = {
+        f'evidence/{index:04d}.json': {
+            'kind': 'http_exchange',
+            'http': {
+                'request': {
+                    'method': 'GET',
+                    'url': f'{base_url}{path}?url=https%3A%2F%2Fold.example.test',
+                    'headers': [],
+                },
+                'response': {'status_code': 200, 'headers': [], 'body': 'ok'},
+            },
+        }
+        for index, path in enumerate(paths, start=1)
+    }
+    for name, record in records.items():
+        (bundle / name).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / name).write_text(json.dumps(record))
+    (bundle / 'bundle.json').write_text(
+        json.dumps(
+            {
+                'schema_version': 1,
+                'target': {'name': 'ssrf-lead-fixture', 'base_url': base_url},
+                'evidence_files': list(records),
+            }
+        )
+    )
+    return bundle
+
+
+def _lead_records(evidence: list[Any]) -> list[tuple[ConfigEvidence, dict[str, Any]]]:
+    rows: list[tuple[ConfigEvidence, dict[str, Any]]] = []
+    for item in evidence:
+        if isinstance(item, ConfigEvidence) and item.config.format == 'ssrf-lead':
+            rows.append((item, json.loads(item.config.content)))
+    return rows
+
+
+def _base_manifest(target_url: str = 'https://app.example.test') -> dict[str, Any]:
+    return {
+        'schema_version': 1,
+        'target': {'name': 'demo', 'base_url': target_url},
+        'scope': {'hosts': ['app.example.test'], 'path_prefixes': ['/'], 'ports': [443]},
+        'authorization': {'attestation': 'authorized test', 'operator': 'tester'},
+    }
+
+
+@pytest.mark.parametrize('bad_var', ['HOME', 'AWS_SECRET_ACCESS_KEY', 'https://canary.example.test/cb', 'partex_cb'])
+def test_validate_engagement_rejects_non_partex_callback_env_vars(bad_var: str) -> None:
+    manifest = _base_manifest()
+    manifest['callbacks'] = {'base_url': bad_var}
+    with pytest.raises(ValidationFailed) as exc_info:
+        validate_engagement(manifest)
+    assert exc_info.value.rule_code == 'credential-invalid'
+
+
+def test_callback_env_vars_stay_outside_credential_store() -> None:
+    manifest = _base_manifest()
+    manifest['credentials'] = {'api': 'PARTEX_API_TOKEN'}
+    manifest['callbacks'] = {'base_url': 'PARTEX_CALLBACK_BASE_URL'}
+    engagement = validate_engagement(manifest)
+    store = CredentialStore.from_engagement(
+        engagement,
+        env={
+            'PARTEX_API_TOKEN': 'secret-token-value',
+            'PARTEX_CALLBACK_BASE_URL': 'https://canary.example.test/cb',
+        },
+    )
+    assert store.names() == ('PARTEX_API_TOKEN',)
+    assert 'https://canary.example.test/cb' not in store.secrets()
+
+
+def test_validate_canary_base_url_preserves_remote_scheme_host_and_path() -> None:
+    scope = Scope(hosts=['app.example.test'], callback_hosts=['canary.example.test'])
+    canonical, cb_scope = validate_canary_base_url('HTTPS://CANARY.EXAMPLE.TEST:443/cb/v1/', scope)
+    assert canonical == 'https://canary.example.test/cb/v1'
+    assert cb_scope.hosts == ['canary.example.test']
+    assert cb_scope.ports == [443]
+    for bad in (
+        'https://other.example.test/cb',
+        'https://canary.example.test/cb?x=1',
+        'https://canary.example.test/cb#frag',
+        'https://user:pass@canary.example.test/cb',
+        'https://[',
+        'https://canary.example.test:notaport/cb',
+    ):
+        with pytest.raises(ScopeViolation):
+            validate_canary_base_url(bad, scope)
+
+
+async def test_ssrf_lead_probes_without_listener_or_callback_config(
+    recording_target: _RecordingTargetServer,
+    tmp_store: RunStore,
+    tmp_path: Path,
+) -> None:
+    engagement = _write_engagement(tmp_path, recording_target.base_url)
+    bundle = _write_seed_bundle(tmp_path, recording_target.base_url, '/preview')
+    result = await run_test(engagement, tmp_store, ['ssrf-lead'], authorized=True, seed_bundle=bundle)
+    assert result.state == 'checks_complete', result.error
+    assert result.findings == ()
+    assert len(recording_target.requests) == 2 + len(DEFAULT_PAYLOAD_SHAPES)  # baseline + seed + 3 shapes
+    probe_requests = [r for r in recording_target.requests if r['path'] == '/preview' and 'ptx_ssrf_' in r['raw_query']]
+    assert len(probe_requests) == len(DEFAULT_PAYLOAD_SHAPES)
+
+    leads = _lead_records(await tmp_store.evidence(result.run_id))
+    assert len(leads) == len(DEFAULT_PAYLOAD_SHAPES)
+    tokens = [payload['token'] for _, payload in leads]
+    assert len(set(tokens)) == len(DEFAULT_PAYLOAD_SHAPES)
+    assert all(token.startswith('ptx_ssrf_') for token in tokens)
+    assert {payload['payload_shape'] for _, payload in leads} == {s.name for s in DEFAULT_PAYLOAD_SHAPES}
+    for req, (_, payload) in zip(probe_requests, leads, strict=True):
+        assert req['query']['url'] == [payload['payload_url']]
+
+    lead_coverage = [c for c in result.coverage if c.risk_area == 'ssrf-lead']
+    assert len(lead_coverage) == len(DEFAULT_PAYLOAD_SHAPES)
+    assert all(c.outcome == 'needs_follow_up' for c in lead_coverage)
+    assert all('confirm-ssrf' in c.reason for c in lead_coverage)
+
+
+async def test_ssrf_lead_includes_remote_operator_canary_without_dialing_it(
+    recording_target: _RecordingTargetServer,
+    tmp_store: RunStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('PARTEX_TEST_CANARY_URL', 'https://canary.example.test/hooks/')
+    engagement = _write_engagement(
+        tmp_path,
+        recording_target.base_url,
+        callback_hosts=['canary.example.test'],
+        callbacks={'base_url': 'PARTEX_TEST_CANARY_URL'},
+    )
+    bundle = _write_seed_bundle(tmp_path, recording_target.base_url, '/preview')
+    result = await run_test(engagement, tmp_store, ['ssrf-lead'], authorized=True, seed_bundle=bundle)
+    assert result.state == 'checks_complete', result.error
+    assert result.findings == ()
+
+    leads = _lead_records(await tmp_store.evidence(result.run_id))
+    assert len(leads) == 4  # operator canary + 3 default shapes
+    canary_payload = next(p for _, p in leads if p['payload_shape'] == 'operator-canary')
+    assert canary_payload['payload_url'] == f'https://canary.example.test/hooks/partex-ssrf/{canary_payload["token"]}'
+
+
+async def test_ssrf_lead_refuses_bad_or_missing_canary_before_any_request(
+    recording_target: _RecordingTargetServer,
+    tmp_store: RunStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv('PARTEX_TEST_CANARY_URL', raising=False)
+    missing_env = _write_engagement(
+        tmp_path,
+        recording_target.base_url,
+        callback_hosts=['canary.example.test'],
+        callbacks={'base_url': 'PARTEX_TEST_CANARY_URL'},
+    )
+    result = await run_test(missing_env, tmp_store, ['ssrf-lead'], authorized=True)
+    assert result.state == 'invalid'
+    assert result.rule_code == 'credential-missing'
+    assert result.requests_spent == 0
+    assert recording_target.requests == []
+
+    monkeypatch.setenv('PARTEX_TEST_CANARY_URL', 'https://unauthorized.example.test/hooks')
+    bad_host = _write_engagement(
+        tmp_path,
+        recording_target.base_url,
+        callback_hosts=['canary.example.test'],
+        callbacks={'base_url': 'PARTEX_TEST_CANARY_URL'},
+    )
+    result = await run_test(bad_host, tmp_store, ['ssrf-lead'], authorized=True)
+    assert result.state == 'invalid'
+    assert result.rule_code == 'scope-invalid'
+    assert result.requests_spent == 0
+    assert recording_target.requests == []
+
+
+async def test_ssrf_lead_skips_secrets_and_open_redirect_without_sending(
+    recording_target: _RecordingTargetServer,
+) -> None:
+    secret = 'fixture-secret-value'
+    secret_ev = HttpEvidence(
+        id='placeholder',
+        source='capture:test',
+        http=HttpExchange(
+            request=HttpRequest(
+                method='GET',
+                url=f'{recording_target.base_url}/preview?url=https://a.test&api_key={secret}',
+                headers=[],
+            ),
+            response=HttpResponse(status_code=200, headers=[], body='ok'),
+        ),
+        secret_fields=['$.http.request.url'],
+    )
+    secret_ev = secret_ev.model_copy(update={'id': evidence_id(secret_ev)})
+    redirect_ev = _http_ev(f'{recording_target.base_url}/go?next=%2Fhome')
+    scope = Scope(hosts=['127.0.0.1'], path_prefixes=['/'], ports=[recording_target.port], max_rps=64)
+    check = SsrfLeadCheck()
+    stored: list[Any] = []
+
+    class _NeverClient:
+        async def request(
+            self, method: str, url: str, *, headers: object = None, body: str | None = None
+        ) -> HttpEvidence:
+            raise AssertionError('skipped candidates must never be sent')
+
+    async def on_evidence(item: Any) -> None:
+        stored.append(item)
+
+    drafts = await check.probe(
+        [secret_ev, redirect_ev], _NeverClient(), scope=scope, canary_base_url=None, on_evidence=on_evidence
+    )
+    assert drafts == []
+    assert stored == []
+    rows = check.coverage([secret_ev, redirect_ev])
+    assert len(rows) == 1
+    assert rows[0].outcome == 'needs_follow_up'
+    assert rows[0].reason.startswith('captured-secret')
+    assert secret not in repr(rows)
+
+
+async def test_budget_exhaustion_preserves_prior_leads_and_records_remaining_coverage(
+    recording_target: _RecordingTargetServer,
+    tmp_store: RunStore,
+    tmp_path: Path,
+) -> None:
+    # Baseline GET (1) + seed GET (1) + 2 lead probes (2) = 4; third shape exhausts budget.
+    engagement = _write_engagement(tmp_path, recording_target.base_url, max_requests=4)
+    bundle = _write_seed_bundle(tmp_path, recording_target.base_url, '/preview')
+    result = await run_test(engagement, tmp_store, ['ssrf-lead'], authorized=True, seed_bundle=bundle)
+    assert result.state == 'checks_complete', result.error
+    assert result.budget_exhausted is True
+    assert result.findings == ()
+
+    leads = _lead_records(await tmp_store.evidence(result.run_id))
+    assert len(leads) == 2
+
+    rows = [c for c in result.coverage if c.risk_area == 'ssrf-lead']
+    assert len(rows) == len(DEFAULT_PAYLOAD_SHAPES)
+    assert all(c.outcome == 'needs_follow_up' for c in rows)
+    assert len([c for c in rows if 'confirm-ssrf' in c.reason]) == 2
+    assert len([c for c in rows if 'budget exhausted' in c.reason]) == 1
+
+
+async def test_transport_error_and_probe_limit_record_inconclusive_coverage(
+    recording_target: _RecordingTargetServer,
+) -> None:
+    scope = Scope(hosts=['127.0.0.1'], path_prefixes=['/'], ports=[recording_target.port], max_rps=64)
+    ev = _http_ev(f'{recording_target.base_url}/preview?url=https%3A%2F%2Fa.test')
+    stored: list[Any] = []
+    calls = 0
+
+    class _FlakyClient:
+        async def request(
+            self, method: str, url: str, *, headers: object = None, body: str | None = None
+        ) -> HttpEvidence:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise PartexError('simulated timeout', rule_code='transport')
+            return ev
+
+    async def on_evidence(item: Any) -> None:
+        stored.append(item)
+
+    check = SsrfLeadCheck(max_probes=2)
+    drafts = await check.probe([ev], _FlakyClient(), scope=scope, on_evidence=on_evidence)
+    assert drafts == []
+    assert calls == 2
+    assert len(stored) == 1
+    rows = check.coverage([ev])
+    assert len(rows) == len(DEFAULT_PAYLOAD_SHAPES)
+    assert 'transport error' in rows[0].reason
+    assert 'confirm-ssrf' in rows[1].reason
+    assert rows[2].reason == 'probe-limit-reached'
+
+
+async def test_confirm_ssrf_cli_round_trip_exports_and_agent_tools(
+    recording_target: _RecordingTargetServer,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db_path = tmp_path / 'partex.db'
+    engagement = _write_engagement(tmp_path, recording_target.base_url)
+    bundle = _write_seed_bundle(tmp_path, recording_target.base_url, '/preview')
+    async with await RunStore.open(db_path) as store:
+        result = await run_test(engagement, store, ['ssrf-lead'], authorized=True, seed_bundle=bundle)
+        assert result.state == 'checks_complete', result.error
+        leads = _lead_records(await store.evidence(result.run_id))
+        assert len(leads) == len(DEFAULT_PAYLOAD_SHAPES)
+        lead_ev, payload = leads[0]
+        token = payload['token']
+
+        # Missing DB fails without creating one.
+        assert cli_main(['confirm-ssrf', token, '--evidence', 'hit', '--db', str(tmp_path / 'missing.db')]) == 1
+        assert not (tmp_path / 'missing.db').exists()
+
+        # Unknown token fails cleanly.
+        with pytest.raises(PartexError) as exc_info:
+            await confirm_ssrf_lead(store, 'ptx_ssrf_nonexistent', 'backend hit')
+        assert exc_info.value.rule_code == 'ssrf-lead-not-found'
+
+    # Confirm via CLI with a real log file (run off the event loop since cli_main calls anyio.run).
+    log_file = tmp_path / 'backend.log'
+    log_file.write_text(f'2026-12-23T12:00:00Z outbound GET {payload["payload_url"]}\n', encoding='utf-8')
+    exit_code = await anyio.to_thread.run_sync(
+        cli_main, ['confirm-ssrf', token, '--evidence', str(log_file), '--db', str(db_path), '--json']
+    )
+    assert exit_code == 0
+    confirmed_json = json.loads(capsys.readouterr().out)
+    assert confirmed_json['already_confirmed'] is False
+    assert confirmed_json['token'] == token
+
+    # Repeat confirmation is idempotent: the log line the finding already cites stays its evidence.
+    exit_code = await anyio.to_thread.run_sync(
+        cli_main,
+        [
+            'confirm-ssrf',
+            token,
+            '--evidence',
+            f'2026-12-23T12:05:00Z outbound GET {token}',
+            '--db',
+            str(db_path),
+            '--json',
+        ],
+    )
+    assert exit_code == 0
+    repeat_json = json.loads(capsys.readouterr().out)
+    assert repeat_json['already_confirmed'] is True
+    assert repeat_json['finding_id'] == confirmed_json['finding_id']
+    assert repeat_json['log_evidence_id'] == confirmed_json['log_evidence_id']
+
+    # A log line without the token confirms nothing, and nothing is stored for it.
+    other_token = leads[1][1]['token']
+    async with await RunStore.open(db_path) as store:
+        evidence_before = await store.evidence(result.run_id)
+        for rejected_token, rejected_log in (
+            (token, 'backend hit an unrelated url'),
+            (other_token, f'2026-12-23T12:06:00Z outbound GET {token}'),
+        ):
+            with pytest.raises(ValidationFailed) as exc_info:
+                await confirm_ssrf_lead(store, rejected_token, rejected_log, run_id=result.run_id)
+            assert exc_info.value.rule_code == 'ssrf-log-token-missing'
+        # The repeat stored no second log line, and the rejected lines stored no evidence or finding.
+        assert await store.evidence(result.run_id) == evidence_before
+        assert [f.check_id for f in await store.findings(result.run_id)] == ['ssrf-lead']
+
+    # Verify finding, coverage, bundle round-trip, markdown report, and agent tool summary.
+    async with await RunStore.open(db_path) as store:
+        finding = await store.get_finding(result.run_id, confirmed_json['finding_id'])
+        assert finding is not None
+        assert finding.check_id == 'ssrf-lead'
+        assert {payload['outer_evidence_id'], lead_ev.id, confirmed_json['log_evidence_id']} <= set(
+            finding.evidence_ids
+        )
+        assert 'does not by itself establish response contents' in finding.description
+
+        cov = await store.coverage(result.run_id)
+        confirmed_cov = [c for c in cov if c.outcome == 'reported' and c.risk_area == 'ssrf-lead']
+        assert len(confirmed_cov) == 1
+
+        exported = tmp_path / 'exported-bundle'
+        await export_bundle(store, result.run_id, exported)
+        reloaded = load_bundle(exported)
+        reloaded_formats = {item.config.format for item in reloaded.evidence if isinstance(item, ConfigEvidence)}
+        assert {'ssrf-lead', 'ssrf-log'} <= reloaded_formats
+
+        export_payload = await export_run_data(store, result.run_id)
+        markdown = render_markdown_report(export_payload, result.run_id)
+        assert 'Operator-confirmed server-side request (SSRF)' in markdown
+
+        for item in await store.evidence(result.run_id):
+            summary = _evidence_summary(item)
+            assert summary['id'] == item.id
+
+        assert SsrfLeadCheck().verify_recipe(finding, []) is None
+
+
+async def test_live_session_runs_ssrf_lead(
+    recording_target: _RecordingTargetServer,
+    tmp_store: RunStore,
+    tmp_path: Path,
+) -> None:
+    engagement = _write_engagement(tmp_path, recording_target.base_url)
+    async with live_session(engagement, tmp_store, authorized=True, checks=()) as session:
+        await session.request('GET', f'{recording_target.base_url}/preview?url=https%3A%2F%2Fold.example.test')
+        findings = await session.run_check('ssrf-lead')
+        assert findings == []
+        leads = _lead_records(session.captured)
+        assert len(leads) == len(DEFAULT_PAYLOAD_SHAPES)
+
+
+async def test_confirm_ssrf_rejects_empty_or_oversized_log_evidence(
+    tmp_store: RunStore,
+    tmp_path: Path,
+) -> None:
+    empty_file = tmp_path / 'empty.log'
+    empty_file.write_text('   \n', encoding='utf-8')
+    oversize_file = tmp_path / 'big.log'
+    oversize_file.write_bytes(b'x' * (MAX_CONTENT_BYTES + 1))
+    for bad in ('   ', str(empty_file), str(oversize_file), str(tmp_path)):
+        with pytest.raises(ValidationFailed) as exc_info:
+            await confirm_ssrf_lead(tmp_store, 'ptx_ssrf_any', bad)
+        assert exc_info.value.rule_code == 'evidence-invalid'

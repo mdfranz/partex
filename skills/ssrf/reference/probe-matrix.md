@@ -7,16 +7,26 @@ returns safe-GET candidates and explicit skips. `prepare_ssrf_probe` only constr
 when both the outer scope and independent operator callback scope are supplied. Neither function opens
 a socket or spends budget.
 
-## Eligible first active shape (#365)
+## Active tokenised lead probing (#365) — shipped as `ssrf-lead`
+
+The active check `ssrf-lead` implements the operator-log-confirmed workflow. It is explicitly selected
+(never a default), works against remote targets, opens no listener, and emits **no findings** on its own.
 
 - One concrete `GET` query-parameter candidate at a time.
-- One operator-controlled HTTP(S) callback with a fresh unguessable path/token per probe.
-- Remove every existing selected value and append exactly one callback value. This prevents duplicate
+- Small capped set of fixed payload shapes (max 4 per candidate, max 20 probes per check): an optional
+  operator canary URL (`engagement.callbacks.base_url`, `PARTEX_*` env var, authorized by
+  `scope.callback_hosts` and kept outside `CredentialStore`), plus three non-dialed string shapes
+  (`loopback-http`, `private-rfc1918`, `cloud-metadata`) carrying a fresh correlation token (`ptx_ssrf_...`).
+- Remove every existing selected value and append exactly one payload value. This prevents duplicate
   first-value/last-value parser behavior from retaining an uncontrolled destination.
 - Preserve unrelated parameter order, duplicates, and blank values through structured parsing and
-  serialization. Do not concatenate the callback onto the raw query.
-- Stop on the first matching callback. Do not iterate internal addresses or bypass variants after proof.
-- Use a small circuit breaker for repeated identical errors; exhaustion is `needs_follow_up`, not clean.
+  serialization. Do not concatenate the payload onto the raw query.
+- Record `ConfigEvidence(format='ssrf-lead')` and a `needs_follow_up` coverage row per probe (storing the
+  raw token intentionally so the operator can grep backend/egress logs).
+- `BudgetExhausted` and transport errors preserve already-recorded leads and record `needs_follow_up`
+  coverage for remaining probes, never `no_issue_found`.
+- Promote a confirmed lead with `partex confirm-ssrf <token> --evidence <log-line-or-file>`. Automatic
+  external callback observation is deferred to #369.
 
 ## Negative and supporting controls
 

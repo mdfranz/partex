@@ -6,7 +6,8 @@ description: >-
 modes:
   - passive
   - active
-checks: []
+checks:
+  - ssrf-lead
 license: Apache-2.0
 metadata:
   author: partex
@@ -29,11 +30,17 @@ methodology (full citations and reviewed-source provenance are in `docs/skills/s
 
 ## Current capability boundary
 
-#196 ships a data-only playbook plus pure candidate/preflight functions. It does **not** register an
-active check, callback listener, agent network tool, finding, or verification recipe. Without an
-explicit operator-controlled callback provider and policy, remain in passive analysis and record
-`needs_follow_up`. Active callback evidence belongs to #365; response-only open redirect belongs to
-#366.
+`ssrf-lead` is an **explicitly selected** active check; it is never in a default check set. It consumes
+only the safe `GET` query candidates the #196 planner produces, sends a small capped set of
+token-bearing payload shapes through `ScopedHttpClient` (an optional operator-configured canary host via
+`engagement.callbacks.base_url` + `scope.callback_hosts`, plus fixed loopback / RFC1918 / metadata-style
+string shapes never dialed by partex), opens no listener, and emits **no findings** on its own.
+
+Every probe records a `ConfigEvidence(format='ssrf-lead')` record and a `needs_follow_up` coverage row
+carrying the fresh correlation token (stored intentionally so the operator can grep backend/egress logs).
+Use `partex confirm-ssrf <token> --evidence <log-line-or-file>` to store log evidence and promote a
+matching lead to a finding. Automatic external callback observers belong to #369; response-only open
+redirect belongs to #366.
 
 ## Route the lead before testing it
 

@@ -1,15 +1,24 @@
 # Research: `ssrf` (Server-Side Request Forgery)
 
 - **Priority / Slice:** Data-only playbook and pure candidate planner (issue #196);
-  operator-controlled callback observation and active canary probing belong to #365, and
-  response-only open-redirect probing belongs to #366.
+  tokenised lead probing with operator log confirmation (`ssrf-lead` + `partex confirm-ssrf`,
+  issue #365, shipped); external callback observer and automatic callback evidence belong
+  to #369; response-only open-redirect probing belongs to #366.
 - **Skill Path:** `skills/ssrf/SKILL.md` (`reference/lead-discovery.md`,
   `reference/probe-matrix.md`, `reference/verification-criteria.md`,
   `reference/guardrails.md`)
-- **Check ID & Protocol:** None yet (`checks: []`). No active check, callback listener,
-  transport, finding, or verification recipe is registered in #196. Passive lead discovery
-  consumes `openapi-spec-review` declarations and replayable `HttpEvidence`; `js-analysis`
-  provides corroboration only.
+- **Check ID & Protocol:** `ssrf-lead` (active, explicitly selected, `lead_aware`).
+  It consumes the #196 planner's safe `GET` candidates, sends bounded token-bearing
+  payload shapes (optional operator canary host validated via `engagement.callbacks` +
+  `scope.callback_hosts` and kept outside `CredentialStore`, plus fixed non-dialed
+  `loopback-http`, `private-rfc1918`, and `cloud-metadata` string shapes) through the
+  scoped `TargetClient`, opens no listener, and emits **no findings** on its own. Each
+  probe persists `ConfigEvidence(format='ssrf-lead')` and a `needs_follow_up` coverage row
+  so the operator can grep backend/egress logs and promote confirmed leads via
+  `partex confirm-ssrf <token> --evidence <log-line-or-file>` (storing
+  `ConfigEvidence(format='ssrf-log')`). Passive lead discovery consumes
+  `openapi-spec-review` declarations and replayable `HttpEvidence`; `js-analysis` provides
+  corroboration only.
 - **Standards & References:**
   - **OWASP WSTG v4.2:**
     - [WSTG-INPV-19 — Testing for Server-Side Request Forgery](https://owasp.org/www-project-web-security-testing-guide/v42/4-Web_Application_Security_Testing/07-Input_Validation_Testing/19-Testing_for_Server-Side_Request_Forgery)
@@ -343,7 +352,7 @@ evidence.
 
 ## 6. Adversarial Test Matrix & Follow-Up Fixture-Triad Blueprint (#365 / #366)
 
-### Current hermetic coverage (`tests/test_ssrf.py`, 21 tests)
+### Current hermetic coverage (`tests/test_ssrf.py`)
 
 - Duplicate/blank/encoded query parameters and selected-value removal.
 - Strong/weak name classification and `ssrf` / `open-redirect` separation.
@@ -357,47 +366,25 @@ evidence.
 - Callback canonicalization and independent scope refusal **before** query mutation.
 - Fragment, placeholder, double-encoded placeholder, redaction, semicolon, field-count,
   malformed-escape, invalid-UTF-8, forged-candidate, and `open-redirect` refusal.
-- Data-only skill loading via `build_registry` with `checks: []` and all four references
-  present.
-
-### Fixture-triad blueprint for #365 (two loopback servers + callback observer)
-
-1. **Clean & false-positive-resistant cases (zero SSRF findings):**
-   - Reflection-only endpoint echoing the callback URL/marker with no callback event.
-   - Fixed-fetch endpoint hitting an unrelated/static URL.
-   - Open-redirect (`3xx Location`) without a server-side fetch (routed to #366).
-   - Redirect-not-followed: initial callback proves retrieval only; second hop is never
-     claimed unless independently observed.
-   - Stale, unrelated-token, tester-originated, and concurrent-run callbacks rejected.
-   - Mixed safe/unsafe DNS answers and validation-to-connect rebinding refused at the
-     lowest client boundary (paired with a synthetic explicitly allowed loopback control).
-2. **Vulnerable callback-confirmed cases:**
-   - Canonical blind SSRF confirmed by a fresh-token HTTP callback persisted as evidence
-     linked to the outer probe.
-   - Synchronous SSRF with optional ASCII marker alongside the matching callback (plus
-     lossy UTF-8 response variant proving callback alone remains sufficient).
-   - Delayed callback arriving within the bounded observation window.
-   - Fresh-token replay: vulnerable target stays `confirmed`; hardened target with working
-     observer transitions to `not_reproduced`.
-3. **Insufficient-evidence / inconclusive cases (`needs_follow_up`, never `no_issue_found`):**
-   - No callback within the observation window.
-   - DNS-only event preserved with distinct event type (not auto-equated with HTTP).
-   - Observer failure/unavailability (returns `inconclusive`, never `not_reproduced`).
-   - Outer or callback refusal-before-send (no request, no resolver call, no budget spent),
-     captured-secret exclusion, and budget exhaustion.
-
-Every parser alternative in future fixtures must be loopback-safe, and every hostile
-refusal case must pair with a synthetic explicitly allowed control so guards never
-silently break authorized traffic.
+- Data-only skill loading via `build_registry` with `checks: ['ssrf-lead']` and all four
+  references present.
+- #365 `ssrf-lead` and `partex confirm-ssrf` coverage: bounded tokenised probing without
+  any listener or callback config, optional `PARTEX_*` operator canary preserving remote
+  scheme/host/path without dialing it, `validate_engagement` rejecting non-`PARTEX_*`
+  callback env names and inline URLs, callback URL exclusion from `CredentialStore`,
+  captured-secret and open-redirect skips, `BudgetExhausted` and transport-error coverage
+  preservation, probe-limit enforcement, `confirm-ssrf` inline and file promotion with
+  idempotency and error checks, bundle/operator-export/validator/agent-tool compatibility,
+  and `LiveSession.run_check('ssrf-lead')`.
 
 ### Follow-up boundaries
 
-- **#365:** trusted operator callback provider, persisted callback evidence, explicit
-  safe-method active check, DNS-versus-HTTP event semantics, fresh-token verification,
-  and run isolation. No production listener inside a check and no implicit third-party
-  provider.
+- **#369 (deferred from #365):** external operator callback observer polled over HTTPS
+  from `target.py`, separate advertised URL vs. bind address, hashed-only callback
+  evidence (never storing raw callback tokens), and equivalence-checked fresh-token
+  verification.
 - **#366:** response-only open-redirect check using existing HTTP evidence and
   verification; never follows `Location` and never treats it as SSRF.
 - **Later, separately authorized:** stored/write-mediated SSRF, parser/redirect variants,
-  body/header parameters, DNS rebinding, and other advanced techniques. Metadata,
-  non-HTTP exploitation, data exfiltration, and RCE are not default follow-ups.
+  body/header parameters, DNS rebinding, and other advanced techniques. Non-HTTP
+  exploitation, data exfiltration, and RCE are not default follow-ups.

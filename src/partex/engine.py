@@ -40,12 +40,13 @@ from .bundle import MAX_CONTENT_BYTES, load_bundle
 from .checks import HeaderInput, PassiveCheck
 from .engagement import MANIFEST_NAME, check_credentials_available, load_engagement
 from .errors import BudgetExhausted, PartexError, ScopeViolation, ValidationFailed
-from .ids import finding_id
+from .ids import evidence_id, finding_id
 from .models import (
     SAFE_METHODS,
     WRITE_METHODS,
     ArtifactEvidence,
     ConfigEvidence,
+    ConfigExcerpt,
     CoverageEntry,
     Engagement,
     Evidence,
@@ -619,6 +620,15 @@ async def run_test(
     except _GateRefused as exc:
         return await invalid(exc.rule_code or 'engagement-invalid', str(exc))
 
+    # #365: a lead-aware check may carry an optional operator-configured canary host.
+    # Validated before the run row exists so a refused canary sends nothing and spends no budget.
+    canary_base_url: str | None = None
+    if any(getattr(check, 'lead_aware', False) for check in active):
+        try:
+            canary_base_url = _resolve_canary_base_url(engagement)
+        except _GateRefused as exc:
+            return await invalid(exc.rule_code or 'scope-invalid', str(exc))
+
     seed_plan: SeedPlan | None = None
     if seed_bundle is not None:
         try:
@@ -663,6 +673,12 @@ async def run_test(
         role_client_handles = role_handles(
             engagement, on_capture=on_capture, source=f'capture:{run_id}', budget=budget, pins=pins
         )
+
+    async def on_evidence(item: Evidence) -> None:
+        # Non-HTTP check evidence (e.g. ssrf-lead records, #365) commits immediately like captures.
+        await store.add_evidence(run_id, item)
+        captured.append(item)
+
     seeded = 0
     seed_skipped = 0
     try:
@@ -713,6 +729,14 @@ async def run_test(
                     replayable = [item for item in captured if is_replayable(item)]  # probes resend what they get
                     if getattr(check, 'role_aware', False):
                         drafts = await check.probe(replayable, client, roles=role_client_handles)
+                    elif getattr(check, 'lead_aware', False):
+                        drafts = await check.probe(
+                            replayable,
+                            client,
+                            scope=engagement.scope,
+                            canary_base_url=canary_base_url,
+                            on_evidence=on_evidence,
+                        )
                     elif refresh:
                         drafts = await check.probe(replayable, client)
                     else:
@@ -725,7 +749,8 @@ async def run_test(
                         )
                         drafts = await check.probe(replayable, probe_client)
                 except BudgetExhausted:
-                    # Rule 5: exhaustion ends active work cleanly, not as failure.
+                    # Rule 5: exhaustion ends active work cleanly, preserving any coverage the check recorded.
+                    coverage.extend(await _record_coverage(store, run_id, check, captured))
                     budget_exhausted = True
                     break
                 except ScopeViolation as exc:
@@ -803,6 +828,32 @@ async def run_test(
         for handle in role_client_handles.values():
             await handle.client.aclose()
         await client.aclose()
+
+
+def _resolve_canary_base_url(engagement: Engagement) -> str | None:
+    """Resolve and validate the optional operator canary base URL from ``engagement.callbacks`` (#365).
+
+    Returns ``None`` when no canary is configured (built-in non-dialed payload shapes still run). When
+    ``callbacks.base_url`` is configured, the env var must be set and authorized by ``scope.callback_hosts``;
+    nothing in target evidence or model output can supply or widen it. Kept outside ``CredentialStore``.
+    """
+    variable = engagement.callbacks.get('base_url')
+    if variable is None:
+        return None
+    base_url = os.environ.get(variable, '')
+    if not base_url:
+        raise _GateRefused(f'callback env var {variable!r} is not set', rule_code='credential-missing')
+    if not engagement.scope.callback_hosts:
+        raise _GateRefused(
+            'scope.callback_hosts is empty: no operator canary host is authorized', rule_code='scope-invalid'
+        )
+    from .checks.ssrf import validate_canary_base_url
+
+    try:
+        canonical, _ = validate_canary_base_url(base_url, engagement.scope)
+    except ScopeViolation as exc:
+        raise _GateRefused(str(exc), rule_code=exc.rule_code or 'scope-invalid') from exc
+    return canonical
 
 
 def _derive_openapi_from_artifact(item: ArtifactEvidence) -> ConfigEvidence | None:
@@ -1397,7 +1448,24 @@ class LiveSession:
         try:
             if callable(getattr(check, 'probe', None)):
                 replayable = [item for item in evidence if is_replayable(item)]  # probes resend what they get
-                if refresh:
+                if getattr(check, 'lead_aware', False):
+                    try:
+                        canary_base_url = _resolve_canary_base_url(self.engagement)
+                    except _GateRefused as exc:
+                        raise CheckFailed(check_id, str(exc)) from exc
+
+                    async def on_evidence(item: Evidence) -> None:
+                        await self._store.add_evidence(self.run_id, item)
+                        self.captured.append(item)
+
+                    drafts = await check.probe(
+                        replayable,
+                        self.client,
+                        scope=self.engagement.scope,
+                        canary_base_url=canary_base_url,
+                        on_evidence=on_evidence,
+                    )
+                elif refresh:
                     drafts = await check.probe(replayable, self.client)
                 else:
                     probe_client = _ReusingProbeClient(
@@ -1411,6 +1479,7 @@ class LiveSession:
             else:
                 drafts = await anyio.to_thread.run_sync(check.review, evidence)
         except BudgetExhausted:
+            await _record_coverage(self._store, self.run_id, check, self.captured)
             raise
         except ScopeViolation as exc:
             raise CheckFailed(check_id, f'probe left the engagement scope: {exc}') from exc
@@ -1521,3 +1590,132 @@ async def live_session(
             with anyio.CancelScope(shield=True):
                 await store.set_state(run_id, 'checks_complete')
                 await session.client.aclose()
+
+
+# ── Operator log confirmation for ssrf-lead (#365) ────────────────────────────
+
+
+async def _cited_log_evidence_id(store: RunStore, run_id: str, finding: Finding, log_format: str) -> str:
+    """The log evidence an existing confirmation cites, or ``''`` when none is recorded."""
+    for cited in finding.evidence_ids:
+        item = await store.get_evidence(run_id, cited)
+        if isinstance(item, ConfigEvidence) and item.config.format == log_format:
+            return item.id
+    return ''
+
+
+async def confirm_ssrf_lead(
+    store: RunStore,
+    token: str,
+    evidence_input: str,
+    *,
+    run_id: str | None = None,
+) -> Any:
+    """Promote a recorded ``ssrf-lead`` probe to a finding using operator-supplied log evidence (#365).
+
+    Lives in the engine layer so ``checks/`` stays storage-free. *token* must match a
+    ``ConfigEvidence(format='ssrf-lead')`` record already stored in the run, and the log text must contain
+    that token. The log text is stored as ``ConfigEvidence(format='ssrf-log')`` and cited by the finding.
+    Confirming an already-confirmed lead again is idempotent and stores nothing new.
+    """
+    from .checks.ssrf import (
+        CHECK_ID,
+        CONFIRMED_SSRF_TITLE,
+        LOG_FORMAT,
+        ConfirmSsrfResult,
+        build_confirmed_ssrf_coverage,
+        build_confirmed_ssrf_finding,
+        parse_lead_record,
+        read_operator_log_evidence,
+    )
+
+    clean_token = token.strip()
+    if not clean_token:
+        raise ValidationFailed('token must not be empty', rule_code='ssrf-token-invalid')
+    log_text, source_label = read_operator_log_evidence(evidence_input)
+
+    search_runs = [run_id] if run_id is not None else [run.id for run in await store.list_runs()]
+    matches: list[tuple[str, ConfigEvidence, dict[str, Any]]] = []
+    for candidate_run_id in search_runs:
+        for item in await store.evidence(candidate_run_id):
+            if not isinstance(item, ConfigEvidence):
+                continue
+            lead = parse_lead_record(item)
+            if lead is not None and lead['token'] == clean_token:
+                matches.append((candidate_run_id, item, lead))
+    if not matches:
+        raise PartexError(f'no ssrf-lead probe found for token {clean_token!r}', rule_code='ssrf-lead-not-found')
+    matched_runs = {match[0] for match in matches}
+    if len(matched_runs) > 1:
+        raise ValidationFailed(
+            f'token {clean_token!r} matched multiple runs ({", ".join(sorted(matched_runs))}); pass --run',
+            rule_code='ssrf-lead-ambiguous',
+        )
+    matched_run_id, lead_ev, lead = matches[0]
+    if clean_token not in log_text:
+        # The token is what ties an operator's log line to this probe; a line without it confirms nothing.
+        raise ValidationFailed(
+            f'log evidence does not contain correlation token {clean_token!r}', rule_code='ssrf-log-token-missing'
+        )
+    outer_ev_id = str(lead['outer_evidence_id'])
+    source_ids = [str(eid) for eid in lead.get('source_evidence_ids', [])]
+    subject = str(lead['subject'])
+
+    existing = next(
+        (
+            f
+            for f in await store.findings(matched_run_id)
+            if f.check_id == CHECK_ID and f.subject == subject and f.title == CONFIRMED_SSRF_TITLE
+        ),
+        None,
+    )
+    if existing is not None:
+        # Already confirmed: the log line the finding cites stays its evidence; a second line is not stored.
+        return ConfirmSsrfResult(
+            run_id=matched_run_id,
+            token=clean_token,
+            finding=existing,
+            log_evidence_id=await _cited_log_evidence_id(store, matched_run_id, existing, LOG_FORMAT),
+            lead_evidence_id=lead_ev.id,
+            outer_evidence_id=outer_ev_id,
+            already_confirmed=True,
+        )
+    log_ev = ConfigEvidence(
+        id='',
+        source=f'operator-log:{matched_run_id}:{source_label}',
+        config=ConfigExcerpt(path=f'ssrf-log/{clean_token}.log', format=LOG_FORMAT, content=log_text),
+    )
+    log_ev = log_ev.model_copy(update={'id': evidence_id(log_ev)})
+    await store.add_evidence(matched_run_id, log_ev)
+
+    cited = list(dict.fromkeys([outer_ev_id, lead_ev.id, log_ev.id, *source_ids]))
+    fid = finding_id(CHECK_ID, subject, CONFIRMED_SSRF_TITLE, cited)
+    finding = build_confirmed_ssrf_finding(
+        finding_id=fid,
+        lead=lead,
+        token=clean_token,
+        log_evidence_id=log_ev.id,
+        cited_evidence_ids=cited,
+    )
+    await store.commit_findings(matched_run_id, [finding])
+    await store.upsert_coverage(
+        matched_run_id,
+        [
+            build_confirmed_ssrf_coverage(
+                lead=lead,
+                token=clean_token,
+                outer_evidence_id=outer_ev_id,
+                lead_evidence_id=lead_ev.id,
+                log_evidence_id=log_ev.id,
+            )
+        ],
+    )
+    return ConfirmSsrfResult(
+        run_id=matched_run_id,
+        token=clean_token,
+        finding=finding,
+        log_evidence_id=log_ev.id,
+        lead_evidence_id=lead_ev.id,
+        outer_evidence_id=outer_ev_id,
+        already_confirmed=False,
+    )
