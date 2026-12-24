@@ -15,7 +15,7 @@ import os
 import re
 import sys
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -147,7 +147,13 @@ def scrub_target_path(path: str) -> str:
 
 
 def keep_target_path(match: ScrubMatch) -> Any:
-    """Relax Logfire's keyword scrubber for target-request ``target_path`` / ``target_query_keys`` only (#269).
+    """Relax Logfire's keyword scrubber for a few uniquely named partex attributes only (#269, #345).
+
+    ``search_query`` is set on ``partex.web_search`` spans after ``validate_search_query`` refused registered
+    secrets, and has left the machine already, so it is kept readable. A token learned at runtime is not
+    registered and is not caught here.
+
+    For target-request ``target_path`` / ``target_query_keys``:
 
     ``ScopedHttpClient._request_span`` already redacts registered secrets in the path and drops every query
     value, but tokens learned at runtime are not registered. So instead of blanking the whole path whenever a
@@ -160,7 +166,7 @@ def keep_target_path(match: ScrubMatch) -> Any:
         return None
     if path[1] == 'target_path' and isinstance(match.value, str) and match.value.startswith('/'):
         return scrub_target_path(match.value)
-    if path[0] == 'attributes' and path[1] == 'target_query_keys':
+    if path[0] == 'attributes' and path[1] in {'target_query_keys', 'search_query'}:
         return match.value
     return None
 
@@ -177,8 +183,8 @@ def configure_telemetry(*, log_path: Path | None, remote: bool, service_version:
     """Configure Logfire once for the process: the local JSONL log, and remote export only if *remote*.
 
     With *content*, model and tool content skips the default scrubber (see :data:`CONTENT_ATTRIBUTES`).
-    Target-request ``target_path`` keeps its route words and ``target_query_keys`` its names in all modes
-    (:func:`keep_target_path`, #269).
+    Target-request ``target_path`` keeps its route words, ``target_query_keys`` its names, and a web search's
+    ``search_query`` its text in all modes (:func:`keep_target_path`, #269, #345).
 
     Never ``instrument_httpx()``: the target client carries engagement credentials.
     """
@@ -205,11 +211,43 @@ def bind_run_id(run_id: str) -> Generator[None]:
         yield
 
 
+@contextmanager
+def run_span(run_id: str, mode: str) -> Generator[None]:
+    """Bind *run_id* and put a whole chat/agent session under one ``partex.run`` span, so one trace (#347).
+
+    An exception leaving the session records its class name only: Logfire would otherwise record the raw
+    exception, which can carry URLs or response bodies.
+    """
+    import logfire
+
+    suppress_unconfigured_warning()
+    with bind_run_id(run_id), ExitStack() as stack:
+        span = stack.enter_context(logfire.span('partex.run', mode=mode))
+        try:
+            yield
+        except BaseException as exc:
+            span.set_attribute('error_type', type(exc).__name__)
+            stack.close()  # end the span without handing it the exception
+            raise
+
+
 def suppress_unconfigured_warning() -> None:
     """Silence ``LogfireNotConfiguredWarning`` when telemetry is intentionally disabled."""
     import logfire
 
     logfire.DEFAULT_LOGFIRE_INSTANCE.config.ignore_no_config = True
+
+
+def announce_scrubbing(*, content: bool) -> None:
+    """Tell the operator what a remote export keeps (stderr, once, #238)."""
+    if content:
+        line = 'off for model and tool content (--logfire-content); it can carry cleartext secrets'
+    else:
+        line = (
+            'default (tool arguments and results mentioning words like "auth" are blanked; --logfire-content or '
+            f'{LOGFIRE_CONTENT_ENV}=1 keeps them). Model message history is exported either way'
+        )
+    print(f'partex: logfire content scrubbing: {line}', file=sys.stderr)
 
 
 def announce(path: Path | None) -> None:
