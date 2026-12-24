@@ -10,7 +10,7 @@ Supports three modes:
 
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 from pydantic_ai_pax.commands import Command
 from pydantic_ai_pax.plugins import Plugin
+from rich.markdown import Markdown
 
 from ..engine import LiveSession
 from ..errors import PartexError
@@ -49,9 +50,9 @@ _STATUS_HELP = (
 _JOURNEY_USAGE = 'Usage: /journey [run_id | --all]'
 _JOURNEY_HELP = (
     'Usage: /journey [run_id | --all]\n'
-    '  /journey          Chronological methodology steps for the current (or latest) run\n'
-    '  /journey <run_id> Chronological steps for a specific saved run\n'
-    '  /journey --all    Include zero-change auto-discovery passes and omit step-count truncation'
+    '  /journey          Verbose chronological methodology timeline for the current (or latest) run\n'
+    '  /journey <run_id> Chronological timeline for a specific saved run\n'
+    '  /journey --all    Include zero-change auto-discovery passes and omit item/step truncation'
 )
 
 
@@ -116,6 +117,29 @@ def _host_messages(host: Any) -> Sequence[Any]:
     conversation = getattr(host, 'conversation', None)
     messages = getattr(conversation, 'messages', None)
     return cast(Sequence[Any], messages) if isinstance(messages, Sequence) else ()
+
+
+def _render_markdown_to_host(host: Any, output: str) -> str:
+    """Print Markdown views via Rich on ``host.console`` when attached, returning the plain footer line."""
+    console = getattr(host, 'console', None)
+    printer = getattr(console, 'print', None)
+    if not callable(printer) or not output.startswith('### '):
+        return output
+    body, sep, tip = output.rpartition('\n\nTip: ')
+    if sep:
+        printer(Markdown(body))
+        return f'Tip: {tip}'
+    printer(Markdown(output))
+    return ''
+
+
+def _wrap_markdown_handler(
+    host: Any, handler: Callable[[list[str]], Awaitable[str]]
+) -> Callable[[list[str]], Awaitable[str]]:
+    async def _run(args: list[str]) -> str:
+        return _render_markdown_to_host(host, await handler(args))
+
+    return _run
 
 
 @dataclass(slots=True)
@@ -302,13 +326,13 @@ class StatusPlugin(Plugin[StatusPluginSettings]):
             Command(
                 name='status',
                 description='Show checks, skills, coverage, and remaining gaps for this run: /status [run_id | --all]',
-                handler=control.handle_status,
+                handler=_wrap_markdown_handler(self.host, control.handle_status),
                 complete=control.completions,
             ),
             Command(
                 name='journey',
-                description='Show chronological methodology steps for this run: /journey [run_id | --all]',
-                handler=control.handle_journey,
+                description='Show verbose chronological methodology timeline for this run: /journey [run_id | --all]',
+                handler=_wrap_markdown_handler(self.host, control.handle_journey),
                 complete=control.completions,
             ),
         )
