@@ -6,16 +6,24 @@ Minimal rules for every agent (human-run or autonomous) working in this repo. It
 
 Several agents work in parallel, often on different machines. Before starting:
 
-1. `git pull` on `main`.
+1. Check `git status --short --branch` and `git worktree list`. Update `main` with
+   `git pull --ff-only` in a clean checkout, or fetch `origin/main` and branch from it in a
+   separate worktree if the current checkout has other work.
 2. Read the issue, its comments, and its **blocked by** links
    (`gh api repos/mdfranz/partex/issues/<n>/dependencies/blocked_by`). Don't start a blocked issue.
 3. Check nobody else has it: assignees, recent comments, `gh pr list`, and remote branches
    (`gh api repos/mdfranz/partex/branches`).
-4. Claim it: assign yourself and comment `Agent hostname: <output of hostname>` and `Agent Name: <Claude/codex/opencode/agy>`
+4. Claim it: assign yourself and comment `Agent hostname: <output of hostname>` and
+   `Agent Name: <actual harness>` (for example, Claude Code, Codex, OpenCode, Antigravity CLI,
+   or pi). Use the harness running the session, independently of the model or Git author.
+5. Recheck recent claims and open PRs after claiming, before editing. Agents on different hosts can
+   share a GitHub account. If a competing claim appeared, coordinate on the issue before proceeding.
 
 While working:
 
 - Prefix every issue/PR comment with your hostname line, so the team can tell agents apart.
+- After an interrupted session or handoff, confirm the branch, working diff, and issue or PR state
+  before resuming. Check which verification commands completed and rerun any whose result is uncertain.
 - Comment on the issue when you are blocked, when scope changes, or when you find a plan
   contradiction. Ask there instead of guessing; don't silently redesign.
 - One issue = one branch `issue-<n>-<slug>` (a git worktree is fine) = one PR whose body says
@@ -31,6 +39,9 @@ While working:
 
 - Use **uv** for everything: `uv sync`, `uv run pytest`, `uv run ruff check`,
   `uv run ruff format`, `uv run ty check`. No `pip install`, no ad-hoc venvs in the repo.
+  Check `uv --version` in the shell that will run verification. If it is missing, check the
+  user-local install (commonly `~/.local/bin/uv`). Run checks from the issue worktree. If a
+  tool or dependency prevents verification, record the exact blocked check.
 - `pydantic-*`, `pydantic-monty*`, and `logfire*` resolve from PyPI through `uv.lock` (PLAN §3.1,
   DEPS §4.1, issue #13); never add `[tool.uv.sources]` path overrides, and bump them only as an
   explicit `uv.lock` change.
@@ -61,6 +72,9 @@ While working:
 
 - Commits in this repo are **not** signed: set `git config --local commit.gpgsign false` in
   your clone (global signing settings stay as they are). Don't block on a signing prompt.
+- On headless Linux or over SSH, if `gh` hangs waiting for a desktop keyring, prefix it with
+  `DBUS_SESSION_BUS_ADDRESS=/dev/null`. After a timed-out GitHub write, check whether it landed
+  before retrying.
 - If SSH push/fetch fails, use the gh credential helper over HTTPS:
   `git -c credential.helper= -c credential.helper='!gh auth git-credential' push https://github.com/mdfranz/partex.git <branch>`
 - When creating issues do not include sensitive data including infrastructure details or other findings that could be used to infer what was being tested
