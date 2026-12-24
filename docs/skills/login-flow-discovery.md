@@ -1,7 +1,8 @@
 # Research: Login Flow Discovery (`login-flow-discovery`)
 
 - **Priority / Slice:** data-only playbook (`#321`), extended for human-required login and
-  session-transport handoff (`#371`, `#375`).
+  session-transport handoff (`#371`, `#375`), and for corroboration and evidence guardrails
+  (`#184`, delivered here rather than in a second skill).
 - **Skill / check:** `skills/login-flow-discovery/SKILL.md` (no paired check; `checks: []`).
 - **Modes:** `passive` + `active`.
 - **Related issues:** `#184` (passive auth-discovery / auth profile), `#261` (auth-gate
@@ -56,3 +57,34 @@ Multi-step SPA logins frequently stall autonomous agents in two ways:
   operator.
 - **No credential guessing or secret echoing:** Only operator-supplied test credentials or
   captured sessions are used, and values are never repeated in chat or saved reports.
+
+## 4. Corroborate the login before trusting it (`#184`)
+
+The first version of this playbook traced the login from client code alone. That left two ways to be
+wrong: a path that looks like a login but is never called, and a login that is real but whose request
+shape was guessed. The playbook now asks for a second source for every fact it relies on.
+
+**Sources that corroborate each other**
+
+- **The OpenAPI specification**, when one was captured, against the client's calls: a matching path and
+  method confirms the request shape and the fields.
+- **Captured traffic**: a request the client actually made, with its content type and status.
+- **Where authentication is enforced**: an unauthenticated request to a protected endpoint that is
+  refused or redirected to a sign-in page.
+
+**Standards:** OWASP API2:2023 (Broken Authentication) for what a login must and must not reveal,
+RFC 6749 for the token and redirect shapes of an OAuth 2.0 flow, and RFC 6265bis for how a cookie
+session is scoped to its host. These frame what the trace should confirm; none of them makes a path name
+proof of anything.
+
+**Why a second skill was not added**
+
+Issue `#184` proposed a separate `auth-discovery` skill covering the same step. Two playbooks about one
+step would leave the agent choosing between them, so the new material was added here. The pointers
+`#184` asked for were added in the reverse direction: the `authorization-testing` and
+`auth-session-controls` playbooks now name this one as a prerequisite.
+
+**Not delivered under `#184`**
+
+Lockout and rate-limit hints read before the first attempt, and a named profile that records a
+confidence for each field, are still open questions on that issue.
