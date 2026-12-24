@@ -5,14 +5,13 @@ when its caller asks for that. The store also lists every value it has ever held
 Nothing here is written to disk, logged, or put in an error message.
 """
 
-import json
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 
 from .engagement import ENV_VAR_PATTERN
 from .errors import PartexError
-from .models import Engagement
+from .models import Engagement, expand_secrets
 
 PLACEHOLDER = re.compile(r'\{\{cred:([^{}]*)\}\}')
 DEFAULT_OTP_NAME = 'PARTEX_CRED_OTP'
@@ -95,9 +94,8 @@ class CredentialStore:
             )
 
     def secrets(self) -> tuple[str, ...]:
-        """Every value to redact: current and retired, as written and as a JSON string would escape it."""
-        found = {*self._values.values(), *self._retired}
-        return tuple(sorted({form for value in found for form in (value, json.dumps(value)[1:-1])}))
+        """Every value to redact: current and retired, as written and JSON-escaped, longest first."""
+        return expand_secrets((*self._values.values(), *self._retired))
 
     def substitute(self, template: str, encode: Callable[[str], str]) -> str:
         """*template* with each placeholder replaced by ``encode(value)``; an unknown name refuses the whole text."""

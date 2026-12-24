@@ -14,8 +14,9 @@ import json
 import os
 import re
 import sys
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -206,6 +207,34 @@ def configure_telemetry(*, log_path: Path | None, remote: bool, service_version:
         scrubbing=logfire.ScrubbingOptions(callback=keep_content if content else keep_target_path),
     )
     logfire.instrument_pydantic_ai()
+
+
+type SecretSupplier = Callable[[], Iterable[str]]
+
+_SESSION_SECRETS: ContextVar[SecretSupplier | None] = ContextVar('partex_session_secrets', default=None)
+
+
+@contextmanager
+def bind_session_secrets(supplier: SecretSupplier) -> Generator[None]:
+    """Bind a live session secret supplier so telemetry processors can scrub engagement credentials (#413).
+
+    *supplier* is queried lazily on each :func:`session_secrets` call (never cached or written to disk, and
+    exposing values only, never credential names) so credentials added, replaced, cleared, or auto-retired
+    during the session remain covered, and the binding resets on normal exit, exception, or cancellation.
+    """
+    token = _SESSION_SECRETS.set(supplier)
+    try:
+        yield
+    finally:
+        _SESSION_SECRETS.reset(token)
+
+
+def session_secrets() -> tuple[str, ...]:
+    """Active and retired engagement secrets for the current live session, or ``()`` outside one (#413)."""
+    supplier = _SESSION_SECRETS.get()
+    if supplier is None:
+        return ()
+    return tuple(secret for secret in supplier() if secret)
 
 
 @contextmanager

@@ -1,0 +1,253 @@
+"""Hermetic tests for unified credential expansion/scrubbing and session-scoped telemetry secrets (#413)."""
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, quote_plus
+
+import anyio
+import logfire
+import pytest
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
+
+from partex.credentials import DEFAULT_OTP_NAME, CredentialStore
+from partex.engine import live_session
+from partex.models import REDACTED, carries_secret, expand_secrets, scrub_secrets, scrub_url
+from partex.storage import RunStore
+from partex.telemetry import bind_session_secrets, session_secrets
+
+
+def _write_engagement(
+    tmp_path: Path,
+    base_url: str,
+    port: int,
+    *,
+    credentials: dict[str, str] | None = None,
+    allow_post: bool = False,
+) -> Path:
+    eng_dir = tmp_path / 'engagement'
+    eng_dir.mkdir()
+    scope: dict[str, Any] = {
+        'hosts': ['127.0.0.1'],
+        'path_prefixes': ['/'],
+        'ports': [port],
+        'max_rps': 64,
+        'max_requests': 50,
+    }
+    if allow_post:
+        scope['allowed_methods'] = ['GET', 'HEAD', 'OPTIONS', 'POST']
+        scope['max_write_requests'] = 10
+    payload: dict[str, Any] = {
+        'schema_version': 1,
+        'target': {'name': 'fixture-app', 'base_url': base_url + '/'},
+        'scope': scope,
+        'authorization': {'attestation': 'loopback fixture', 'operator': 'test'},
+    }
+    if credentials:
+        payload['credentials'] = credentials
+    (eng_dir / 'engagement.json').write_text(json.dumps(payload), encoding='utf-8')
+    return eng_dir
+
+
+def test_expand_and_scrub_secrets_cover_raw_json_percent_plus_and_longest_first() -> None:
+    raw_short = 's3cr3t'
+    raw_long = 's3cr3t "alpha"/beta\\end\n2 café'
+
+    expanded = expand_secrets((raw_short, raw_long, ''))
+    assert '' not in expanded
+    assert list(expanded) == sorted(expanded, key=lambda item: (-len(item), item))
+    assert raw_long in expanded
+    assert json.dumps(raw_long)[1:-1] in expanded
+    assert json.dumps(raw_long, ensure_ascii=False)[1:-1] in expanded
+
+    percent_upper = quote(raw_long, safe='')
+    percent_lower = percent_upper.lower()
+    # Flip case of alternating percent-escapes to verify mixed hex case within one credential.
+    mixed_chars = list(percent_upper)
+    for idx, ch in enumerate(mixed_chars):
+        if ch == '%' and idx + 2 < len(mixed_chars) and (idx // 3) % 2 == 1:
+            mixed_chars[idx + 1] = mixed_chars[idx + 1].lower()
+            mixed_chars[idx + 2] = mixed_chars[idx + 2].lower()
+    percent_mixed = ''.join(mixed_chars)
+    plus_encoded = quote_plus(raw_long)
+    json_ascii = json.dumps(raw_long)[1:-1]
+    json_utf8 = json.dumps(raw_long, ensure_ascii=False)[1:-1]
+
+    # Even when the caller passes raw strings directly (not CredentialStore.secrets()), every form matches
+    # and the longer secret wins over its prefix in every encoding.
+    for variant in (raw_long, percent_upper, percent_lower, percent_mixed, plus_encoded, json_ascii, json_utf8):
+        sample = f'before={variant}&after=ok'
+        assert carries_secret(sample, (raw_short, raw_long))
+        assert scrub_secrets(sample, (raw_short, raw_long)) == f'before={REDACTED}&after=ok'
+
+    # Generators work across multi-part helpers like scrub_url without exhausting early.
+    url = f'https://user:{quote(raw_long, safe="")}@app.test/callback?tok={plus_encoded}'
+    scrubbed_url = scrub_url(url, (item for item in (raw_short, raw_long)))
+    assert scrubbed_url == f'https://user:{REDACTED}@app.test/callback?tok={REDACTED}'
+
+
+def test_credential_store_secrets_orders_longest_first_and_retains_retired_and_otp() -> None:
+    store = CredentialStore({'PARTEX_CRED_API': 'tok-base'})
+    store.set('PARTEX_CRED_API', 'tok-base/extended "v2"')
+    store.set('PARTEX_CRED_TEMP', 'temp-secret-value')
+    store.clear('PARTEX_CRED_TEMP')
+    store.set(DEFAULT_OTP_NAME, '849201', ephemeral=True)
+    assert store.retire_ephemeral([DEFAULT_OTP_NAME]) == (DEFAULT_OTP_NAME,)
+
+    secrets = store.secrets()
+    assert list(secrets) == sorted(secrets, key=lambda item: (-len(item), item))
+    assert {
+        'tok-base',
+        'tok-base/extended "v2"',
+        'tok-base/extended \\"v2\\"',
+        'temp-secret-value',
+        '849201',
+    } <= set(secrets)
+    assert not any(name in secrets for name in ('PARTEX_CRED_API', 'PARTEX_CRED_TEMP', DEFAULT_OTP_NAME))
+
+
+def test_bind_session_secrets_nests_and_resets_on_exception() -> None:
+    assert session_secrets() == ()
+    values = ['outer-secret']
+    with bind_session_secrets(lambda: (*values, '')):
+        assert session_secrets() == ('outer-secret',)
+        values.append('outer-secret-2')
+        assert session_secrets() == ('outer-secret', 'outer-secret-2')
+        with pytest.raises(RuntimeError, match='boom'), bind_session_secrets(lambda: ('inner-secret',)):
+            assert session_secrets() == ('inner-secret',)
+            raise RuntimeError('boom')
+        assert session_secrets() == ('outer-secret', 'outer-secret-2')
+    assert session_secrets() == ()
+
+
+async def test_live_session_binds_dynamic_telemetry_secrets_including_retired_otp_and_resets(
+    target_app: Any,
+    tmp_path: Path,
+    tmp_store: RunStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial_secret = 'initial-env-secret-111'
+    replaced_secret = 'replaced-live-secret "222"'
+    cleared_secret = 'cleared-live-secret-333'
+    otp_secret = '739184'
+    monkeypatch.setenv('PARTEX_CRED_TOKEN', initial_secret)
+    eng_dir = _write_engagement(
+        tmp_path,
+        target_app.base_url,
+        target_app.port,
+        credentials={'token': 'PARTEX_CRED_TOKEN'},
+        allow_post=True,
+    )
+
+    seen_on_span_end: dict[str, tuple[str, ...]] = {}
+
+    class _RecordingExporter(SpanExporter):
+        def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+            for span in spans:
+                seen_on_span_end[span.name] = session_secrets()
+            return SpanExportResult.SUCCESS
+
+    logfire.configure(
+        send_to_logfire=False,
+        console=False,
+        additional_span_processors=[SimpleSpanProcessor(_RecordingExporter())],
+    )
+
+    assert session_secrets() == ()
+    async with live_session(eng_dir, tmp_store, authorized=True, checks=(), initial_pass=False) as session:
+        assert initial_secret in session_secrets()
+        assert session_secrets() == session.client.credentials.secrets()
+        assert 'PARTEX_CRED_TOKEN' not in session_secrets()
+
+        # Replace existing credential, set+clear another, and exercise single-use OTP auto-retirement.
+        session.client.credentials.set('PARTEX_CRED_TOKEN', replaced_secret)
+        session.client.credentials.set('PARTEX_CRED_EXTRA', cleared_secret)
+        session.client.credentials.clear('PARTEX_CRED_EXTRA')
+        session.client.credentials.set(DEFAULT_OTP_NAME, otp_secret, ephemeral=True)
+
+        await session.request(
+            'POST',
+            f'{target_app.base_url}/',
+            headers={'Content-Type': 'application/json'},
+            body='{"otp": "{{cred:PARTEX_CRED_OTP}}"}',
+            substitute=True,
+        )
+        # OTP auto-retired from active names, yet stays in the live telemetry supplier.
+        assert DEFAULT_OTP_NAME not in session.client.credentials.names()
+        active_and_retired = session_secrets()
+        assert active_and_retired == session.client.credentials.secrets()
+        for expected in (
+            initial_secret,
+            replaced_secret,
+            json.dumps(replaced_secret)[1:-1],
+            cleared_secret,
+            otp_secret,
+        ):
+            assert expected in active_and_retired
+
+        # Child tasks spawned inside the session inherit the contextvar supplier.
+        child_observed: list[tuple[str, ...]] = []
+
+        async def _child() -> None:
+            child_observed.append(session_secrets())
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_child)
+        assert child_observed == [active_and_retired]
+
+    # Reset cleanly after normal exit, while the outer partex.run span still saw the secrets on export.
+    assert session_secrets() == ()
+    assert 'partex.run' in seen_on_span_end
+    assert otp_secret in seen_on_span_end['partex.run']
+    assert initial_secret in seen_on_span_end['partex.run']
+
+
+async def test_live_session_resets_telemetry_secrets_on_exception_and_cancellation(
+    target_app: Any,
+    tmp_path: Path,
+    tmp_store: RunStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret_val = 'ephemeral-run-secret-999'
+    monkeypatch.setenv('PARTEX_CRED_TOKEN', secret_val)
+    eng_dir = _write_engagement(
+        tmp_path,
+        target_app.base_url,
+        target_app.port,
+        credentials={'token': 'PARTEX_CRED_TOKEN'},
+    )
+
+    # 1. Exception inside live_session resets session_secrets() to ().
+    with pytest.raises(ValueError, match='session failed'):
+        async with live_session(eng_dir, tmp_store, authorized=True, checks=(), initial_pass=False):
+            assert secret_val in session_secrets()
+            raise ValueError('session failed')
+    assert session_secrets() == ()
+
+    # 2. AnyIO cancellation while inside live_session resets session_secrets() to ().
+    entered = anyio.Event()
+    observed_inside: list[tuple[str, ...]] = []
+    observed_after_cancel: list[tuple[str, ...]] = []
+
+    async def _run_and_wait(scope: anyio.CancelScope) -> None:
+        with scope:
+            async with live_session(eng_dir, tmp_store, authorized=True, checks=(), initial_pass=False) as sess:
+                sess.client.credentials.set(DEFAULT_OTP_NAME, '901245', ephemeral=True)
+                sess.client.credentials.retire_ephemeral([DEFAULT_OTP_NAME])
+                observed_inside.append(session_secrets())
+                entered.set()
+                await anyio.sleep_forever()
+        observed_after_cancel.append(session_secrets())
+
+    cancel_scope = anyio.CancelScope()
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_run_and_wait, cancel_scope)
+        await entered.wait()
+        cancel_scope.cancel()
+
+    assert len(observed_inside) == 1
+    assert {secret_val, '901245'} <= set(observed_inside[0])
+    assert observed_after_cancel == [()]
+    assert session_secrets() == ()

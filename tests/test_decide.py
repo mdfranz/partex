@@ -807,3 +807,107 @@ def test_decision_runner_emits_no_logfire_not_configured_warning_in_clean_proces
     )
     assert proc.returncode == 0
     assert 'LogfireNotConfiguredWarning' not in proc.stderr
+
+
+def test_frame_decision_excerpt_and_scrub_text_cover_all_encodings_longest_first_and_preserve_structure() -> None:
+    """#413: scrub_text / frame_decision_excerpt cover raw, percent, +, and JSON-escaped secrets longest-first."""
+    from urllib.parse import quote, quote_plus
+
+    from partex.credentials import DEFAULT_OTP_NAME, CredentialStore
+
+    prefix_secret = 's3cr3t'
+    extended_secret = 's3cr3t/extended "quote"\\tail\nline 2 café'
+    trailing_backslash_secret = 'tok\\'
+    otp_secret = '582941'
+
+    store = CredentialStore({'PARTEX_CRED_SHORT': prefix_secret})
+    # Retire the short prefix by replacing it with the extended credential, and auto-retire a single-use OTP.
+    store.set('PARTEX_CRED_SHORT', extended_secret)
+    store.set('PARTEX_CRED_BS', trailing_backslash_secret)
+    store.set(DEFAULT_OTP_NAME, otp_secret, ephemeral=True)
+    assert store.retire_ephemeral([DEFAULT_OTP_NAME]) == (DEFAULT_OTP_NAME,)
+
+    upper_pct = quote(extended_secret, safe='')
+    mixed_chars = list(upper_pct)
+    for idx, ch in enumerate(mixed_chars):
+        if ch == '%' and idx + 2 < len(mixed_chars) and (idx // 3) % 2 == 1:
+            mixed_chars[idx + 1] = mixed_chars[idx + 1].lower()
+            mixed_chars[idx + 2] = mixed_chars[idx + 2].lower()
+    mixed_pct = ''.join(mixed_chars)
+    plus_enc = quote_plus(extended_secret)
+    json_enc = json.dumps(extended_secret)[1:-1]
+
+    # Longest-first across raw, mixed percent, +-for-space, JSON-escaped, and retired OTP — both via
+    # CredentialStore.secrets() and when a caller passes raw secret strings directly.
+    for secret_source in (store.secrets(), (prefix_secret, extended_secret, trailing_backslash_secret, otp_secret)):
+        xml_sample = (
+            f'<auth mode="form"><raw>{extended_secret}</raw><pct>{mixed_pct}</pct>'
+            f'<plus>{plus_enc}</plus><json>{json_enc}</json><otp>{otp_secret}</otp></auth>'
+        )
+        scrubbed_xml = scrub_text(xml_sample, secrets=secret_source)
+        assert scrubbed_xml == (
+            '<auth mode="form"><raw><redacted></raw><pct><redacted></pct>'
+            '<plus><redacted></plus><json><redacted></json><otp><redacted></otp></auth>'
+        )
+        assert 'extended' not in scrubbed_xml
+        assert otp_secret not in scrubbed_xml
+
+        # Mapping and HttpEvidence framing preserve valid inner JSON and balanced outer framing tags,
+        # including secrets with embedded quotes, newlines, and trailing backslashes.
+        payload = {
+            'a_raw': extended_secret,
+            'b_mixed_pct': f'https://app.test/cb?k={mixed_pct}',
+            'c_plus': f'tok={plus_enc}',
+            'd_trailing_backslash': trailing_backslash_secret,
+            'e_retired_otp': f'code={otp_secret}',
+            'f_safe': 'unchanged',
+        }
+        framed_map = frame_decision_excerpt('auth_check', payload, secrets=secret_source)
+        open_tag = '<partex_untrusted_data kind="auth_check">'
+        close_tag = '</partex_untrusted_data>'
+        assert framed_map.startswith(open_tag) and framed_map.endswith(close_tag)
+        assert framed_map.count(close_tag) == 1
+
+        inner_json = framed_map.removeprefix(open_tag).removesuffix(close_tag)
+        parsed = json.loads(inner_json)
+        assert parsed == {
+            'a_raw': '<redacted>',
+            'b_mixed_pct': 'https://app.test/cb?k=<redacted>',
+            'c_plus': 'tok=<redacted>',
+            'd_trailing_backslash': '<redacted>',
+            'e_retired_otp': 'code=<redacted>',
+            'f_safe': 'unchanged',
+        }
+
+        ev = HttpEvidence(
+            id='ev_' + 'b' * 32,
+            source='probe',
+            http=HttpExchange(
+                request=HttpRequest(
+                    method='POST',
+                    url=f'https://app.test/login?next={mixed_pct}',
+                    headers=[('Content-Type', 'application/json')],
+                    body=json.dumps({'pw': extended_secret, 'bs': trailing_backslash_secret, 'otp': otp_secret}),
+                ),
+                response=HttpResponse(
+                    status_code=401,
+                    headers=[('Content-Type', 'application/json')],
+                    body=f'{{"echo": "{json_enc}", "form": "{plus_enc}"}}',
+                ),
+            ),
+        )
+        framed_ev = frame_decision_excerpt('http_exchange', ev, secrets=secret_source)
+        ev_open = '<partex_untrusted_data kind="http_exchange">'
+        assert framed_ev.startswith(ev_open) and framed_ev.endswith(close_tag)
+        parsed_ev = json.loads(framed_ev.removeprefix(ev_open).removesuffix(close_tag))
+        for forbidden in ('s3cr3t', 'extended', 'café', r'caf\u00e9', 'tok\\', otp_secret):
+            assert forbidden not in framed_ev
+        assert json.loads(parsed_ev['http']['request']['body']) == {
+            'pw': '<redacted>',
+            'bs': '<redacted>',
+            'otp': '<redacted>',
+        }
+        assert json.loads(parsed_ev['http']['response']['body']) == {
+            'echo': '<redacted>',
+            'form': '<redacted>',
+        }
