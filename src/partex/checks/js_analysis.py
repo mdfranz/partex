@@ -26,7 +26,7 @@ from ..scope import ScopeViolation, check_url
 
 CHECK_ID = 'js-analysis'
 JS_ANALYSIS_RISK = CHECK_ID
-CHECK_VERSION = '0.5'
+CHECK_VERSION = '0.6'
 CHECK_TITLE = 'JavaScript Bundle Analysis'
 CHECK_DESCRIPTION = (
     'Analyze downloaded or captured JavaScript offline with tree-sitter for API endpoints, '
@@ -90,6 +90,27 @@ _HTTP_CALL_CALLEES = frozenset({'fetch', 'axios'})
 MAX_LISTED = 20
 """Occurrences, lines or endpoints listed in one finding; the rest are counted."""
 _AXIOS_METHODS = frozenset({'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'request'})
+_AUTH_HEADER_RE = re.compile(
+    r'^(?:authorization|proxy-authorization|x-(?:csrf|xsrf)(?:-token)?|x-auth-token|x-api-key|x-requested-with)$',
+    re.IGNORECASE,
+)
+"""Header names that carry a credential or anti-CSRF value. Only the names are ever recorded (#397)."""
+_AUTH_STORAGE_KEY_RE = re.compile(r'auth|token|session|jwt|csrf|xsrf|credential|login|user', re.IGNORECASE)
+"""Web-storage key names that plausibly hold a session; the key name is recorded, never what it holds."""
+
+
+def _canonical_header(name: str) -> str:
+    """A header name as it is usually written, so ``x-csrf-token`` is reported as ``X-CSRF-Token``."""
+    return '-'.join(
+        part.upper() if part in {'csrf', 'xsrf', 'api'} else part.capitalize() for part in name.lower().split('-')
+    )
+
+
+_LONG_RUN_RE = re.compile(r'[A-Za-z0-9+/=_\-]{16,}')
+"""An unbroken run of characters, the shape of a pasted value rather than of a key name."""
+_WEB_STORAGE_OBJECTS = frozenset({'localStorage', 'sessionStorage'})
+_WEB_STORAGE_METHODS = frozenset({'getItem', 'setItem', 'removeItem'})
+_HEADER_ACCESSORS = frozenset({'get', 'set', 'append', 'has', 'delete'})
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +132,9 @@ class JsAnalysisResult:
     secret_values: tuple[tuple[str, int, str], ...] = field(default=(), repr=False)
     """(key_or_kind, line, value) for the operator-only ``/secrets`` export. Never put these in a finding,
     a log or a model-visible result."""
+    auth_hints: tuple[tuple[str, str], ...] = ()
+    """``(category, name)`` pairs for login and session signals: header names, storage key names,
+    credential modes, authentication schemes and cookie access. Names only; never a value (#397)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,6 +414,9 @@ def _analyze(source: bytes) -> JsAnalysisResult:
     sourcemaps: list[tuple[str, int]] = []
     sinks: list[tuple[str, int]] = []
     import_urls: list[str] = []
+    auth_hints: set[tuple[str, str]] = set()
+    header_names: set[str] = set()
+    seen_schemes: set[str] = set()
 
     def add_secret(kind: str, line: int, value: str) -> None:
         entry = (kind, line)
@@ -446,6 +473,20 @@ def _analyze(source: bytes) -> JsAnalysisResult:
                 continue
             args = [c for c in args_node.named_children]
             obj, prop = _callee_parts(fn, source)
+            # Login and session hints (#397): names only, never the value a call carries.
+            first_arg = _unquote_string(args[0], source) if args else None
+            if obj in _WEB_STORAGE_OBJECTS and prop in _WEB_STORAGE_METHODS and first_arg is not None:
+                # A key name is not a value, but one shaped like a secret is left out so none can pass this way.
+                if _AUTH_STORAGE_KEY_RE.search(first_arg) and not _LONG_RUN_RE.search(first_arg):
+                    auth_hints.add(('storage-key', f'{obj}: {first_arg}'))
+            elif (
+                prop in _HEADER_ACCESSORS
+                and obj is not None
+                and 'header' in obj.lower()
+                and first_arg is not None
+                and _AUTH_HEADER_RE.fullmatch(first_arg)
+            ):
+                header_names.add(_canonical_header(first_arg))
             if args and ((obj in _HTTP_CALL_CALLEES and prop is None) or (obj == 'axios' and prop in _AXIOS_METHODS)):
                 if url := _unquote_string(args[0], source):
                     endpoints.add(_clean_endpoint(url))
@@ -464,12 +505,27 @@ def _analyze(source: bytes) -> JsAnalysisResult:
             elif prop == 'postMessage':
                 sinks.append(('postMessage', line))
 
+        elif ntype == 'member_expression':
+            # ``document.cookie`` read or written: a cookie session, not a bearer token.
+            if _node_text(node.child_by_field_name('property') or node, source) == 'cookie' and (
+                _node_text(node.child_by_field_name('object') or node, source) == 'document'
+            ):
+                auth_hints.add(('cookie-access', 'document.cookie'))
+
         elif ntype == 'pair':
             key_node = node.child_by_field_name('key')
             key = _key_name(key_node or node, source)
             check_key_value(key, node.child_by_field_name('value'), line)
             value_node = node.child_by_field_name('value')
             # Router path literals (React/Vue route tables) are endpoints the /api/ regex misses.
+            if key and _AUTH_HEADER_RE.fullmatch(key):
+                header_names.add(_canonical_header(key))
+            mode_node = node.child_by_field_name('value')
+            mode = _unquote_string(mode_node, source) if mode_node is not None else None
+            if key == 'withCredentials' and mode_node is not None and _node_text(mode_node, source) == 'true':
+                mode = 'true'
+            if key in {'credentials', 'withCredentials'} and mode in {'include', 'same-origin', 'true'}:
+                auth_hints.add(('credential-mode', f'{key}: {mode}'))
             if (
                 key
                 and value_node is not None
@@ -493,12 +549,28 @@ def _analyze(source: bytes) -> JsAnalysisResult:
                     sinks.append((_node_text(prop, source), line))
             if left is not None:
                 check_key_value(_key_name(left, source), right, line)
+            # ``withCredentials = true`` written as an assignment, as axios defaults often are (#397).
+            if (
+                left is not None
+                and left.type == 'member_expression'
+                and _node_text(left.child_by_field_name('property') or left, source) == 'withCredentials'
+                and right is not None
+                and _node_text(right, source) == 'true'
+            ):
+                auth_hints.add(('credential-mode', 'withCredentials: true'))
 
         elif ntype in {'string', 'template_string'} and (val := _unquote_string(node, source)):
             if _API_PATH_RE.match(val) or _CHUNK_URL_RE.search(val):
                 endpoints.add(_clean_endpoint(val))
             if _SECRET_VALUE_RE.match(val):
                 add_secret('token-literal', line, val)
+            # Login and session hints (#397): a header name or an authentication scheme, never a value.
+            if _AUTH_HEADER_RE.fullmatch(val):
+                header_names.add(_canonical_header(val))
+            if val.startswith('Bearer ') or val == 'Bearer':
+                seen_schemes.add('Bearer')
+            if val.startswith('Basic ') or val == 'Basic':
+                seen_schemes.add('Basic')
 
     error_count, error_bytes, only_gaps = _parse_errors(tree.root_node, source)
     return JsAnalysisResult(
@@ -508,6 +580,13 @@ def _analyze(source: bytes) -> JsAnalysisResult:
         sourcemaps=tuple(sorted(sourcemaps)),
         sinks=tuple(sorted(sinks)),
         import_urls=tuple(dict.fromkeys(import_urls)),
+        auth_hints=tuple(
+            sorted(
+                auth_hints
+                | {('header', name) for name in header_names}
+                | {('auth-scheme', scheme) for scheme in seen_schemes}
+            )
+        ),
         has_syntax_errors=tree.root_node.has_error,
         syntax_errors=error_count,
         syntax_error_bytes=error_bytes,
@@ -612,6 +691,20 @@ def _resolve_map_url(base_url: str, ref: str) -> str | None:
 def _document_base(page_url: str, parser: _ScriptTagParser) -> str:
     """The URL relative ``src`` values resolve against: ``<base href>`` (itself relative to the page) or the page."""
     return urljoin(page_url, parser.base) if parser.base else page_url
+
+
+def _auth_hint_list(hints: Sequence[tuple[str, str]]) -> str:
+    """``category: name`` pairs grouped by category, capped at :data:`MAX_LISTED` with the rest counted."""
+    groups: dict[str, list[str]] = {}
+    for category, name in hints:
+        groups.setdefault(category, []).append(name)
+    parts = [f'{category} ({_listed_names(names)})' for category, names in sorted(groups.items())]
+    listed = '; '.join(parts[:MAX_LISTED])
+    return listed + (f' (+{len(parts) - MAX_LISTED} more)' if len(parts) > MAX_LISTED else '')
+
+
+def _listed_names(names: Sequence[str]) -> str:
+    return ', '.join(_safe_name(name) for name in names)
 
 
 def _listed(urls: Sequence[str]) -> str:
@@ -1176,6 +1269,26 @@ class JsAnalysisCheck:
                         description=f'{label} references {len(result.endpoints)} endpoint(s): {listed}{more}.',
                         evidence_ids=list(evidence_ids),
                         remediation='Verify discovered endpoints are documented and enforce server-side authorization.',
+                    )
+                )
+
+            if result.auth_hints:
+                drafts.append(
+                    FindingDraft(
+                        check_id=CHECK_ID,
+                        check_version=CHECK_VERSION,
+                        severity='info',
+                        subject='js:auth-hints',
+                        title='JavaScript login and session signals (names only)',
+                        description=(
+                            f'{label} references {len(result.auth_hints)} login or session signal(s), as names '
+                            f'only and never values: {_auth_hint_list(result.auth_hints)}.'
+                        ),
+                        evidence_ids=list(evidence_ids),
+                        remediation=(
+                            'Confirm how the application authenticates API requests before testing its session; '
+                            'treat these names as leads to verify, not as findings.'
+                        ),
                     )
                 )
 
