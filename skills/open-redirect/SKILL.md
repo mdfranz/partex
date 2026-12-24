@@ -42,8 +42,8 @@ any probe. If either is refused, nothing is sent and no budget is spent.
    out-of-scope operations stay `needs_follow_up`.
 3. **Probe without following.** Send the outer `GET`. Never resolve, fetch, or replay the configured
    destination and never follow `Location`.
-4. **Require exact response evidence.** Confirm only a `3xx` whose absolute or scheme-relative
-   `Location`, after scheme/host/default-port/path normalization, exactly matches the configured
+4. **Require exact response evidence.** Confirm only a navigational `301`, `302`, `303`, `307`, or
+   `308` whose absolute or scheme-relative `Location`, after scheme/host/default-port/path normalization, exactly matches the configured
    destination and is cross-origin from the outer request.
 5. **Keep uncertainty visible.** Relative/same-origin redirects, reflection without `Location`, missing
    or malformed `Location`, a different destination, transport errors, scope refusals, and exhausted

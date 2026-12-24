@@ -22,7 +22,8 @@ A finding requires all of these:
    unrelated parameters and blank/duplicate values.
 3. Independent preflight of the outer operation and destination. `engagement.callbacks.base_url` is
    trusted operator configuration; `scope.callback_hosts` supplies independent authorization.
-4. A `3xx` response with an absolute (`https://…`) or scheme-relative (`//host/…`) `Location`.
+4. A navigational `301`, `302`, `303`, `307`, or `308` response with an absolute (`https://…`) or
+   scheme-relative (`//host/…`) `Location`. Other statuses, including `300` and `304`, are excluded.
 5. Exact destination equality after normalizing scheme, IDNA/lowercase host, default port, root path,
    query, and fragment. The configured base URL itself cannot contain a query, fragment, or userinfo.
 6. A cross-origin `(scheme, host, port)` change from the outer request.
@@ -46,7 +47,7 @@ resolves or fetches the destination.
 
 The single-request recipe re-sends the exact outer URL captured in the finding. The matcher requires:
 
-- both original and replay responses to remain in the redirect status class;
+- both original and replay responses to remain in the `301`/`302`/`303`/`307`/`308` status set;
 - equal normalized absolute `Location` values;
 - the normalized destination to remain cross-origin from each outer request.
 

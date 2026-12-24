@@ -7,12 +7,10 @@ Neither probing nor verification follows ``Location`` or fetches the destination
 """
 
 from collections.abc import Sequence
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
-from ..credentials import PLACEHOLDER
 from ..errors import BudgetExhausted, PartexError, ScopeViolation
 from ..models import (
-    REDACTED,
     ConfigEvidence,
     CoverageEntry,
     Evidence,
@@ -27,8 +25,11 @@ from ..models import (
 from ..scope import check_url, parse_scoped_url
 from . import TargetClient
 from .ssrf import (
+    EvidenceCommit,
     SkippedUrlFetchLead,
     UrlFetchCandidate,
+    _canonical_url_shape,
+    _check_safe_candidate_invariants,
     plan_ssrf_candidates,
     replace_query_parameter,
     validate_canary_base_url,
@@ -42,6 +43,8 @@ CHECK_DESCRIPTION = (
     'authorized operator destination, without following the destination.'
 )
 _MAX_PROBES_PER_CHECK = 10
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+"""Navigational redirects only: 300, 304, and other 3xx statuses do not establish navigation."""
 
 
 def _origin(url: str) -> tuple[str, str, int]:
@@ -51,14 +54,10 @@ def _origin(url: str) -> tuple[str, str, int]:
 
 def _normalize_absolute(url: str) -> str:
     """Canonical absolute HTTP(S) URL for destination/Location comparison, retaining query and fragment."""
-    view = parse_scoped_url(url)
     parts = urlsplit(url)
     if parts.username is not None or parts.password is not None:
         raise ScopeViolation('redirect destination must not contain userinfo', rule_code='scope-invalid')
-    host = f'[{view.host}]' if ':' in view.host else view.host
-    default_port = 443 if view.scheme == 'https' else 80
-    netloc = host if view.port == default_port else f'{host}:{view.port}'
-    return urlunsplit((view.scheme, netloc, view.path or '/', parts.query, parts.fragment))
+    return _canonical_url_shape(url)
 
 
 def _normalized_location(item: HttpEvidence) -> str | None:
@@ -101,19 +100,9 @@ def _coverage(surface: str, evidence_ids: Sequence[str], reason: str, *, reporte
 
 def _prepare_probe(candidate: UrlFetchCandidate, scope: Scope, destination: str) -> str:
     """Authorize one outer request shape. Destination authorization was completed by the caller."""
-    decoded = unquote(unquote(candidate.url))
-    parts = urlsplit(candidate.url)
-    if (
-        candidate.lead_kind != 'open-redirect'
-        or candidate.method != 'GET'
-        or not candidate.parameter
-        or PLACEHOLDER.search(decoded)
-        or REDACTED in decoded
-        or parts.fragment
-        or '{' in parts.path
-        or '}' in parts.path
-    ):
-        raise ScopeViolation('candidate violates safe-GET/replayable URL invariants', rule_code='scope-invalid')
+    if candidate.lead_kind != 'open-redirect':
+        raise ScopeViolation('candidate is not an open-redirect lead', rule_code='scope-invalid')
+    _check_safe_candidate_invariants(candidate)
     check_url(scope, candidate.url)
     try:
         probe_url = replace_query_parameter(candidate.url, candidate.parameter, destination)
@@ -146,7 +135,7 @@ class OpenRedirectCheck:
         *,
         scope: Scope | None = None,
         canary_base_url: str | None = None,
-        on_evidence: object = None,
+        on_evidence: EvidenceCommit | None = None,
     ) -> list[FindingDraft]:
         """Probe safe open-redirect candidates; no destination request is ever made."""
         del on_evidence  # response-only check: engine context is accepted but no auxiliary evidence is needed
@@ -215,7 +204,7 @@ class OpenRedirectCheck:
             location = _normalized_location(outer)
             if (
                 location == destination
-                and 300 <= outer.http.response.status_code < 400
+                and outer.http.response.status_code in _REDIRECT_STATUSES
                 and _origin(location) != _origin(outer.http.request.url)
             ):
                 evidence_ids = [outer.id, *candidate.evidence_ids]
@@ -245,8 +234,19 @@ class OpenRedirectCheck:
                     )
                 )
             else:
-                reason = 'missing, relative, malformed, or non-matching Location; no open redirect confirmed'
-                self._pending.append(_coverage(surface, [outer.id], reason))
+                evidence_ids = [outer.id, *candidate.evidence_ids]
+                if (
+                    outer.http.response.status_code in _REDIRECT_STATUSES
+                    and location is not None
+                    and location != destination
+                    and _origin(location) != _origin(outer.http.request.url)
+                ):
+                    reason = (
+                        f'cross-origin Location host {_origin(location)[1]} did not match the configured destination'
+                    )
+                else:
+                    reason = 'missing, relative, malformed, non-matching, or non-redirect response; no open redirect confirmed'
+                self._pending.append(_coverage(surface, evidence_ids, reason))
         return drafts
 
     def coverage(self, evidence: Sequence[Evidence]) -> list[CoverageEntry]:
@@ -273,8 +273,8 @@ class OpenRedirectCheck:
         return (
             original_location is not None
             and replay_location == original_location
-            and 300 <= original.http.response.status_code < 400
-            and 300 <= replay.http.response.status_code < 400
+            and original.http.response.status_code in _REDIRECT_STATUSES
+            and replay.http.response.status_code in _REDIRECT_STATUSES
             and _origin(original_location) != _origin(original.http.request.url)
             and _origin(replay_location) != _origin(replay.http.request.url)
         )

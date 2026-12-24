@@ -49,7 +49,7 @@ behavior without a callback, and no server-side fetch is claimed.
 |---|---|
 | Concrete declared/observed `GET` query parameter with URL-fetch semantics | Build a passive candidate, remove the selected value, and apply all skip/preflight rules. |
 | `POST`/`PUT`/`PATCH`/`DELETE`, request body, header/path injection, stored connector, scheduled webhook, or create/update/test/sync workflow | `needs_follow_up`; no write, trigger, cleanup, or implied approval. |
-| `3xx Location` without a server-side callback | Open-redirect lead for #366, never SSRF proof. |
+| `3xx Location` without a server-side callback | [Open-redirect](../open-redirect/SKILL.md) lead, never SSRF proof. |
 | Proxy path escape | Path-traversal owner (#110), not an expanded SSRF query check. |
 | XML external entity, template evaluation, request-boundary desynchronization, host-header routing, or a named product CVE | Route to the matching vulnerability workflow; do not relabel the entry primitive as generic SSRF. |
 | Metadata, private/internal service, non-HTTP protocol, file read, credential access, port sweep, persistence, or RCE objective | Outside #196/#365; stop rather than escalating. |

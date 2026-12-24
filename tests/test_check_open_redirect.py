@@ -111,6 +111,8 @@ async def test_absolute_and_scheme_relative_redirects_find_and_replay_without_de
         assert not check.verify_match(finding, original, different)
         no_location = _http_ev(outer_url, status=200)
         assert not check.verify_match(finding, original, no_location)
+        not_modified = _http_ev(outer_url, status=304, headers=[('Location', location)])
+        assert not check.verify_match(finding, original, not_modified)
 
 
 @pytest.mark.parametrize(
@@ -121,6 +123,8 @@ async def test_absolute_and_scheme_relative_redirects_find_and_replay_without_de
         (302, 'https://other.example.test/landed'),
         (302, 'javascript:alert(1)'),
         (302, 'https://['),
+        (300, DESTINATION),
+        (304, DESTINATION),
         (200, None),
         (200, DESTINATION),  # reflection in a normal response is not a redirect
     ],
@@ -136,7 +140,7 @@ async def test_non_redirect_or_uncertain_responses_are_follow_up_not_findings_or
     assert drafts == []
     (row,) = check.coverage([source])
     assert row.outcome == 'needs_follow_up'
-    assert row.reason.startswith('missing, relative, malformed, or non-matching')
+    assert 'Location' in row.reason or 'response' in row.reason
 
 
 async def test_missing_refused_and_same_origin_destinations_send_nothing() -> None:

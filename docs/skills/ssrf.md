@@ -3,7 +3,7 @@
 - **Priority / Slice:** Data-only playbook and pure candidate planner (issue #196);
   tokenised lead probing with operator log confirmation (`ssrf-lead` + `partex confirm-ssrf`,
   issue #365, shipped); external callback observer and automatic callback evidence belong
-  to #369; response-only open-redirect probing belongs to #366.
+  to #369; response-only probing belongs to [open-redirect](open-redirect.md) (#366).
 - **Skill Path:** `skills/ssrf/SKILL.md` (`reference/lead-discovery.md`,
   `reference/probe-matrix.md`, `reference/verification-criteria.md`,
   `reference/guardrails.md`)
@@ -24,7 +24,7 @@
     - [WSTG-INPV-19 — Testing for Server-Side Request Forgery](https://owasp.org/www-project-web-security-testing-guide/v42/4-Web_Application_Security_Testing/07-Input_Validation_Testing/19-Testing_for_Server-Side_Request_Forgery)
     - [WSTG-INPV-04 — Testing for HTTP Parameter Pollution](https://owasp.org/www-project-web-security-testing-guide/v42/4-Web_Application_Security_Testing/07-Input_Validation_Testing/04-Testing_for_HTTP_Parameter_Pollution)
     - [WSTG-CLNT-04 — Testing for Client-side URL Redirect](https://owasp.org/www-project-web-security-testing-guide/v42/4-Web_Application_Security_Testing/11-Client-side_Testing/04-Testing_for_Client-side_URL_Redirect)
-      (#366 boundary)
+      ([open-redirect](open-redirect.md) boundary)
   - **OWASP API Security Top 10 (2023):**
     - [API7:2023 — Server Side Request Forgery](https://owasp.org/API-Security/editions/2023/en/0xa7-server-side-request-forgery/)
   - **OWASP ASVS v5.0:** `V1.3.6` (Level 2 — SSRF allowlist validation of protocols,
@@ -84,7 +84,7 @@ Clean boundaries with existing ParTEx skills and engine contracts:
 - **`js-analysis`** extracts endpoints, URL-valued examples, and fetch/import feature
   clues passively without executing JavaScript. Those clues corroborate declared or
   observed candidates; they never trigger `?url=` spraying across discovered JS routes.
-- **`open-redirect` (#366)** owns response-only redirect behavior (`3xx Location` without
+- **[`open-redirect`](open-redirect.md) (#366)** owns response-only redirect behavior (`3xx Location` without
   a server-side fetch). `open-redirect` can reuse `replace_query_parameter`, but open
   redirects are **never** SSRF proof and are refused by `prepare_ssrf_probe`.
 - **`path-traversal` (#110)** owns proxy path escape and dot-segment routing confusion
@@ -383,8 +383,8 @@ evidence.
   from `target.py`, separate advertised URL vs. bind address, hashed-only callback
   evidence (never storing raw callback tokens), and equivalence-checked fresh-token
   verification.
-- **#366:** response-only open-redirect check using existing HTTP evidence and
-  verification; never follows `Location` and never treats it as SSRF.
+- **[open-redirect](open-redirect.md) (#366):** response-only check using existing HTTP evidence
+  and verification; never follows `Location` and never treats it as SSRF.
 - **Later, separately authorized:** stored/write-mediated SSRF, parser/redirect variants,
   body/header parameters, DNS rebinding, and other advanced techniques. Non-HTTP
   exploitation, data exfiltration, and RCE are not default follow-ups.

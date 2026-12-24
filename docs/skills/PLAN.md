@@ -2,8 +2,8 @@
 
 > Status: active skill roadmap for `partex` (shipped skills with paired checks: `header-review`,
 > `version-disclosure`, `server-error` (#128), `js-analysis` (#69, #193), `api-inventory` (#24),
-> `openapi-spec-review` (#156), `authorization-testing` (#27), `privacy-review` (#224), and
-> `ssrf` (`ssrf-lead`, #196/#365);
+> `openapi-spec-review` (#156), `authorization-testing` (#27), `privacy-review` (#224),
+> `open-redirect` (#366), and `ssrf` (`ssrf-lead`, #196/#365);
 > shipped data-only playbooks: `regression-verify` (#187), `graphql` (#192), and
 > `login-flow-discovery` (#321, #371, #375, #184); staged in
 > `skills/` (no registered check yet): `auth-session-controls` (#26)). Consolidates and supersedes
