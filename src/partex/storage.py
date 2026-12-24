@@ -35,6 +35,7 @@ from .errors import PartexError
 from .ids import canonical_json, engagement_id, finding_key, sha256_hex
 from .models import (
     SAFE_METHODS,
+    ConfigEvidence,
     CoverageEntry,
     Engagement,
     Evidence,
@@ -980,6 +981,53 @@ class RunStore(_Reads):
 
         await self._db.run(lambda conn: _transaction(conn, write))
 
+    async def record_ssrf_confirmation(
+        self,
+        run_id: str,
+        *,
+        log_evidence: ConfigEvidence,
+        finding: Finding,
+        coverage: CoverageEntry,
+    ) -> None:
+        """Atomically record an operator SSRF log confirmation on a live or completed run (#159, #365).
+
+        Appends ``ssrf-log`` evidence, commits the confirmed ``ssrf-lead`` finding, and updates its
+        ``reported`` coverage row in one transaction. Routine writes stay restricted to ``created`` runs.
+        """
+
+        def write(conn: sqlite3.Connection) -> None:
+            _require_state(conn, run_id, _VERIFICATION_STATES)
+            if not _is_ssrf_log(run_id, log_evidence):
+                raise StoreError(
+                    f'run {run_id}: SSRF confirmation requires operator-log ssrf-log evidence',
+                    rule_code='run-state',
+                )
+            if finding.check_id != 'ssrf-lead':
+                raise StoreError(
+                    f'run {run_id}: SSRF confirmation only accepts ssrf-lead findings',
+                    rule_code='run-state',
+                )
+            if log_evidence.id not in finding.evidence_ids:
+                raise StoreError(
+                    f'finding {finding.id} does not cite log evidence {log_evidence.id}',
+                    rule_code='dangling-evidence',
+                )
+            if coverage.risk_area != 'ssrf-lead' or coverage.outcome != 'reported':
+                raise StoreError(
+                    f'run {run_id}: SSRF confirmation only accepts reported ssrf-lead coverage',
+                    rule_code='run-state',
+                )
+            if log_evidence.id not in coverage.evidence_ids:
+                raise StoreError(
+                    f'coverage {coverage.surface} / {coverage.risk_area} does not cite log evidence {log_evidence.id}',
+                    rule_code='dangling-evidence',
+                )
+            _insert_evidence(conn, run_id, log_evidence)
+            _insert_findings(conn, run_id, [finding])
+            _upsert_coverage_rows(conn, run_id, [coverage])
+
+        await self._db.run(lambda conn: _transaction(conn, write))
+
     # ── engagements, audit, coverage, model usage totals ──
 
     async def record_engagement(self, engagement: Engagement) -> str:
@@ -1139,6 +1187,16 @@ def _insert_engagement_row(conn: sqlite3.Connection, eng_id: str, engagement: En
 
 def _is_verify_replay(run_id: str, item: Evidence) -> bool:
     return isinstance(item, HttpEvidence) and item.source == f'capture:{run_id}:verify'
+
+
+def _is_ssrf_log(run_id: str, item: Evidence) -> bool:
+    prefix = f'operator-log:{run_id}:'
+    return (
+        isinstance(item, ConfigEvidence)
+        and item.config.format == 'ssrf-log'
+        and item.source.startswith(prefix)
+        and len(item.source) > len(prefix)
+    )
 
 
 def _require_state(conn: sqlite3.Connection, run_id: str, allowed: AbstractSet[str]) -> RunRecord:

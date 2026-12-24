@@ -732,9 +732,13 @@ must not discard evidence already paid for in requests. Policy:
   `checks_complete` or `complete`. Verification (§8) can append replay HTTP evidence
   and count the associated requests at capture time, then store the verification and
   update the cited finding's status and verification link. Verification can also replay
-  findings retained in `checks_failed`. The reserved summarization transition is
-  `checks_complete` to `complete`. Routine evidence, findings, coverage, scope changes,
-  tool audits, research, and usage updates require a `created` run.
+  findings retained in `checks_failed`. Operator SSRF log confirmation
+  (`partex confirm-ssrf`) is likewise allowed on `checks_complete`, `complete`, and
+  `checks_failed` runs via an atomic write that appends `ssrf-log` `ConfigEvidence`,
+  commits the confirmed `ssrf-lead` finding, and updates its `reported` coverage entry.
+  The reserved summarization transition is `checks_complete` to `complete`. Routine
+  evidence, findings, coverage, scope changes, tool audits, research, and usage updates
+  require a `created` run.
 
 Exit codes: `0` completed, no findings; `3` completed, findings present; `2` usage error
 (argparse's default — kept distinct so a malformed invocation is never mistaken for "findings

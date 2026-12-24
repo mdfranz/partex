@@ -634,6 +634,110 @@ async def test_verification_failures_leave_finding_untouched(tmp_store: RunStore
     assert await tmp_store.verifications(run_id) == []
 
 
+def _ssrf_log(run_id: str, *, format_name: str = 'ssrf-log', source: str | None = None) -> ConfigEvidence:
+    item = ConfigEvidence(
+        id='',
+        source=f'operator-log:{run_id}:backend.log' if source is None else source,
+        config=ConfigExcerpt(path='ssrf-log/ptx_ssrf_abc.log', format=format_name, content='hit ptx_ssrf_abc'),
+    )
+    return item.model_copy(update={'id': evidence_id(item)})
+
+
+def _ssrf_finding(evidence_ids: list[str], *, check_id: str = 'ssrf-lead') -> Finding:
+    title = 'Operator-confirmed server-side request (SSRF)'
+    return Finding(
+        id=finding_id(check_id, 'ssrf:GET /preview?url=', title, evidence_ids),
+        check_id=check_id,
+        check_version='1.0',
+        severity='medium',
+        subject='ssrf:GET /preview?url=',
+        title=title,
+        description='confirmed',
+        evidence_ids=evidence_ids,
+        remediation='validate',
+        status='reported',
+    )
+
+
+def _ssrf_coverage(
+    evidence_ids: list[str],
+    *,
+    risk_area: str = 'ssrf-lead',
+    outcome: str = 'reported',
+) -> CoverageEntry:
+    return CoverageEntry.model_validate(
+        {
+            'surface': 'GET https://app.example.test/preview (url, loopback-http)',
+            'risk_area': risk_area,
+            'outcome': outcome,
+            'source': 'check_observed',
+            'evidence_ids': evidence_ids,
+            'reason': 'confirmed',
+        }
+    )
+
+
+@pytest.mark.parametrize('state', ['checks_failed', 'checks_complete', 'complete'])
+async def test_closed_run_accepts_ssrf_confirmation_and_rejects_misuse(tmp_store: RunStore, state: RunState):
+    run_id = await _run(tmp_store, selected_checks=['ssrf-lead'])
+    outer = _http('/preview')
+    await tmp_store.add_evidence(run_id, outer)
+    if state == 'complete':
+        await tmp_store.set_state(run_id, 'checks_complete')
+    await tmp_store.set_state(run_id, state)
+
+    log_ev = _ssrf_log(run_id)
+    finding = _ssrf_finding([outer.id, log_ev.id])
+    coverage = _ssrf_coverage([outer.id, log_ev.id])
+
+    # Invalid source, format, finding check_id, or coverage shape are refused with run-state and store nothing.
+    bad_calls = [
+        (_ssrf_log(run_id, source='other:source'), finding, coverage, 'run-state'),
+        (_ssrf_log(run_id, source=f'operator-log:{run_id}:'), finding, coverage, 'run-state'),
+        (_ssrf_log(run_id, format_name='openapi'), finding, coverage, 'run-state'),
+        (log_ev, _ssrf_finding([outer.id, log_ev.id], check_id='header-security'), coverage, 'run-state'),
+        (log_ev, finding, _ssrf_coverage([outer.id, log_ev.id], risk_area='header-security'), 'run-state'),
+        (log_ev, finding, _ssrf_coverage([outer.id, log_ev.id], outcome='no_issue_found'), 'run-state'),
+        (log_ev, _ssrf_finding([outer.id]), coverage, 'dangling-evidence'),
+        (log_ev, finding, _ssrf_coverage([outer.id]), 'dangling-evidence'),
+    ]
+    for bad_log, bad_finding, bad_coverage, rule in bad_calls:
+        with pytest.raises(StoreError) as exc:
+            await tmp_store.record_ssrf_confirmation(
+                run_id, log_evidence=bad_log, finding=bad_finding, coverage=bad_coverage
+            )
+        assert exc.value.rule_code == rule
+        assert await tmp_store.get_evidence(run_id, log_ev.id) is None
+        assert await tmp_store.findings(run_id) == []
+        assert await tmp_store.coverage(run_id) == []
+
+    # Valid confirmation commits log evidence, finding, and reported coverage atomically.
+    await tmp_store.record_ssrf_confirmation(run_id, log_evidence=log_ev, finding=finding, coverage=coverage)
+    assert await tmp_store.get_evidence(run_id, log_ev.id) == log_ev
+    assert await tmp_store.findings(run_id) == [finding]
+    assert await tmp_store.coverage(run_id) == [coverage]
+
+
+async def test_invalid_run_rejects_ssrf_confirmation(tmp_store: RunStore):
+    run_id = await _run(tmp_store, selected_checks=['ssrf-lead'])
+    outer = _http('/preview')
+    await tmp_store.add_evidence(run_id, outer)
+    await tmp_store.set_state(run_id, 'invalid')
+
+    log_ev = _ssrf_log(run_id)
+    with pytest.raises(StoreError) as exc:
+        await tmp_store.record_ssrf_confirmation(
+            run_id,
+            log_evidence=log_ev,
+            finding=_ssrf_finding([outer.id, log_ev.id]),
+            coverage=_ssrf_coverage([outer.id, log_ev.id]),
+        )
+    assert exc.value.rule_code == 'run-state'
+    assert await tmp_store.get_evidence(run_id, log_ev.id) is None
+    assert await tmp_store.findings(run_id) == []
+    assert await tmp_store.coverage(run_id) == []
+
+
 async def test_no_verification_on_invalid_run(tmp_store: RunStore):
     run_id = await _run(tmp_store)
     await tmp_store.set_state(run_id, 'invalid')
