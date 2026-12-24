@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import anyio
 import logfire
 from pydantic_ai import Agent, ToolFailed, WebSearchTool
-from pydantic_ai.capabilities import WebSearch
+from pydantic_ai.capabilities import RaiseContentFilterError, WebSearch
 from pydantic_ai.exceptions import AgentRunError, ContentFilterError, ModelHTTPError, UnexpectedModelBehavior, UserError
 from pydantic_ai.messages import ModelMessage, ModelResponse, NativeToolCallPart, NativeToolReturnPart
 from pydantic_ai.models import Model
@@ -271,7 +271,10 @@ def build_search_agent(
         output_type=str,
         instructions=SEARCH_AGENT_INSTRUCTIONS,
         tools=(),
-        capabilities=[WebSearch(local=None, max_uses=SEARCH_ANTHROPIC_MAX_USES if anthropic else None)],
+        capabilities=[
+            WebSearch(local=None, max_uses=SEARCH_ANTHROPIC_MAX_USES if anthropic else None),
+            RaiseContentFilterError(),
+        ],
         model_settings=_capped_search_settings(provider, model_settings),
         defer_model_check=True,
     )

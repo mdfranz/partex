@@ -1107,6 +1107,76 @@ async def test_repeated_content_filters_warn_the_operator_once_without_query_or_
     assert marker not in warning and marker not in ''.join(messages)
 
 
+@pytest.mark.parametrize('shape', ['post_search', 'refusal_text'])
+async def test_non_empty_content_filter_responses_count_and_warn_without_saving_or_leaking(
+    shape: str,
+) -> None:
+    """Non-empty finish_reason='content_filter' responses still raise ContentFilterError and trigger the warning."""
+    marker = 'raw-provider-refusal-marker'
+
+    class NonEmptyBlockedSearchModel(FakeNativeSearchModel):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            if shape == 'post_search':
+                return ModelResponse(
+                    parts=[
+                        NativeToolCallPart(tool_name=WebSearchTool.kind, args={'query': 'nginx'}, tool_call_id='1'),
+                        NativeToolReturnPart(
+                            tool_name=WebSearchTool.kind,
+                            content=[{'url': 'https://example.test/advisory', 'note': marker}],
+                            tool_call_id='1',
+                        ),
+                    ],
+                    finish_reason='content_filter',
+                    provider_details={'refusal': marker},
+                    model_name='fake',
+                )
+            return ModelResponse(
+                parts=[TextPart(content=f'I cannot assist with that security query: {marker}')],
+                finish_reason='content_filter',
+                provider_details={'refusal': marker},
+                model_name='fake',
+            )
+
+    audited: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    recorded = 0
+
+    async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        audited.append(result)
+
+    async def record(**_: Any) -> str:
+        nonlocal recorded
+        recorded += 1
+        return 'wr_should_not_save'
+
+    searcher = _searcher_with_sources(0)
+    searcher.agent = build_search_agent(NonEmptyBlockedSearchModel(), provider='anthropic')
+    searcher.operator_warning = warnings.append
+
+    queries = ('first security query', 'second security query')
+    messages: list[str] = []
+    for query in queries:
+        with pytest.raises(ToolFailed) as failed:
+            await searcher.search(query, secrets=(), audit=audit, record=record)
+        assert failed.value.__cause__ is None
+        messages.append(str(failed.value))
+
+    assert recorded == 0
+    assert audited == [{'error': 'content-filter'}, {'error': 'content-filter'}]
+    assert searcher.content_filter_results == 2
+    assert len(warnings) == 1
+    assert '2 content-filter results' in warnings[0]
+    assert all(query not in warnings[0] for query in queries)
+    assert marker not in warnings[0]
+    assert marker not in ''.join(messages)
+    assert marker not in json.dumps(audited)
+
+
 @pytest.mark.parametrize('finish_reason', ['content_filter', None, 'http_error', 'stop'])
 async def test_search_telemetry_keeps_the_query_and_drops_response_bodies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finish_reason: Any
