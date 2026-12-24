@@ -40,7 +40,8 @@ Every probe records a `ConfigEvidence(format='ssrf-lead')` record and a `needs_f
 carrying the fresh correlation token (stored intentionally so the operator can grep backend/egress logs).
 Use `partex confirm-ssrf <token> --evidence <log-line-or-file>` to store log evidence and promote a
 matching lead to a finding. Automatic external callback observers belong to #369; response-only open
-redirect belongs to #366.
+redirect belongs to [open-redirect](../open-redirect/SKILL.md): a `Location` response can confirm redirect
+behavior without a callback, and no server-side fetch is claimed.
 
 ## Route the lead before testing it
 
@@ -48,7 +49,7 @@ redirect belongs to #366.
 |---|---|
 | Concrete declared/observed `GET` query parameter with URL-fetch semantics | Build a passive candidate, remove the selected value, and apply all skip/preflight rules. |
 | `POST`/`PUT`/`PATCH`/`DELETE`, request body, header/path injection, stored connector, scheduled webhook, or create/update/test/sync workflow | `needs_follow_up`; no write, trigger, cleanup, or implied approval. |
-| `3xx Location` without a server-side callback | Open-redirect lead for #366, never SSRF proof. |
+| `3xx Location` without a server-side callback | [Open-redirect](../open-redirect/SKILL.md) lead, never SSRF proof. |
 | Proxy path escape | Path-traversal owner (#110), not an expanded SSRF query check. |
 | XML external entity, template evaluation, request-boundary desynchronization, host-header routing, or a named product CVE | Route to the matching vulnerability workflow; do not relabel the entry primitive as generic SSRF. |
 | Metadata, private/internal service, non-HTTP protocol, file read, credential access, port sweep, persistence, or RCE objective | Outside #196/#365; stop rather than escalating. |

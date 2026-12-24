@@ -39,7 +39,7 @@ The active check `ssrf-lead` implements the operator-log-confirmed workflow. It 
 - **Response marker:** an ASCII marker returned by the operator canary can support synchronous proof
   only alongside the matching callback. Lossy UTF-8 decoding or a missing marker does not negate an
   observed callback.
-- **Open-redirect control:** `Location` without a callback belongs to #366 and is not SSRF.
+- **Open-redirect control:** `Location` without a callback belongs to [open-redirect](../../open-redirect/SKILL.md) and is not SSRF.
 
 ## Deferred matrices
 
