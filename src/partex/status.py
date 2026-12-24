@@ -46,6 +46,31 @@ _DEFAULT_UNLOADED_SHOWN = 6
 _DEFAULT_COVERAGE_PER_OUTCOME = 8
 _DEFAULT_JOURNEY_STEPS = 40
 _CRED_NAME_RE = re.compile(r'^PARTEX_[A-Z0-9_]+$')
+_INVALID_URL_PLACEHOLDER = '<invalid-url>'
+_INTERACTIVE_TOOLS = frozenset(
+    {'http_request', 'http_request_batch', 'download_asset', 'run_check', 'discovery_refresh'}
+)
+_MONOTONIC_BUILTIN_CHECKS = frozenset(
+    {
+        'api-contract-conformance',
+        'authz-boundary',
+        'header-security',
+        'js-analysis',
+        'openapi-spec-review',
+        'privacy-signals',
+        'server-error',
+        'ssrf-lead',
+        'version-disclosure',
+    }
+)
+_COVERAGE_RISK_OWNERS: dict[str, str] = {
+    'api-contract-conformance': 'api-contract-conformance',
+    'authz-boundary': 'authz-boundary',
+    'error-page-disclosure': 'version-disclosure',
+    'js-analysis': 'js-analysis',
+    'ssrf-lead': 'ssrf-lead',
+    'ssrf-or-open-redirect': 'openapi-spec-review',
+}
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -54,8 +79,18 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - 1].rstrip() + '…'
 
 
+def _safe_canonical_origin(url: str) -> OriginKey | None:
+    try:
+        return canonical_origin(url)
+    except ValueError:
+        return None
+
+
 def _is_js_artifact(artifact: ArtifactEvidence) -> bool:
-    path = urlsplit(artifact.artifact.url).path.lower()
+    try:
+        path = urlsplit(artifact.artifact.url).path.lower()
+    except ValueError:
+        path = ''
     content_type = (artifact.artifact.content_type or '').lower()
     return path.endswith(('.js', '.mjs')) or 'javascript' in content_type
 
@@ -65,13 +100,20 @@ def _clean_path(raw: str, primary_origin: OriginKey | None = None, *, limit: int
     cleaned_raw = raw.strip()
     if not cleaned_raw:
         return '/'
-    parts = urlsplit(cleaned_raw)
+    try:
+        parts = urlsplit(cleaned_raw)
+    except ValueError:
+        return _INVALID_URL_PLACEHOLDER
+    if parts.scheme and not parts.hostname:
+        return _INVALID_URL_PLACEHOLDER
     path = sanitize_text(parts.path or '/')
     if not path.startswith('/'):
         path = '/' + path if parts.scheme and parts.hostname else path
     if parts.scheme and parts.hostname:
-        origin_key = canonical_origin(cleaned_raw)
-        if origin_key is not None and (primary_origin is None or origin_key != primary_origin):
+        origin_key = _safe_canonical_origin(cleaned_raw)
+        if origin_key is None:
+            return _INVALID_URL_PLACEHOLDER
+        if primary_origin is None or origin_key != primary_origin:
             origin_text = format_origin(*origin_key)
             display = f'{origin_text}{path}' if path != '/' else origin_text
             return _truncate(display, limit)
@@ -148,6 +190,7 @@ class CheckStatus:
     finding_count: int
     applicable_now: bool
     skills: tuple[str, ...]
+    initial_unknown: bool = False
 
     @property
     def total_runs(self) -> int:
@@ -217,6 +260,7 @@ class RunStatusRollup:
     verification_failed_findings: int
     checks: tuple[CheckStatus, ...]
     skipped_initial_checks: tuple[str, ...]
+    unknown_initial_checks: tuple[str, ...]
     loaded_skills: tuple[str, ...]
     unloaded_skills: tuple[str, ...]
     coverage: tuple[CoverageEntry, ...]
@@ -263,7 +307,7 @@ def _determine_primary_origin(
         elif '://' in item.config.path:
             candidates.append(item.config.path)
     for url in candidates:
-        if (key := canonical_origin(url)) is not None:
+        if (key := _safe_canonical_origin(url)) is not None:
             return key, format_origin(*key)
     if inp.run.input_kind == 'bundle' and inp.run.input_ref:
         return None, _truncate(sanitize_text(inp.run.input_ref), 56)
@@ -325,42 +369,24 @@ def _collect_skills(inp: RunStatusInput, registry: Registry) -> tuple[tuple[str,
     return tuple(loaded), tuple(unloaded)
 
 
+def _is_post_run_evidence(run_id: str, item: Evidence) -> bool:
+    return item.source == f'capture:{run_id}:verify' or item.source.startswith(f'operator-log:{run_id}:')
+
+
 def _collect_checks(
     inp: RunStatusInput,
     registry: Registry,
     redacted_evidence: Sequence[Evidence],
-) -> tuple[tuple[CheckStatus, ...], tuple[str, ...], tuple[str, ...]]:
+) -> tuple[tuple[CheckStatus, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     findings_by_check: Counter[str] = Counter(finding.check_id for finding in inp.findings)
     initial_counts: Counter[str] = Counter()
     manual_counts: Counter[str] = Counter()
     auto_counts: Counter[str] = Counter()
     failed_counts: Counter[str] = Counter()
+    probe_reuse_checks: set[str] = set()
     initial_ran_order: list[str] = []
     initial_skipped_order: list[str] = []
-
-    if inp.live_initial_checks_ran is not None:
-        for cid in inp.live_initial_checks_ran:
-            initial_counts[cid] += 1
-            if cid not in initial_ran_order:
-                initial_ran_order.append(cid)
-        for cid in inp.live_initial_checks_skipped or ():
-            if cid not in initial_skipped_order and cid not in initial_ran_order:
-                initial_skipped_order.append(cid)
-    elif inp.run.state != 'invalid':
-        for cid in inp.run.selected_checks:
-            check = registry.checks.get(cid)
-            if findings_by_check[cid] > 0:
-                ran = True
-            elif check is not None:
-                ran = _safe_applies_to(check, redacted_evidence)
-            else:
-                ran = inp.run.state in ('checks_complete', 'complete')
-            if ran:
-                initial_counts[cid] += 1
-                if cid not in initial_ran_order:
-                    initial_ran_order.append(cid)
-            elif cid not in initial_skipped_order:
-                initial_skipped_order.append(cid)
+    initial_unknown_order: list[str] = []
 
     for call in inp.tool_calls:
         args = _as_dict(call.args)
@@ -379,7 +405,53 @@ def _collect_checks(
                 auto_counts[sanitize_text(cid)] += 1
             for cid in _as_str_list(result.get('failed')):
                 failed_counts[sanitize_text(cid)] += 1
+        elif call.tool == 'probe_reuse':
+            raw_cid = args.get('check_id')
+            if isinstance(raw_cid, str) and raw_cid.strip():
+                probe_reuse_checks.add(sanitize_text(raw_cid))
 
+    if inp.live_initial_checks_ran is not None:
+        for cid in inp.live_initial_checks_ran:
+            initial_counts[cid] += 1
+            if cid not in initial_ran_order:
+                initial_ran_order.append(cid)
+        for cid in inp.live_initial_checks_skipped or ():
+            if cid not in initial_skipped_order and cid not in initial_ran_order:
+                initial_skipped_order.append(cid)
+    elif inp.run.state != 'invalid':
+        has_later_activity = any(call.tool in _INTERACTIVE_TOOLS for call in inp.tool_calls)
+        in_run_evidence = [item for item in redacted_evidence if not _is_post_run_evidence(inp.run.id, item)]
+        coverage_owners = {
+            owner
+            for entry in inp.coverage
+            if entry.source == 'check_observed' and (owner := _COVERAGE_RISK_OWNERS.get(entry.risk_area)) is not None
+        }
+        for cid in inp.run.selected_checks:
+            check = registry.checks.get(cid)
+            later_ran = (manual_counts[cid] + auto_counts[cid]) > 0
+            if cid in probe_reuse_checks or (not later_ran and (findings_by_check[cid] > 0 or cid in coverage_owners)):
+                initial_counts[cid] += 1
+                if cid not in initial_ran_order:
+                    initial_ran_order.append(cid)
+            elif not has_later_activity and inp.run.state in ('checks_complete', 'complete') and check is not None:
+                if _safe_applies_to(check, in_run_evidence):
+                    initial_counts[cid] += 1
+                    if cid not in initial_ran_order:
+                        initial_ran_order.append(cid)
+                elif cid not in initial_skipped_order:
+                    initial_skipped_order.append(cid)
+            elif (
+                not later_ran
+                and check is not None
+                and cid in _MONOTONIC_BUILTIN_CHECKS
+                and not _safe_applies_to(check, in_run_evidence)
+            ):
+                if cid not in initial_skipped_order:
+                    initial_skipped_order.append(cid)
+            elif cid not in initial_unknown_order:
+                initial_unknown_order.append(cid)
+
+    unknown_set = set(initial_unknown_order)
     all_check_ids = sorted(
         set(registry.checks)
         | set(findings_by_check)
@@ -387,6 +459,7 @@ def _collect_checks(
         | set(manual_counts)
         | set(auto_counts)
         | set(failed_counts)
+        | unknown_set
     )
     statuses: list[CheckStatus] = []
     for cid in all_check_ids:
@@ -404,10 +477,11 @@ def _collect_checks(
                 finding_count=findings_by_check[cid],
                 applicable_now=applicable,
                 skills=tuple(registry.skills_for(cid)),
+                initial_unknown=cid in unknown_set,
             )
         )
     statuses.sort(key=lambda c: (0 if c.ran else 1, -c.finding_count, -c.total_runs, c.check_id))
-    return tuple(statuses), tuple(initial_ran_order), tuple(initial_skipped_order)
+    return tuple(statuses), tuple(initial_ran_order), tuple(initial_skipped_order), tuple(initial_unknown_order)
 
 
 def _build_next_steps(
@@ -741,6 +815,7 @@ def _build_initial_step(
     *,
     initial_ran: Sequence[str],
     initial_skipped: Sequence[str],
+    initial_unknown: Sequence[str],
     primary_origin: OriginKey | None,
     redacted_evidence: Sequence[Evidence],
 ) -> JourneyStep | None:
@@ -749,7 +824,7 @@ def _build_initial_step(
         return JourneyStep(offset='+0:00', label='invalid', detail=err)
 
     probe_call = next((c for c in inp.tool_calls if c.tool == 'initial_probe'), None)
-    has_initial = bool(initial_ran or initial_skipped or probe_call is not None)
+    has_initial = bool(initial_ran or initial_skipped or initial_unknown or probe_call is not None)
     if not has_initial and inp.run.input_kind == 'bundle' and redacted_evidence:
         has_initial = True
     if not has_initial:
@@ -772,6 +847,8 @@ def _build_initial_step(
         parts.append(f'ran {", ".join(initial_ran)}')
     if initial_skipped:
         parts.append(f'skipped {", ".join(initial_skipped)}')
+    if initial_unknown:
+        parts.append(f'initial unknown: {", ".join(initial_unknown)}')
 
     label = 'bundle review' if inp.run.input_kind == 'bundle' else 'initial pass'
     return JourneyStep(offset='+0:00', label=label, detail='; '.join(parts) or 'started')
@@ -782,6 +859,7 @@ def _build_journey(
     *,
     initial_ran: Sequence[str],
     initial_skipped: Sequence[str],
+    initial_unknown: Sequence[str],
     primary_origin: OriginKey | None,
     redacted_evidence: Sequence[Evidence],
 ) -> tuple[JourneyStep, ...]:
@@ -792,6 +870,7 @@ def _build_journey(
             inp,
             initial_ran=initial_ran,
             initial_skipped=initial_skipped,
+            initial_unknown=initial_unknown,
             primary_origin=primary_origin,
             redacted_evidence=redacted_evidence,
         )
@@ -878,7 +957,7 @@ def build_status_rollup(inp: RunStatusInput) -> RunStatusRollup:
     verified = sum(1 for f in sorted_findings if f.status == 'verified')
     verif_failed = sum(1 for f in sorted_findings if f.status == 'verification_failed')
 
-    checks, initial_ran, initial_skipped = _collect_checks(inp, registry, redacted_evidence)
+    checks, initial_ran, initial_skipped, initial_unknown = _collect_checks(inp, registry, redacted_evidence)
     loaded_skills, unloaded_skills = _collect_skills(inp, registry)
     next_steps = _build_next_steps(
         checks=checks,
@@ -893,6 +972,7 @@ def build_status_rollup(inp: RunStatusInput) -> RunStatusRollup:
         inp,
         initial_ran=initial_ran,
         initial_skipped=initial_skipped,
+        initial_unknown=initial_unknown,
         primary_origin=primary_origin,
         redacted_evidence=redacted_evidence,
     )
@@ -925,6 +1005,7 @@ def build_status_rollup(inp: RunStatusInput) -> RunStatusRollup:
         verification_failed_findings=verif_failed,
         checks=checks,
         skipped_initial_checks=initial_skipped,
+        unknown_initial_checks=initial_unknown,
         loaded_skills=loaded_skills,
         unloaded_skills=unloaded_skills,
         coverage=tuple(inp.coverage),
@@ -1015,12 +1096,15 @@ def _format_ran_check(item: CheckStatus) -> str:
         runs_tag = f'x{item.total_runs}' if item.total_runs > 0 else 'reported'
     f_word = 'finding' if item.finding_count == 1 else 'findings'
     findings_tag = f'{item.finding_count} {f_word}' if item.finding_count else '0'
+    unknown_tag = ', initial unknown' if item.initial_unknown else ''
     fail_tag = f', {item.failed_runs} failed' if item.failed_runs else ''
-    return f'{item.check_id} ({runs_tag} -> {findings_tag}{fail_tag})'
+    return f'{item.check_id} ({runs_tag} -> {findings_tag}{unknown_tag}{fail_tag})'
 
 
 def _format_unrun_check(item: CheckStatus) -> str:
     notes: list[str] = []
+    if item.initial_unknown:
+        notes.append('initial unknown')
     if item.failed_runs:
         notes.append(f'{item.failed_runs} failed')
     elif not item.applicable_now:

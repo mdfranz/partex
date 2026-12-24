@@ -468,7 +468,7 @@ def test_status_and_journey_rollup_diffs_checks_skills_and_collapses_bursts(tmp_
     assert '1 HTTP, 2 artifact(s) (2 JS), 1 OpenAPI · 1 web search' in status_text
     assert '3 total (1 low, 2 info · 0 verified)' in status_text
     assert 'Checks (3/7 ran):' in status_text
-    assert 'js-analysis (x3 -> 1 finding)' in status_text
+    assert 'js-analysis (x2 -> 1 finding, initial unknown)' in status_text
     assert 'privacy-signals (x1 -> 1 finding)' in status_text
     assert 'version-disclosure (x1 -> 1 finding)' in status_text
     assert 'header-security' in status_text and 'server-error' in status_text
@@ -525,6 +525,187 @@ def test_extract_loaded_skills_ignores_failed_calls_and_handles_json_strings() -
         ),
     ]
     assert extract_loaded_skills(messages) == ('privacy-review', 'header-review')
+
+
+def test_extract_loaded_skills_rejects_failed_only_and_interrupted_histories() -> None:
+    # Failed-only history with no ToolReturnPart (e.g. RetryPromptPart-style retry without ToolReturnPart).
+    failed_without_tool_return: list[ModelMessage] = [
+        ModelResponse(parts=[ToolCallPart('load_capability', {'id': 'unknown-skill'}, tool_call_id='bad_1')]),
+        ModelRequest.user_text_prompt('retry prompt without ToolReturnPart'),
+    ]
+    assert extract_loaded_skills(failed_without_tool_return) == ()
+
+    # Failed-only history with non-success ToolReturnPart outcomes.
+    failed_outcomes_only: list[ModelMessage] = [
+        ModelResponse(
+            parts=[
+                ToolCallPart('load_capability', {'id': 'bad-a'}, tool_call_id='ret_1'),
+                ToolCallPart('load_capability', {'id': 'bad-b'}, tool_call_id='err_1'),
+            ]
+        ),
+        ModelRequest(
+            parts=[
+                ToolReturnPart('load_capability', 'unknown', tool_call_id='ret_1', outcome='retried'),
+                ToolReturnPart('load_capability', 'failed', tool_call_id='err_1', outcome='failed'),
+            ]
+        ),
+    ]
+    assert extract_loaded_skills(failed_outcomes_only) == ()
+
+    # Interrupted / cancelled turn: ToolCallPart emitted, no return recorded yet (or missing tool_call_id).
+    interrupted: list[ModelMessage] = [
+        ModelResponse(
+            parts=[
+                ToolCallPart('load_capability', {'id': 'privacy-review'}, tool_call_id='pending_1'),
+                ToolCallPart('load_capability', {'id': 'header-review'}, tool_call_id=''),
+            ]
+        )
+    ]
+    assert extract_loaded_skills(interrupted) == ()
+
+
+def test_malformed_saved_urls_render_placeholder_without_crashing(tmp_path: Path) -> None:
+    registry = _synthetic_registry(tmp_path)
+    ev_valid = _http_ev('https://app.example.test/')
+    tool_calls = [
+        ToolCallRecord(
+            'm1',
+            'http_request',
+            {'method': 'GET', 'url': 'http://[unclosed-ipv6/login?secret=URL_SECRET_1'},
+            {'refused': 'scope', 'reason': 'malformed URL'},
+            '2026-11-22T00:00:10+00:00',
+        ),
+        ToolCallRecord(
+            'm2',
+            'download_asset',
+            {'method': 'GET', 'url': 'http://app.example.test:99999/app.js?token=URL_SECRET_2'},
+            {'refused': 'scope'},
+            '2026-11-22T00:00:20+00:00',
+        ),
+        ToolCallRecord(
+            'm3',
+            'http_request_batch',
+            {
+                'count': 2,
+                'requests': [
+                    {'method': 'GET', 'url': 'https:///missing-host/path?key=URL_SECRET_3'},
+                    {'method': 'GET', 'url': 'https://app.example.test/ok'},
+                ],
+            },
+            {
+                'total': 2,
+                'sent': 1,
+                'refused': 1,
+                'errored': 0,
+                'items': [
+                    {'path': 'https:///missing-host/path', 'refused': 'scope'},
+                    {'path': '/ok', 'status': 200, 'evidence_id': 'ev_ok'},
+                ],
+            },
+            '2026-11-22T00:00:30+00:00',
+        ),
+        ToolCallRecord(
+            'm4',
+            'write_approval',
+            {'method': 'POST', 'url': 'http://[bad-v6/submit?pw=URL_SECRET_4'},
+            {'decision': 'deny', 'source': 'operator'},
+            '2026-11-22T00:00:40+00:00',
+        ),
+    ]
+    rollup = build_status_rollup(
+        RunStatusInput(
+            run=_run_record(selected_checks=('version-disclosure',)),
+            evidence=[ev_valid],
+            findings=[_finding(ev_valid)],
+            coverage=[],
+            tool_calls=tool_calls,
+            registry=registry,
+        )
+    )
+    status_out = render_status(rollup)
+    journey_out = render_journey(rollup)
+    assert '<invalid-url>' in journey_out
+    assert '/ok' in journey_out
+    assert 'https://app.example.test' in status_out
+    for secret in ('URL_SECRET_1', 'URL_SECRET_2', 'URL_SECRET_3', 'URL_SECRET_4'):
+        assert secret not in status_out
+        assert secret not in journey_out
+
+
+def test_saved_run_does_not_credit_later_check_to_initial_pass_and_marks_unknown(tmp_path: Path) -> None:
+    # Registry where openapi-spec-review is applicable once ConfigEvidence(format='openapi') is present.
+    base = _synthetic_registry(tmp_path)
+    checks = dict(base.checks)
+    checks['openapi-spec-review'] = _FakePassiveCheck('openapi-spec-review', applicable=True)
+    registry = Registry(checks=checks, skills=base.skills, diagnostics=())
+
+    ev_root = _http_ev('https://app.example.test/')
+    ev_spec = _config_ev('https://app.example.test/openapi.json')
+    f_banner = _finding(ev_root, check_id='version-disclosure', title='Banner')
+    f_spec = _finding(ev_spec, check_id='openapi-spec-review', subject='spec:auth', title='Missing security')
+
+    # Saved interactive run: openapi-spec-review and header-security were in selected_checks, an OpenAPI spec was
+    # fetched mid-session, and openapi-spec-review was run manually once afterwards.
+    saved_interactive = build_status_rollup(
+        RunStatusInput(
+            run=_run_record(selected_checks=('version-disclosure', 'openapi-spec-review', 'header-security')),
+            evidence=[ev_root, ev_spec],
+            findings=[f_banner, f_spec],
+            coverage=[],
+            tool_calls=[
+                ToolCallRecord(
+                    't1',
+                    'http_request',
+                    {'method': 'GET', 'url': 'https://app.example.test/openapi.json'},
+                    {'status': 200, 'evidence_id': 'ev_spec_http'},
+                    '2026-11-22T00:01:00+00:00',
+                ),
+                ToolCallRecord(
+                    't2',
+                    'run_check',
+                    {'check_id': 'openapi-spec-review'},
+                    {'finding_ids': [f_spec.id]},
+                    '2026-11-22T00:01:05+00:00',
+                ),
+            ],
+            registry=registry,
+        )
+    )
+    by_id = {c.check_id: c for c in saved_interactive.checks}
+    # version-disclosure ran only at startup (finding recorded, no manual/auto runs).
+    assert by_id['version-disclosure'].initial_runs == 1
+    assert by_id['version-disclosure'].initial_unknown is False
+    # openapi-spec-review ran manually once; startup pass is not double-credited and is marked unknown.
+    assert by_id['openapi-spec-review'].initial_runs == 0
+    assert by_id['openapi-spec-review'].manual_runs == 1
+    assert by_id['openapi-spec-review'].total_runs == 1
+    assert by_id['openapi-spec-review'].initial_unknown is True
+    # header-security has no recorded findings/coverage and later traffic arrived -> startup state unknown, not ran.
+    assert by_id['header-security'].initial_runs == 0
+    assert by_id['header-security'].ran is False
+    assert by_id['header-security'].initial_unknown is True
+
+    status_out = render_status(saved_interactive)
+    journey_out = render_journey(saved_interactive)
+    assert 'openapi-spec-review (x1 -> 1 finding, initial unknown)' in status_out
+    assert 'header-security (initial unknown)' in status_out
+    assert 'ran version-disclosure' in journey_out
+    assert 'initial unknown: openapi-spec-review, header-security' in journey_out
+
+    # Contrast with a non-interactive batch run (no interactive tool_calls): startup applicability is exact.
+    batch_rollup = build_status_rollup(
+        RunStatusInput(
+            run=_run_record(selected_checks=('version-disclosure', 'header-security')),
+            evidence=[ev_root],
+            findings=[f_banner],
+            coverage=[],
+            tool_calls=[],
+            registry=registry,
+        )
+    )
+    batch_by_id = {c.check_id: c for c in batch_rollup.checks}
+    assert batch_by_id['header-security'].initial_runs == 1
+    assert batch_by_id['header-security'].initial_unknown is False
 
 
 # ── StatusPlugin & StatusControl across live, chat, and standalone modes ──────

@@ -72,7 +72,11 @@ def _resolve_standalone_db(configured: str | None) -> Path:
 
 
 def extract_loaded_skills(messages: Sequence[Any]) -> tuple[str, ...]:
-    """Extract succeeded ``load_capability`` IDs from a Pydantic AI message history without writing anything."""
+    """Extract succeeded ``load_capability`` IDs from a Pydantic AI message history without writing anything.
+
+    Requires a matching ``ToolReturnPart`` with ``outcome == 'success'`` so rejected capability IDs
+    (``RetryPromptPart`` or ``outcome != 'success'``) and interrupted/unexecuted tool calls are ignored.
+    """
     succeeded_ids = {
         part.tool_call_id
         for message in messages
@@ -82,17 +86,14 @@ def extract_loaded_skills(messages: Sequence[Any]) -> tuple[str, ...]:
         and part.tool_call_id
         and getattr(part, 'outcome', 'success') == 'success'
     }
-    has_any_returns = any(
-        isinstance(part, ToolReturnPart) and part.tool_name == 'load_capability'
-        for message in messages
-        for part in getattr(message, 'parts', ())
-    )
+    if not succeeded_ids:
+        return ()
     loaded: list[str] = []
     for message in messages:
         for part in getattr(message, 'parts', ()):
             if not isinstance(part, ToolCallPart) or part.tool_name != 'load_capability':
                 continue
-            if part.tool_call_id and has_any_returns and part.tool_call_id not in succeeded_ids:
+            if not part.tool_call_id or part.tool_call_id not in succeeded_ids:
                 continue
             raw_args = part.args
             parsed: dict[str, Any] = {}
