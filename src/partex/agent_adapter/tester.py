@@ -54,7 +54,7 @@ from ..models import (
 from ..registry import builtin_skill_root, load_skills
 from ..scope import check_url
 from ..storage import RunStore, run_reports_dir, write_report
-from ..target import preview_credentials, preview_request_headers
+from ..target import LIVE_VISIBLE_RESPONSE_HEADERS, preview_credentials, preview_request_headers
 from .approval import WriteAction, WriteGate, scrub_secrets, scrub_secrets_counted
 from .search import WebSearcher
 from .tools import BRIEFING_TAG, REVIEWER_TOOLS, ReviewDeps, frame_untrusted
@@ -198,7 +198,10 @@ def _exchange_for_model(evidence: HttpEvidence, secrets: Sequence[str]) -> dict[
     redacted = cast(HttpEvidence, redact(evidence))  # redaction keeps the evidence kind
     request, response = redacted.http.request, redacted.http.response
     body = None if response.body is None else scrub_secrets(response.body, secrets)
-    response_headers = [(name, scrub_secrets(value, secrets)) for name, value in response.headers]
+    response_headers = [
+        (name, scrub_secrets(raw_value if name.lower() in LIVE_VISIBLE_RESPONSE_HEADERS else redacted_value, secrets))
+        for (_, raw_value), (name, redacted_value) in zip(evidence.http.response.headers, response.headers, strict=True)
+    ]
     return {
         'evidence_id': evidence.id,
         'request': f'{request.method} {scrub_secrets(request.url, secrets)}',
@@ -256,7 +259,9 @@ async def http_request(
     To send a credential, write ``{{cred:PARTEX_CRED_<NAME>}}`` in the query, a header value or the body, using the
     full name the operator set with ``/cred set``, which takes only the name and reads the value at a hidden
     prompt (never tell the operator to put the value on the command line); you never see the value. Every
-    such request, safe methods included, waits for the operator's approval.
+    such request, safe methods included, waits for the operator's approval. For a one-time code (TOTP/MFA), ask the
+    operator to run ``/cred otp`` (hidden prompt, single-use) and write ``{{cred:PARTEX_CRED_OTP}}``; never inline
+    a literal code from chat.
     """
     verb = method.strip().upper()
     session = ctx.deps.session
@@ -928,6 +933,8 @@ def build_tester_agent(
             'on the command line. To use one, write '
             '{{cred:PARTEX_CRED_<NAME>}} in an http_request query, header value or body, with the same full name and '
             'exactly as it is listed above; each use waits for approval.'
+            ' For a one-time code (TOTP/MFA), ask them to run /cred otp (reads at a hidden prompt, single-use) and '
+            'write {{cred:PARTEX_CRED_OTP}}; never send a raw code from chat as a literal value in http_request.'
         )
 
     return agent

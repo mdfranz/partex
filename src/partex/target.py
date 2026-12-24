@@ -101,9 +101,16 @@ MAX_BODY_BYTES = MAX_CONTENT_BYTES
 streamed and reading stops one byte past the cap: a hostile or huge response, or a decompression bomb,
 never lands in memory, storage, or a model's context whole."""
 
-# Request headers that carry credentials whatever their value (PLAN §5): marked secret on every
-# capture, as is every Set-Cookie the target issues (redacted value-only, attributes stay visible).
-_CREDENTIAL_REQUEST_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie'})
+# Custom auth/CSRF headers marked in secret_fields on both requests and responses (so default
+# exports, bundles, and lookup_evidence redact them) and stripped from outbound requests on
+# cross-origin redirects (#396). Live http_request output uses a narrowly scoped view that still
+# exposes target-issued response values so interactive login flows can echo them.
+LIVE_VISIBLE_RESPONSE_HEADERS = frozenset({'x-auth-token', 'x-csrf-token', 'x-xsrf-token'})
+
+_CREDENTIAL_REQUEST_HEADERS = (
+    frozenset({'authorization', 'proxy-authorization', 'cookie'}) | LIVE_VISIBLE_RESPONSE_HEADERS
+)
+_CREDENTIAL_RESPONSE_HEADERS = frozenset({'set-cookie'}) | LIVE_VISIBLE_RESPONSE_HEADERS
 
 
 def _default_resolver(host: str) -> str:
@@ -687,15 +694,22 @@ class ScopedHttpClient:
                 )
             header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
             wire_url, wire_headers, wire_body = url, header_list, body
+            used_names: tuple[str, ...] = ()
             uses_credential = False
             if substitute:  # before the budget and DNS: a refused placeholder sends and spends nothing
                 if credential_revisions is not None:
                     self.credentials.check_revisions(credential_revisions)
                 wire_url, wire_headers, wire_body = self._substitute(url, header_list, body)
-                uses_credential = any(
-                    PLACEHOLDER.search(part)
-                    for part in (url.partition('?')[2], body or '', *(value for _, value in header_list))
+                used_names = tuple(
+                    sorted(
+                        {
+                            name
+                            for part in (url.partition('?')[2], body or '', *(value for _, value in header_list))
+                            for name in PLACEHOLDER.findall(part)
+                        }
+                    )
                 )
+                uses_credential = bool(used_names)
             # #381: a request that names cookies sends them together with the session's cookies for this URL.
             cookie_index = next((i for i, (name, _) in enumerate(wire_headers) if name.lower() == 'cookie'), None)
             session_cookies = self._session_cookies(wire_url) if cookie_index is not None else None
@@ -735,6 +749,10 @@ class ScopedHttpClient:
             try:
                 response = await self._client.send(http_request, follow_redirects=False, stream=True)
                 event.span.set_attribute('status_code', response.status_code)
+                if uses_credential:
+                    # Response headers mean the server already received the request; retire single-use
+                    # credentials before body I/O or aclose() can raise (#396).
+                    self.credentials.retire_ephemeral(used_names)
                 try:
                     content, truncated = await _read_capped(response)
                 finally:
@@ -876,7 +894,7 @@ class ScopedHttpClient:
             secret_fields = [
                 f'$.artifact.headers[{index}][1]'
                 for index, (name, _) in enumerate(resp_headers)
-                if name.lower() == 'set-cookie'
+                if name.lower() in _CREDENTIAL_RESPONSE_HEADERS
             ]
             asset = ArtifactAsset(
                 url=scrub_url(requested_url, self._secrets),
@@ -948,7 +966,7 @@ class ScopedHttpClient:
             excluded.add('content-type')
         source_url = evidence._wire_url or evidence.http.request.url
         if not _same_origin(source_url, destination):
-            excluded |= {'authorization', 'proxy-authorization'}
+            excluded |= _CREDENTIAL_REQUEST_HEADERS
         return [(key, value) for key, value in evidence.http.request.headers if key.lower() not in excluded]
 
     async def _pin_host(self, url: str) -> None:
@@ -1022,7 +1040,8 @@ class ScopedHttpClient:
 
     def _secret_fields(self, request: HttpRequest, body: str | None, response: HttpResponse) -> list[str]:
         """Mark secret: credential request headers (by name) and anything carrying an engagement
-        credential, and every ``Set-Cookie`` the target issued (redaction keeps its attributes)."""
+        credential, every ``Set-Cookie`` the target issued (redaction keeps its attributes), and
+        custom auth/CSRF response headers (redacted in default exports and ``lookup_evidence``)."""
         paths: list[str] = []
         for index, (name, value) in enumerate(request.headers):
             if name.lower() in _CREDENTIAL_REQUEST_HEADERS or self._carries_secret(value):
@@ -1030,7 +1049,7 @@ class ScopedHttpClient:
         if body is not None and self._carries_secret(body):
             paths.append('$.http.request.body')
         for index, (name, _) in enumerate(response.headers):
-            if name.lower() == 'set-cookie':
+            if name.lower() in _CREDENTIAL_RESPONSE_HEADERS:
                 paths.append(f'$.http.response.headers[{index}][1]')
         return paths
 
