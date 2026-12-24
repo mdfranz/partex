@@ -94,6 +94,9 @@ SEARCH_BLOCKED_MESSAGE = (
 )
 """What the tester is told when the provider filters a search (for Gemini, e.g. ``SAFETY`` or ``RECITATION``)."""
 
+SEARCH_CONTENT_FILTER_WARNING_THRESHOLD = 2
+"""Filtered results in one session before partex warns the operator that the search model is a poor fit (#390)."""
+
 type RefusalReason = Literal['empty', 'length', 'secret', 'id', 'url', 'cap']
 type AuditFn = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[None]]
 
@@ -311,6 +314,28 @@ class WebSearcher:
     agent: Agent[None, str]
     max_calls: int = SEARCH_MAX_CALLS_PER_SESSION
     calls_used: int = 0
+    content_filter_results: int = 0
+    content_filter_warning_sent: bool = False
+    operator_warning: Callable[[str], None] | None = None
+    """Operator-only notification channel; the tester receives the warning through ``ToolFailed`` too."""
+
+    def _content_filter_message(self) -> str:
+        """Count a provider refusal and return safe guidance, notifying the operator once per session."""
+        self.content_filter_results += 1
+        if self.content_filter_results < SEARCH_CONTENT_FILTER_WARNING_THRESHOLD:
+            return SEARCH_BLOCKED_MESSAGE
+        message = (
+            f'web search model {self.config.spec} has returned {self.content_filter_results} content-filter '
+            'results in this session. It may not be usable for security-research queries. Live search-model '
+            'switching is unavailable: exit and use ./partex.sh --resume -S <provider:model> to continue with a '
+            'different --search-model provider (for example openai: or google:), or resume without -S to disable '
+            'search. Do not keep rephrasing queries to get around the filter.'
+        )
+        if not self.content_filter_warning_sent:
+            self.content_filter_warning_sent = True
+            if self.operator_warning is not None:
+                self.operator_warning(message)
+        return message
 
     def _base_audit_args(self, query: str) -> dict[str, Any]:
         args: dict[str, Any] = {
@@ -360,7 +385,7 @@ class WebSearcher:
                 # context and the span (hence ``from None``).
                 await audit('web_search', self._base_audit_args(cleaned), {'error': 'content-filter'})
                 span.set_attribute('error', 'content-filter')
-                raise ToolFailed(SEARCH_BLOCKED_MESSAGE) from None
+                raise ToolFailed(self._content_filter_message()) from None
             except UnexpectedModelBehavior as exc:
                 # ``str(exc)`` appends the response body; ``message`` does not.
                 await audit('web_search', self._base_audit_args(cleaned), {'error': exc.message})
