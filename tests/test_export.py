@@ -158,28 +158,25 @@ async def _seed_full_run(store: RunStore) -> tuple[str, str]:
         authorized=False,
         model=None,
     )
-    await store.commit_passive(run_id, [ev_http, ev_cfg], [f_low, f_high])
-    await store.record_verification(run_id, verif)
-    await store.upsert_coverage(
-        run_id,
-        [
-            CoverageEntry(
-                surface='GET /admin',
-                risk_area='transport-security',
-                outcome='reported',
-                source='check_observed',
-                evidence_ids=[ev_http.id],
-                reason='HSTS missing',
-                goal_attempts=1,
-            ),
-        ],
-    )
+    coverage = [
+        CoverageEntry(
+            surface='GET /admin',
+            risk_area='transport-security',
+            outcome='reported',
+            source='check_observed',
+            evidence_ids=[ev_http.id],
+            reason='HSTS missing',
+            goal_attempts=1,
+        ),
+    ]
     call_id = await store.record_tool_call(
         run_id,
         'http_request',
         {'method': 'GET', 'url': 'https://app.example.test/admin'},
         {'evidence_id': ev_http.id, 'status': 200},
     )
+    await store.commit_passive(run_id, [ev_http, ev_cfg], [f_low, f_high], coverage=coverage)
+    await store.record_verification(run_id, verif)
     return run_id, call_id
 
 
@@ -244,8 +241,8 @@ async def test_passive_exports_byte_identical_across_fresh_stores(tmp_path: Path
             engine_version='0.1.0',
             selected_checks=['header-security'],
         )
-        await store_a.commit_passive(run_a, [ev1, ev2], [f_high, f_low])
         call_a = await store_a.record_tool_call(run_a, 'list_findings', {}, {'count': 2})
+        await store_a.commit_passive(run_a, [ev1, ev2], [f_high, f_low])
         bytes_a = await export_run_json(store_a, run_a)
 
     # Slight delay guarantees a distinct created_at timestamp alongside distinct UUID run_id / call_id.
@@ -260,8 +257,8 @@ async def test_passive_exports_byte_identical_across_fresh_stores(tmp_path: Path
             selected_checks=['header-security'],
         )
         # Commit findings in reverse order to verify export sorting normalizes order.
-        await store_b.commit_passive(run_b, [ev1, ev2], [f_low, f_high])
         call_b = await store_b.record_tool_call(run_b, 'list_findings', {}, {'count': 2})
+        await store_b.commit_passive(run_b, [ev1, ev2], [f_low, f_high])
 
     assert run_a != run_b
     assert call_a != call_b

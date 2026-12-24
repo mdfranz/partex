@@ -73,6 +73,12 @@ def _finding(*evidence: Evidence, title: str = 'Missing HSTS') -> Finding:
     )
 
 
+def _replay(run_id: str, path: str) -> HttpEvidence:
+    """Evidence as ``partex verify`` captures it."""
+    item = _http(path).model_copy(update={'source': f'capture:{run_id}:verify'})
+    return item.model_copy(update={'id': evidence_id(item)})
+
+
 def _verification(finding: Finding, verdict: str, *requests: Evidence) -> Verification:
     ids = [e.id for e in requests]
     return Verification.model_validate(
@@ -311,6 +317,77 @@ async def test_state_transitions_are_monotonic(tmp_store: RunStore, path: list[R
         assert exc.value.rule_code == 'run-state'
 
 
+@pytest.mark.parametrize('state', ['invalid', 'checks_failed', 'checks_complete', 'complete'])
+async def test_closed_run_rejects_routine_writes(tmp_store: RunStore, state: RunState):
+    run_id = await _run(tmp_store)
+    if state == 'complete':
+        await tmp_store.set_state(run_id, 'checks_complete')
+    await tmp_store.set_state(run_id, state)
+    before = await tmp_store.get_run(run_id)
+    item = _http()
+    writes: list[Callable[[], Awaitable[object]]] = [
+        lambda: tmp_store.add_evidence(run_id, item, count_request=True),
+        lambda: tmp_store.commit_findings(run_id, [_finding(item)]),
+        lambda: tmp_store.commit_passive(run_id, [item], []),
+        lambda: tmp_store.upsert_coverage(run_id, []),
+        lambda: tmp_store.set_model(run_id, 'new'),
+        lambda: tmp_store.add_requests_spent(run_id),
+        lambda: tmp_store.amend_scope(run_id, Scope(hosts=['app.example.test']), args={}, result={}),
+        lambda: tmp_store.record_tool_call(run_id, 'example', {}, {}),
+        lambda: tmp_store.add_web_research(
+            run_id,
+            query='query',
+            provider='provider',
+            model='model',
+            auth_mode='test',
+            answer='answer',
+            sources=[],
+            truncated=False,
+            audit_args={},
+        ),
+        lambda: tmp_store.record_model_usage(run_id, input_tokens=1),
+    ]
+    for write in writes:
+        with pytest.raises(StoreError) as exc:
+            await write()
+        assert exc.value.rule_code == 'run-state'
+    assert await tmp_store.get_run(run_id) == before
+    assert await tmp_store.evidence(run_id) == []
+    assert await tmp_store.findings(run_id) == []
+    assert await tmp_store.tool_calls(run_id) == []
+    assert await tmp_store.web_research(run_id) == []
+
+
+@pytest.mark.parametrize('state', ['checks_failed', 'checks_complete', 'complete'])
+async def test_closed_run_accepts_counted_verification_capture(tmp_store: RunStore, state: RunState):
+    run_id = await _run(tmp_store)
+    original = _http()
+    finding = _finding(original)
+    await tmp_store.add_evidence(run_id, original)
+    await tmp_store.commit_findings(run_id, [finding])
+    if state == 'complete':
+        await tmp_store.set_state(run_id, 'checks_complete')
+    await tmp_store.set_state(run_id, state)
+    replay = _replay(run_id, '/replay')
+    with pytest.raises(StoreError) as exc:
+        await tmp_store.add_evidence(run_id, replay)
+    assert exc.value.rule_code == 'run-state'
+    other = _http('/not-a-replay')
+    with pytest.raises(StoreError) as exc:
+        await tmp_store.record_verification(run_id, _verification(finding, 'confirmed', other), [other])
+    assert exc.value.rule_code == 'run-state'
+    assert await tmp_store.get_evidence(run_id, other.id) is None
+    assert await tmp_store.verifications(run_id) == []
+
+    assert await tmp_store.add_evidence(run_id, replay, count_request=True)
+    assert (await tmp_store.get_run(run_id)).requests_spent == 1
+
+    verification = _verification(finding, 'confirmed', replay)
+    await tmp_store.record_verification(run_id, verification, [replay])
+    assert await tmp_store.verifications(run_id) == [verification]
+    assert await tmp_store.evidence(run_id) == [original, replay]
+
+
 async def test_failure_state_records_error(tmp_store: RunStore):
     run_id = await _run(tmp_store)
     assert (await tmp_store.get_run(run_id)).ended_at is None
@@ -501,7 +578,7 @@ async def test_add_evidence_can_count_its_request_in_the_same_transaction(tmp_st
 )
 async def test_record_verification_transitions_status(tmp_store: RunStore, verdict: str, status: str):
     run_id = await _run(tmp_store)
-    item, poc = _http('/'), _http('/poc')
+    item, poc = _http('/'), _replay(run_id, '/poc')
     finding = _finding(item)
     await tmp_store.add_evidence(run_id, item)
     await tmp_store.commit_findings(run_id, [finding])
@@ -541,6 +618,12 @@ async def test_verification_failures_leave_finding_untouched(tmp_store: RunStore
         await tmp_store.record_verification(run_id, _verification(finding, 'confirmed', _http('/missing')))
     assert exc.value.rule_code == 'dangling-evidence'
 
+    unrelated = _http('/unrelated')
+    with pytest.raises(StoreError) as exc:
+        await tmp_store.record_verification(run_id, _verification(finding, 'confirmed', item), [unrelated])
+    assert exc.value.rule_code == 'dangling-evidence'
+    assert await tmp_store.get_evidence(run_id, unrelated.id) is None
+
     ghost = _verification(finding, 'confirmed', item).model_copy(update={'finding_id': 'fn_ghost'})
     with pytest.raises(StoreError) as exc:
         await tmp_store.record_verification(run_id, ghost)
@@ -549,6 +632,110 @@ async def test_verification_failures_leave_finding_untouched(tmp_store: RunStore
     stored = await tmp_store.get_finding(run_id, finding.id)
     assert stored is not None and stored.status == 'reported'
     assert await tmp_store.verifications(run_id) == []
+
+
+def _ssrf_log(run_id: str, *, format_name: str = 'ssrf-log', source: str | None = None) -> ConfigEvidence:
+    item = ConfigEvidence(
+        id='',
+        source=f'operator-log:{run_id}:backend.log' if source is None else source,
+        config=ConfigExcerpt(path='ssrf-log/ptx_ssrf_abc.log', format=format_name, content='hit ptx_ssrf_abc'),
+    )
+    return item.model_copy(update={'id': evidence_id(item)})
+
+
+def _ssrf_finding(evidence_ids: list[str], *, check_id: str = 'ssrf-lead') -> Finding:
+    title = 'Operator-confirmed server-side request (SSRF)'
+    return Finding(
+        id=finding_id(check_id, 'ssrf:GET /preview?url=', title, evidence_ids),
+        check_id=check_id,
+        check_version='1.0',
+        severity='medium',
+        subject='ssrf:GET /preview?url=',
+        title=title,
+        description='confirmed',
+        evidence_ids=evidence_ids,
+        remediation='validate',
+        status='reported',
+    )
+
+
+def _ssrf_coverage(
+    evidence_ids: list[str],
+    *,
+    risk_area: str = 'ssrf-lead',
+    outcome: str = 'reported',
+) -> CoverageEntry:
+    return CoverageEntry.model_validate(
+        {
+            'surface': 'GET https://app.example.test/preview (url, loopback-http)',
+            'risk_area': risk_area,
+            'outcome': outcome,
+            'source': 'check_observed',
+            'evidence_ids': evidence_ids,
+            'reason': 'confirmed',
+        }
+    )
+
+
+@pytest.mark.parametrize('state', ['checks_failed', 'checks_complete', 'complete'])
+async def test_closed_run_accepts_ssrf_confirmation_and_rejects_misuse(tmp_store: RunStore, state: RunState):
+    run_id = await _run(tmp_store, selected_checks=['ssrf-lead'])
+    outer = _http('/preview')
+    await tmp_store.add_evidence(run_id, outer)
+    if state == 'complete':
+        await tmp_store.set_state(run_id, 'checks_complete')
+    await tmp_store.set_state(run_id, state)
+
+    log_ev = _ssrf_log(run_id)
+    finding = _ssrf_finding([outer.id, log_ev.id])
+    coverage = _ssrf_coverage([outer.id, log_ev.id])
+
+    # Invalid source, format, finding check_id, or coverage shape are refused with run-state and store nothing.
+    bad_calls = [
+        (_ssrf_log(run_id, source='other:source'), finding, coverage, 'run-state'),
+        (_ssrf_log(run_id, source=f'operator-log:{run_id}:'), finding, coverage, 'run-state'),
+        (_ssrf_log(run_id, format_name='openapi'), finding, coverage, 'run-state'),
+        (log_ev, _ssrf_finding([outer.id, log_ev.id], check_id='header-security'), coverage, 'run-state'),
+        (log_ev, finding, _ssrf_coverage([outer.id, log_ev.id], risk_area='header-security'), 'run-state'),
+        (log_ev, finding, _ssrf_coverage([outer.id, log_ev.id], outcome='no_issue_found'), 'run-state'),
+        (log_ev, _ssrf_finding([outer.id]), coverage, 'dangling-evidence'),
+        (log_ev, finding, _ssrf_coverage([outer.id]), 'dangling-evidence'),
+    ]
+    for bad_log, bad_finding, bad_coverage, rule in bad_calls:
+        with pytest.raises(StoreError) as exc:
+            await tmp_store.record_ssrf_confirmation(
+                run_id, log_evidence=bad_log, finding=bad_finding, coverage=bad_coverage
+            )
+        assert exc.value.rule_code == rule
+        assert await tmp_store.get_evidence(run_id, log_ev.id) is None
+        assert await tmp_store.findings(run_id) == []
+        assert await tmp_store.coverage(run_id) == []
+
+    # Valid confirmation commits log evidence, finding, and reported coverage atomically.
+    await tmp_store.record_ssrf_confirmation(run_id, log_evidence=log_ev, finding=finding, coverage=coverage)
+    assert await tmp_store.get_evidence(run_id, log_ev.id) == log_ev
+    assert await tmp_store.findings(run_id) == [finding]
+    assert await tmp_store.coverage(run_id) == [coverage]
+
+
+async def test_invalid_run_rejects_ssrf_confirmation(tmp_store: RunStore):
+    run_id = await _run(tmp_store, selected_checks=['ssrf-lead'])
+    outer = _http('/preview')
+    await tmp_store.add_evidence(run_id, outer)
+    await tmp_store.set_state(run_id, 'invalid')
+
+    log_ev = _ssrf_log(run_id)
+    with pytest.raises(StoreError) as exc:
+        await tmp_store.record_ssrf_confirmation(
+            run_id,
+            log_evidence=log_ev,
+            finding=_ssrf_finding([outer.id, log_ev.id]),
+            coverage=_ssrf_coverage([outer.id, log_ev.id]),
+        )
+    assert exc.value.rule_code == 'run-state'
+    assert await tmp_store.get_evidence(run_id, log_ev.id) is None
+    assert await tmp_store.findings(run_id) == []
+    assert await tmp_store.coverage(run_id) == []
 
 
 async def test_no_verification_on_invalid_run(tmp_store: RunStore):
