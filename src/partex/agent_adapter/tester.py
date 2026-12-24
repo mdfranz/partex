@@ -111,8 +111,7 @@ share the ``credential-missing`` cause while the fabricated name keeps changing.
 
 HANDOFF_NUDGE = (
     'Stop retrying credentials and hand off to the operator: several credential attempts in a row have been refused '
-    'with nothing sent. Per login-flow-discovery, report what you found and let the operator supply a credential '
-    '(/cred set PARTEX_CRED_<NAME>) or decide how to proceed; do not invent more {{cred:...}} names.'
+    'with nothing sent. Per login-flow-discovery, report what you found and let the operator decide how to proceed.'
 )
 
 
@@ -131,10 +130,6 @@ class LoginGuard:
     def reset(self) -> None:
         """A request got far enough to send, so the refusal streak is broken."""
         self.credential_refusals = 0
-
-    def refusal_message(self, reason: str) -> str:
-        """*reason* alone until the streak crosses the threshold, then *reason* plus the hand-off directive."""
-        return f'{reason} {HANDOFF_NUDGE}' if self.credential_refusals >= MAX_CREDENTIAL_REFUSALS else reason
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -160,6 +155,20 @@ class TesterDeps(ReviewDeps):
 
 async def _audit(ctx: RunContext[TesterDeps], tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
     await ctx.deps.store.record_tool_call(ctx.deps.run_id, tool, args, result)
+
+
+async def _credential_refusal(
+    ctx: RunContext[TesterDeps], args: dict[str, Any], reason: str, *, audit_reason: str
+) -> ToolFailed:
+    streak = ctx.deps.login_guard.record_refusal()
+    handoff = streak >= MAX_CREDENTIAL_REFUSALS
+    await _audit(
+        ctx,
+        'http_request',
+        args,
+        {'refused': 'credential', 'reason': audit_reason, 'streak': streak, 'handoff': handoff},
+    )
+    return ToolFailed(f'{reason} {HANDOFF_NUDGE}' if handoff else reason)
 
 
 async def _discovery_note(ctx: RunContext[TesterDeps]) -> str:
@@ -260,22 +269,18 @@ async def http_request(
     if has_placeholder and not session.client.credentials.names():
         # No credential is configured, so every {{cred:...}} name is doomed; say so once, clearly, instead of
         # letting the model discover it one fabricated name at a time (#370).
-        ctx.deps.login_guard.record_refusal()
         reason = (
             'no credentials are configured for this engagement, so a {{cred:...}} placeholder cannot resolve; '
             'ask the operator to run /cred set PARTEX_CRED_<NAME>. Nothing was sent.'
         )
-        await _audit(ctx, 'http_request', args, {'refused': 'credential', 'reason': 'no-credentials'})
-        raise ToolFailed(ctx.deps.login_guard.refusal_message(reason))
+        raise await _credential_refusal(ctx, args, reason, audit_reason='no-credentials')
     try:
         uses, revisions = (
             preview_credentials(session.client, url, headers=headers, body=body) if has_placeholder else ((), {})
         )
     except PartexError as exc:
         reason = str(exc)
-        ctx.deps.login_guard.record_refusal()
-        await _audit(ctx, 'http_request', args, {'refused': 'credential', 'reason': reason})
-        raise ToolFailed(ctx.deps.login_guard.refusal_message(reason)) from exc
+        raise await _credential_refusal(ctx, args, reason, audit_reason=reason) from exc
     if verb not in SAFE_METHODS or uses:
         await _approve_write(ctx, verb, url, headers, body, args, secrets, credentials=uses)
     try:

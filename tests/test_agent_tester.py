@@ -292,20 +292,33 @@ async def test_empty_credential_store_fails_fast_then_hands_off(
 ) -> None:
     """With no credential configured, a ``{{cred:...}}`` placeholder is refused with nothing sent; after
     ``MAX_CREDENTIAL_REFUSALS`` in a row the refusal escalates to an operator hand-off (#370)."""
-    placeholder = (
-        'http_request',
-        {'method': 'GET', 'path': '/', 'headers': {'Authorization': '{{cred:PARTEX_CRED_SESSION}}'}},
-    )
+    calls = [
+        (
+            'http_request',
+            {'method': 'GET', 'path': '/', 'headers': {'Authorization': '{{cred:PARTEX_CRED_' + str(i) + '}}'}},
+        )
+        for i in range(MAX_CREDENTIAL_REFUSALS)
+    ]
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
         assert session.client.credentials.names() == ()
         before = list(target_app.requests)
-        result = await drive(session, tmp_store, [placeholder] * MAX_CREDENTIAL_REFUSALS)
+        result = await drive(session, tmp_store, calls)
         returns = [str(part.content) for part in tool_returns(result.all_messages())]
+        audit_calls = await tmp_store.tool_calls(session.run_id)
         assert target_app.requests == before  # nothing reached the wire
     assert len(returns) == MAX_CREDENTIAL_REFUSALS
     assert all('no credentials are configured' in text for text in returns)
-    assert HANDOFF_NUDGE not in returns[0]  # the first refusal just explains the fix
+    assert all(HANDOFF_NUDGE not in text for text in returns[:-1])
     assert HANDOFF_NUDGE in returns[-1]  # the streak crosses the threshold and hands off
+    assert [call.result for call in audit_calls] == [
+        {
+            'refused': 'credential',
+            'reason': 'no-credentials',
+            'streak': streak,
+            'handoff': streak == MAX_CREDENTIAL_REFUSALS,
+        }
+        for streak in range(1, MAX_CREDENTIAL_REFUSALS + 1)
+    ]
 
 
 async def test_a_successful_send_resets_the_credential_refusal_streak(
