@@ -196,3 +196,42 @@ async def test_shipped_skill_session_runs_through_persisted_coverage(tmp_store: 
         by_surface['GET /api/v2/users/me']['evidence_ids']
         and set(by_surface['GET /api/v2/users/me']['evidence_ids']) <= evidence_ids
     )
+
+
+def test_login_flow_discovery_covers_human_required_and_transport_handoff() -> None:
+    """Data-only playbook classifies human-required logins (#371) and confirms session transport (#375)."""
+    registry = build_registry()
+    skill = registry.skills['login-flow-discovery']
+    assert skill.modes == ('passive', 'active')
+    assert [d for d in registry.diagnostics if d.skill == 'login-flow-discovery'] == []
+    text = skill_text(skill)
+    lower = text.lower()
+    # Preserves numbered sections referenced elsewhere and #376 placeholder wording.
+    assert '## 1. Trace the flow before any `POST`' in text
+    assert '## Human-required login' in text
+    assert '## 2. Carry the session explicitly' in text
+    assert '## 3. Verify once, then stop' in text
+    assert '/cred set PARTEX_CRED_<NAME>' in text
+    assert '{{cred:PARTEX_CRED_<NAME>}}' in text
+    assert '{{cred:NAME}}' not in text
+    # #371: human-required gates and pre-authenticated handoff without login POST loops.
+    assert 'one-time code' in lower
+    assert 'captcha' in lower
+    assert 'stop and hand off before sending login `post`s' in lower
+    assert 'PARTEX_CRED_SESSION' in text
+    assert 'PARTEX_CRED_BEARER' in text
+    assert 'redacted from the model' in lower
+    # #379 review: a bare 401 does not establish the transport, Bearer has one credential name,
+    # and an explicit Cookie header replaces the session's other cookies.
+    assert 'client code is the' in lower and 'deciding evidence' in lower
+    assert 'does not establish either' in text
+    assert 'or `PARTEX_CRED_SESSION`' not in text
+    # After #381 the client sends the session's cookies with a supplied one, so the skill no longer
+    # makes the agent list every cookie by hand.
+    assert 'are sent with it' in lower
+    assert 'replaces the session' not in lower
+    # #375: confirm cookie vs Authorization: Bearer from client code / 401 and stick to it.
+    assert 'Authorization: Bearer' in text
+    assert '401' in text
+    assert 'stick to the confirmed transport' in lower
+    assert 'do not revert to' in lower and 'guessing cookie names' in lower

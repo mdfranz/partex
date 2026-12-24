@@ -26,7 +26,13 @@ from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.models import ArtifactEvidence, Evidence, HttpEvidence, get_all, get_header, redact
 from partex.storage import RunStore
-from partex.target import DEFAULT_SOURCE, RequestBudget, ScopedHttpClient, TokenBucket
+from partex.target import (
+    DEFAULT_SOURCE,
+    RequestBudget,
+    ScopedHttpClient,
+    TokenBucket,
+    preview_request_headers,
+)
 from partex.telemetry import configure_telemetry, resolve_log_path
 
 pytest_plugins = ['plugins.target_server']
@@ -160,6 +166,7 @@ def test_no_bypass_api() -> None:
     """The only send paths are request/follow_redirect — no escape hatch (set_scope only ever extends, #64;
     set_method_policy and set_request_budget are the audited operator paths that amend the method policy and
         max_requests, #306/#319)."""
+    # credential_tally (#372) only reads two counters; it cannot send anything.
     public = {
         name
         for name in dir(ScopedHttpClient)
@@ -167,6 +174,7 @@ def test_no_bypass_api() -> None:
     }
     assert public == {
         'aclose',
+        'credential_tally',
         'download_asset',
         'follow_redirect',
         'request',
@@ -1126,6 +1134,86 @@ async def test_cookies_stay_with_the_hostname_that_set_them_despite_dns_pinning(
     assert get_header(redacted.http.request.headers, 'cookie') == 'sid=<redacted>'
 
 
+async def test_explicit_cookie_header_is_sent_together_with_the_sessions_cookies() -> None:
+    """#381: a supplied session cookie goes out with the cookies the session already holds for that host."""
+    wire: list[tuple[str, str | None]] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        wire.append((request.headers['host'], request.headers.get('cookie')))
+        headers = {'Set-Cookie': 'csrftoken=abc; Path=/'} if request.url.path == '/' else {}
+        return httpx2.Response(200, headers=headers, text='ok')
+
+    engagement = Engagement.model_validate(
+        {
+            'target': {'name': 'x', 'base_url': 'https://app.test/'},
+            'scope': {
+                'hosts': ['app.test', 'other.test'],
+                'path_prefixes': ['/'],
+                'max_rps': 64,
+                'max_requests': 9,
+            },
+            'authorization': {'attestation': 'hermetic', 'operator': 'test'},
+        }
+    )
+    captured: list[HttpEvidence] = []
+
+    async def keep(evidence: HttpEvidence) -> None:
+        captured.append(evidence)
+
+    async with ScopedHttpClient(
+        engagement,
+        resolver=lambda host: '127.0.0.1',
+        transport=httpx2.MockTransport(respond),
+        credentials=CredentialStore({'PARTEX_CRED_PW': _PASSWORD}),
+        on_capture=keep,
+    ) as client:
+        await client.request('GET', 'https://app.test/')  # the jar now holds csrftoken for app.test
+        await client.request('GET', 'https://app.test/me')
+        # A credentialed cookie: the session's cookie is sent too.
+        supplied = await client.request(
+            'GET', 'https://app.test/me', headers={'Cookie': 'session=' + '{{cred:PARTEX_CRED_PW}}'}, substitute=True
+        )
+        # The approval preview shows the same merged header, with the caller's template.
+        preview = preview_request_headers(client, 'GET', 'https://app.test/me', headers={'Cookie': 'session=xyz'})
+        assert get_header(preview, 'cookie') == 'csrftoken=abc; session=xyz'
+        # An explicitly named cookie replaces the session's cookie of the same name.
+        await client.request('GET', 'https://app.test/me', headers={'Cookie': 'csrftoken=zzz; other=1'})
+        # The session's cookies stay with the host that set them.
+        await client.request('GET', 'https://other.test/me', headers={'Cookie': 'session=xyz'})
+
+    assert wire == [
+        ('app.test', None),
+        ('app.test', 'csrftoken=abc'),
+        ('app.test', f'csrftoken=abc; session={_PASSWORD}'),
+        ('app.test', 'csrftoken=zzz; other=1'),
+        ('other.test', 'session=xyz'),
+    ]
+    # Evidence shows the cookie the caller named as its template, beside the session's other cookie,
+    # and never the credential value; the whole header is marked as a secret field.
+    cookie_index = next(i for i, (name, _) in enumerate(supplied.http.request.headers) if name.lower() == 'cookie')
+    assert supplied.http.request.headers[cookie_index][1] == 'csrftoken=abc; session={{cred:PARTEX_CRED_PW}}'
+    assert f'$.http.request.headers[{cookie_index}][1]' in supplied.secret_fields
+    assert _PASSWORD not in supplied.model_dump_json()
+
+
+@pytest.mark.parametrize('value', ['', ';'])
+async def test_cookie_header_naming_no_cookie_is_recorded_as_empty(value: str) -> None:
+    """With no session cookie either, the sent header is empty and evidence must still be recorded (#381)."""
+    engagement = Engagement.model_validate(
+        {
+            'target': {'name': 'x', 'base_url': 'https://app.test/'},
+            'scope': {'hosts': ['app.test'], 'path_prefixes': ['/'], 'max_rps': 64, 'max_requests': 9},
+            'authorization': {'attestation': 'hermetic', 'operator': 'test'},
+        }
+    )
+    transport = httpx2.MockTransport(lambda request: httpx2.Response(200, text='ok'))
+
+    async with ScopedHttpClient(engagement, resolver=lambda host: '127.0.0.1', transport=transport) as client:
+        evidence = await client.request('GET', 'https://app.test/', headers={'Cookie': value})
+
+    assert get_header(evidence.http.request.headers, 'cookie') == ''
+
+
 async def test_follow_redirect_uses_rotated_jar_cookies_and_strips_cross_origin_credentials() -> None:
     """Redirect follow lets the jar supply updated/domain-scoped cookies and strips cross-origin Authorization."""
     wire: list[tuple[str, str, str | None, str | None, str | None]] = []
@@ -1185,6 +1273,25 @@ async def test_follow_redirect_uses_rotated_jar_cookies_and_strips_cross_origin_
         ('app.test', '/jump', 'sid=authed', 'Bearer role-a', None),
         ('other.test', '/land', None, None, None),
     ]
+
+
+async def test_credential_tally_counts_credentialed_requests_and_target_refusals() -> None:
+    """#372: a request whose template carried a credential is counted once, and again when the target refuses it."""
+    statuses = iter((401, 200, 403))
+    refused_then_ok = httpx2.MockTransport(lambda request: httpx2.Response(next(statuses), text='response'))
+    header = {'Authorization': 'Bearer {{cred:PARTEX_CRED_PW}}'}
+
+    async with ScopedHttpClient(
+        _cred_engagement(),
+        resolver=lambda host: '127.0.0.1',
+        transport=refused_then_ok,
+        credentials=CredentialStore({'PARTEX_CRED_PW': 'fixture-password-value'}),
+    ) as client:
+        assert client.credential_tally() == (0, 0)
+        await client.request('GET', 'http://app.test/me', headers=header, substitute=True)  # 401
+        assert client.credential_tally() == (1, 1)
+        await client.request('GET', 'http://app.test/me', headers=header, substitute=True)  # 200
+        assert client.credential_tally() == (2, 1)
 
 
 # ── {{cred:NAME}} substitution and redaction (#183) ───────────────────────────

@@ -47,4 +47,7 @@ CWE-601, CWE-918 (full citations and URLs in `docs/skills/api-inventory.md`).
 - Treat `no-auth-declared` as a spec-level signal — verify whether endpoints actually enforce
   authentication at runtime before escalating severity.
 - Follow up `ssrf-or-open-redirect` coverage leads only under explicit operator direction and within
-  engagement scope.
+  engagement scope. Load [skills/ssrf](../ssrf/SKILL.md) for the SSRF/open-redirect boundary, safe GET
+  candidate planner, independent callback authorization preflight, and callback-evidence requirements.
+  Its #196 implementation sends nothing; active SSRF confirmation belongs to #365 and response-only
+  open redirect to #366.

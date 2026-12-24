@@ -1,22 +1,27 @@
 """Operator approval for state-changing requests (#65, PLAN §4.2 / #119).
 
-Hermetic: a scripted model drives the real tester tools against the loopback fixture server (which logs every
-request it receives, so "nothing was sent" is asserted at the socket), and approvals come from a fake asker
-standing in for the operator's terminal picker.
+Hermetic: a scripted model drives the real tester tools against a loopback fixture or send stub. Most tests
+use a fake asker. The terminal smoke test feeds keys to the real Pax picker.
 """
 
 import inspect
 import json
 from collections.abc import AsyncIterator
+from contextlib import nullcontext
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
+from prompt_toolkit.input import create_pipe_input
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai_harness.ask_user import AskUserAnswer, AskUserResponse
+from rich.console import Console
 
 from partex.agent_adapter import TesterDeps, build_tester_agent
 from partex.agent_adapter.approval import (
@@ -158,13 +163,48 @@ async def test_an_approved_write_is_sent_counted_and_audited(
         f'{target_server.base_url}/api/orders',
         '{"sku": "A-1"}',
     )
+    assert 'headers:' not in action.describe()
 
     run = await tmp_store.get_run(run_id)
     assert run.write_requests_spent == 1 and run.requests_spent == len(target_server.requests)
     (approval,) = await _calls(tmp_store, run_id, 'write_approval')
     assert approval.result == {'decision': 'approve', 'source': 'operator', 'reason': None}
+    assert approval.args['header_names'] == []
     assert approval.args['body_sha256'] and approval.args['body_chars'] == 14
     assert 'A-1' not in json.dumps(approval.args)  # the audit row never holds the body
+
+
+async def test_session_cookie_appears_by_header_name_in_approval_and_request_audits(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    operator = FakeOperator(Decision('approve', 'operator'))
+    marker = 'fixture-session-cookie'
+    batch = (
+        'http_request_batch',
+        {
+            'requests': [
+                {'method': 'GET', 'path': '/api/x'},
+                {'method': 'GET', 'path': '/api/y', 'headers': {'cookie': 'override=fixture-override'}},
+            ]
+        },
+    )
+    async with live_session(_engagement_dir(tmp_path, target_server, **WRITES), tmp_store, authorized=True) as session:
+        await session.request('GET', f'{target_server.base_url}/set-cookie?value={marker}')
+        write_result, batch_result = await _drive(session, tmp_store, WriteGate(ask=operator), [POST_ORDER, batch])
+        run_id = session.run_id
+
+    assert write_result.outcome != 'failed' and batch_result.outcome != 'failed'
+    assert _writes(target_server)[0]['cookie_header'] == f'role_marker={marker}'
+    (action,) = operator.asked
+    prompt = action.describe()
+    assert 'headers: Cookie' in prompt.splitlines()
+    (approval,) = await _calls(tmp_store, run_id, 'write_approval')
+    (request,) = await _calls(tmp_store, run_id, 'http_request')
+    (batch_audit,) = await _calls(tmp_store, run_id, 'http_request_batch')
+    assert approval.args['header_names'] == request.args['header_names'] == ['Cookie']
+    assert [item['header_names'] for item in batch_audit.args['requests']] == [['Cookie'], ['cookie']]
+    audit = prompt + json.dumps([call.args for call in (approval, request, batch_audit)])
+    assert marker not in audit and 'fixture-override' not in audit
 
 
 async def test_a_denied_write_sends_nothing_and_tells_the_model_why(
@@ -415,7 +455,7 @@ async def test_approved_write_scrubs_url_secret_everywhere_but_sends_real_url(
     # Every persisted tool_calls row (write_approval + http_request) redacted the URL.
     all_calls = await tmp_store.tool_calls(run_id)
     assert all_calls
-    for row in all_calls:
+    for row in (call for call in all_calls if call.tool in ('write_approval', 'http_request')):
         dumped = json.dumps(row.args) + json.dumps(row.result)
         assert secret not in dumped, f'{row.tool} leaked secret: {dumped}'
         assert '<redacted>' in json.dumps(row.args)
@@ -445,15 +485,73 @@ def test_only_an_explicit_approve_option_approves(response: AskUserResponse, exp
 
 
 def test_terminal_asker_matches_the_pinned_pax_answerer_api() -> None:
-    """``terminal_asker`` subclasses ``TerminalAnswerer`` and calls its private ``_ask``; check both still exist."""
+    """``terminal_asker`` subclasses ``TerminalAnswerer`` and calls its private ``_answer``; check both still exist."""
     from pydantic_ai_pax.builtin_plugins.ask_user_menu import (
         TerminalAnswerer,
     )
 
-    ask = vars(TerminalAnswerer).get('_ask')
-    assert ask is not None, 'TerminalAnswerer._ask is gone; terminal_asker needs a new way to show a held write'
-    assert {'request', 'held'} <= set(inspect.signature(ask).parameters)
+    answer = vars(TerminalAnswerer).get('_answer')
+    assert answer is not None, 'TerminalAnswerer._answer is gone; terminal_asker needs a new way to show a held write'
+    assert {'request', 'approval', 'held'} <= set(inspect.signature(answer).parameters)
     assert {'full_screen', 'console'} <= set(inspect.signature(TerminalAnswerer.__init__).parameters)
+
+
+async def test_terminal_asker_reopens_a_picker_closed_unanswered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_ask`` returns ``None`` when a focus switch closes the picker; the write is asked again, not decided."""
+    from pydantic_ai_pax.builtin_plugins.ask_user_menu import (
+        TerminalAnswerer,
+    )
+
+    responses = [None, AskUserResponse(answers=(AskUserAnswer(header='Approve write?', selected=(DENY,)),))]
+
+    async def fake_ask(self: Any, request: Any, *, held: Any = None) -> AskUserResponse | None:
+        return responses.pop(0)
+
+    monkeypatch.setattr(TerminalAnswerer, '_ask', fake_ask)
+    ask = terminal_asker(_Host(True))
+    action = WriteAction.build('POST', 'https://app.test/api/orders', [], None, [])
+    assert await ask(action) == Decision('deny', 'operator', None)
+    assert not responses
+
+
+@pytest.mark.parametrize(
+    ('key', 'reason'),
+    [
+        pytest.param('\x1b', 'the operator dismissed the approval question', id='escape'),
+        pytest.param('3', None, id='deny'),
+    ],
+)
+async def test_terminal_picker_blocks_a_write_when_cancelled_or_denied(
+    tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch, key: str, reason: str | None
+) -> None:
+    output = StringIO()
+    host = SimpleNamespace(
+        console=Console(file=output, force_terminal=True, width=120, height=32), full_screen=nullcontext
+    )
+    target = SimpleNamespace(base_url='http://127.0.0.1:8765', port=8765)
+    send = AsyncMock(side_effect=AssertionError('a refused write reached the send boundary'))
+    monkeypatch.setattr(LiveSession, 'request', send)
+
+    with create_pipe_input() as keyboard:
+        monkeypatch.setattr('pydantic_ai_pax.ui.prompt.question_input.create_input', lambda: keyboard)
+        keyboard.send_text(key)
+        gate = WriteGate(ask=terminal_asker(host))
+        async with live_session(
+            _engagement_dir(tmp_path, target, **WRITES), tmp_store, authorized=True, initial_pass=False
+        ) as session:
+            with anyio.fail_after(5):
+                (failed,) = await _drive(session, tmp_store, gate, [POST_ORDER])
+            (approval,) = await _calls(tmp_store, session.run_id, 'write_approval')
+
+    assert 'Approve write?' in output.getvalue()
+    assert '3. Deny' in output.getvalue()
+    assert failed.outcome == 'failed'
+    expected = f'POST {target.base_url}/api/orders was not approved, so nothing was sent.'
+    if reason is not None:
+        expected += f" The operator's reason: {reason}"
+    assert failed.content == expected
+    assert approval.result == {'decision': 'deny', 'source': 'operator', 'reason': reason}
+    send.assert_not_called()
 
 
 # ── the /scope plugin binds the terminal picker only when there is a terminal ──

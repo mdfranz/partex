@@ -193,7 +193,8 @@ the root where they already are:
       version_disclosure.py  # version-disclosure (active probe + verify_recipe)
     har.py                 # import-har: HAR file -> passive bundle, scope-filtered (M3)
     nmap.py                # nmap -oX scan output -> authorized-URL-list entries (skip report + sha256; #215)
-    browser.py             # M7 browser capture harness (Playwright; sanctioned socket exception)
+    browser.py             # M7 browser capture harness (Playwright through the locked harness
+                           # library, which launches the browser; sanctioned socket exception)
     target.py              # scoped HTTP client (the only engine socket-opening module), capture
                            #   (httpx2, follow_redirects=False, pinned resolver + SNI)
     verify.py              # verification runner: minimal PoC replay, verdict, evidence

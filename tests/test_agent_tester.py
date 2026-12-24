@@ -14,30 +14,44 @@ from typing import Any, cast
 import anyio
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
+from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai_harness.detect_loops import LoopNudgePart
+from rich.console import Console
 
 from partex import engine, target
 from partex.agent_adapter import CHAT_SETTINGS, TesterDeps, build_tester_agent, run_agent
 from partex.agent_adapter.scope_plugin import ScopeControl, ScopePlugin, current_control
+from partex.agent_adapter.skills import skill_text
 from partex.agent_adapter.tester import (
     BATCH_MAX_ITEMS,
     CODE_MODE_TOOLS,
+    HANDOFF_NUDGE,
+    MAX_CREDENTIAL_REFUSALS,
     MODEL_BODY_CHARS,
     TESTER_INSTRUCTIONS,
     TESTER_TOOLS,
     _authorized_urls,
     _requests_used,
 )
-from partex.agent_adapter.tools import REVIEWER_TOOLS
+from partex.agent_adapter.tools import REVIEWER_TOOLS, ReviewDeps
+from partex.credentials import CredentialStore
 from partex.engine import LiveSession, LiveSessionRefused, live_session
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.export import export_run_data
 from partex.models import REDACTED, Scope
 from partex.operator_export import render_markdown_report
+from partex.registry import build_registry
 from partex.storage import MAX_REPORT_BYTES, RunStore, artifact_dir, run_reports_dir
 
 _TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
@@ -171,6 +185,66 @@ async def test_error_inside_session_marks_the_run_failed(tmp_store: RunStore, tm
     assert await tmp_store.evidence(run_id)  # the baseline captured before the failure survives
 
 
+async def _captured_session_instructions(session: LiveSession, store: RunStore) -> str:
+    """The tester instructions handed to the model for this session as it stands right now."""
+    seen: dict[str, str] = {}
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen['instructions'] = info.instructions or ''
+        return ModelResponse(parts=[TextPart('done')])
+
+    agent: Agent[TesterDeps, str] = build_tester_agent('test')
+    tester_deps = TesterDeps(run_id=session.run_id, reader=store, session=session, store=store)
+    await agent.run('go', deps=tester_deps, model=streaming(respond))
+    return seen['instructions']
+
+
+async def test_session_prompt_tells_the_agent_when_nothing_can_authenticate(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#372: with no credential to use, the agent is told to hand off instead of trying to log in."""
+    handoff = 'No credentials are configured for this engagement, so authenticated surfaces cannot be tested'
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        before = await _captured_session_instructions(session, tmp_store)
+        assert handoff in before
+        assert '/cred set PARTEX_CRED_<NAME>' in before
+
+        # Once the operator supplies a credential, the advisory leaves the prompt on the next turn.
+        session.client.credentials.set('PARTEX_CRED_SESSION', 'fixture-session-value')
+        after = await _captured_session_instructions(session, tmp_store)
+        assert handoff not in after
+        assert 'fixture-session-value' not in after
+
+
+async def test_session_records_its_credentialed_request_tally(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#372: the run keeps a count of credentialed requests and how many the target refused, names only."""
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        session.client.credentials.set('PARTEX_CRED_SESSION', 'fixture-session-value')
+        await session.request(
+            'GET',
+            f'{target_app.base_url}/',
+            headers={'Authorization': 'Bearer {{cred:PARTEX_CRED_SESSION}}'},
+            substitute=True,
+        )
+    run_id = session.run_id
+    rows = [call for call in await tmp_store.tool_calls(run_id) if call.tool == 'credential_tally']
+    assert len(rows) == 1
+    assert rows[0].args == {'credentialed_requests': 1}
+    assert rows[0].result == {'refused_by_target': 0}
+
+    markdown = render_markdown_report(await export_run_data(tmp_store, run_id), run_id)
+    assert 'Credentialed requests sent: 1; of those refused by the target (401/403): 0.' in markdown
+    assert 'fixture-session-value' not in markdown
+
+    # A session that sent no credentialed request writes no tally row.
+    (tmp_path / 'quiet').mkdir()
+    async with live_session(engagement(tmp_path / 'quiet', target_app), tmp_store, authorized=True) as quiet:
+        quiet_run = quiet.run_id
+    assert not [call for call in await tmp_store.tool_calls(quiet_run) if call.tool == 'credential_tally']
+
+
 async def test_run_check_commits_passive_findings_once(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
         first = await session.run_check('header-security')
@@ -181,6 +255,39 @@ async def test_run_check_commits_passive_findings_once(tmp_store: RunStore, tmp_
         assert all(set(f.evidence_ids) <= {e.id for e in session.captured} for f in stored)
         with pytest.raises(engine.CheckSelectionError, match='available'):
             await session.run_check('nope')
+
+
+# ── session prompt shows the method policy (#374) ────────────────────────────
+
+
+async def _instructions_given_to_model(session: LiveSession, store: RunStore) -> str:
+    """The instructions the tester agent hands the model for this session, right now."""
+    seen: dict[str, str] = {}
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen['instructions'] = info.instructions or ''
+        return ModelResponse(parts=[TextPart('done')])
+
+    agent: Agent[TesterDeps, str] = build_tester_agent('test')
+    tester_deps = TesterDeps(run_id=session.run_id, reader=store, session=session, store=store)
+    await agent.run('go', deps=tester_deps, model=streaming(respond))
+    return seen['instructions']
+
+
+async def test_session_prompt_shows_the_method_policy(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        read_only = await _instructions_given_to_model(session, tmp_store)
+        assert 'methods GET, HEAD, OPTIONS (no write requests authorized)' in read_only
+        assert 'write requests used' not in read_only
+        assert 'refused until the operator changes the method policy (/method)' in read_only
+
+        # The operator amends the policy: the next turn's prompt follows it, with the write budget.
+        policy = session.engagement.scope.model_copy(
+            update={'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'], 'max_write_requests': 5}
+        )
+        await session.amend_method_policy(policy, confirmed_by='test')
+        after = await _instructions_given_to_model(session, tmp_store)
+        assert 'methods GET, HEAD, OPTIONS, POST; write requests used 0 of 5' in after
 
 
 # ── tester tools ──────────────────────────────────────────────────────────────
@@ -235,6 +342,62 @@ async def test_budget_exhaustion_fails_the_tool(tmp_store: RunStore, tmp_path: P
         result = await drive(session, tmp_store, [('http_request', {'method': 'GET', 'path': '/robots.txt'})])
         (failed,) = tool_returns(result.all_messages())
         assert 'budget' in str(failed.content)
+
+
+# ── credential-refusal guard: stop a model that keeps fabricating {{cred:...}} names (#370) ──────────
+
+
+async def test_empty_credential_store_fails_fast_then_hands_off(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """With no credential configured, a ``{{cred:...}}`` placeholder is refused with nothing sent; after
+    ``MAX_CREDENTIAL_REFUSALS`` in a row the refusal escalates to an operator hand-off (#370)."""
+    calls = [
+        (
+            'http_request',
+            {'method': 'GET', 'path': '/', 'headers': {'Authorization': '{{cred:PARTEX_CRED_' + str(i) + '}}'}},
+        )
+        for i in range(MAX_CREDENTIAL_REFUSALS)
+    ]
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        assert session.client.credentials.names() == ()
+        before = list(target_app.requests)
+        result = await drive(session, tmp_store, calls)
+        returns = [str(part.content) for part in tool_returns(result.all_messages())]
+        audit_calls = await tmp_store.tool_calls(session.run_id)
+        assert target_app.requests == before  # nothing reached the wire
+    assert len(returns) == MAX_CREDENTIAL_REFUSALS
+    assert all('no credentials are configured' in text for text in returns)
+    assert all(HANDOFF_NUDGE not in text for text in returns[:-1])
+    assert HANDOFF_NUDGE in returns[-1]  # the streak crosses the threshold and hands off
+    assert [call.result for call in audit_calls] == [
+        {
+            'refused': 'credential',
+            'reason': 'no-credentials',
+            'streak': streak,
+            'handoff': streak == MAX_CREDENTIAL_REFUSALS,
+        }
+        for streak in range(1, MAX_CREDENTIAL_REFUSALS + 1)
+    ]
+
+
+async def test_a_successful_send_resets_the_credential_refusal_streak(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """An unknown ``{{cred:...}}`` name is refused and counted, but a request that actually sends breaks the streak,
+    so the hand-off nudge does not fire while the model is still making progress (#370)."""
+    bad = ('http_request', {'method': 'GET', 'path': '/', 'headers': {'Authorization': '{{cred:PARTEX_CRED_NOPE}}'}})
+    good = ('http_request', {'method': 'GET', 'path': '/robots.txt'})
+    calls = [bad] * (MAX_CREDENTIAL_REFUSALS - 1) + [good] + [bad] * (MAX_CREDENTIAL_REFUSALS - 1)
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        session.client.credentials.set('PARTEX_CRED_TOKEN', 'a-real-token-value')  # store non-empty: the generic path
+        result = await drive(session, tmp_store, calls)
+        returns = [str(part.content) for part in tool_returns(result.all_messages())]
+    refusals = [text for text in returns if 'unknown credential' in text]
+    assert len(refusals) == 2 * (MAX_CREDENTIAL_REFUSALS - 1)  # every bad name refused, with nothing sent
+    assert all('no credentials are configured' not in text for text in refusals)  # store is not empty
+    assert any('http_exchange' in text for text in returns)  # the good request sent
+    assert all(HANDOFF_NUDGE not in text for text in returns)  # the mid-streak success keeps it below the threshold
 
 
 async def test_run_check_tool_and_unknown_check_retry(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
@@ -364,6 +527,74 @@ async def test_run_agent_opens_pax_on_a_live_session(
     assert call['deps'].run_id == run_id
     async with await RunStore.open(db) as store:
         assert (await store.get_run(run_id)).state == 'checks_complete'
+
+
+@pytest.mark.parametrize(('briefing', 'explicit_checks'), [(True, False), (False, False), (True, True)])
+async def test_run_agent_with_from_controls_initial_pass_and_briefing(
+    tmp_path: Path,
+    target_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    briefing: bool,
+    explicit_checks: bool,
+) -> None:
+    import partex.agent_adapter
+
+    path = engagement(tmp_path, target_app, urls=[target_app.base_url + '/', target_app.base_url + '/api/items'])
+    db = tmp_path / 'partex.db'
+    async with await RunStore.open(db) as store:
+        async with live_session(path, store, authorized=True, checks=('version-disclosure',)) as earlier:
+            prior_id = earlier.run_id
+        prior = await store.get_run(prior_id)
+        prior_findings = await store.findings(prior_id)
+        prior_coverage = await store.coverage(prior_id)
+        assert prior_findings and prior_coverage
+    assert target_app.requests
+    target_app.requests.clear()
+
+    briefed: list[str] = []
+
+    async def fake_brief(
+        model: Model | str, deps: ReviewDeps, console: Console, *, model_settings: ModelSettings | None = None
+    ) -> str:
+        briefed.append(deps.run_id)
+        if not explicit_checks:
+            assert await deps.reader.findings(deps.run_id) == prior_findings
+            assert await deps.reader.coverage(deps.run_id) == prior_coverage
+        return 'opening briefing'
+
+    async def fake_chat(agent: Agent[TesterDeps, str], *, deps: TesterDeps, **kwargs: Any) -> None:
+        assert deps.previous_run_id == prior_id
+        result = await agent.run(
+            'Read the previous run',
+            deps=deps,
+            model=streaming(snippet_script(["print(await list_findings(run='previous'))"])),
+        )
+        (listed,) = tool_returns(result.all_messages())
+        assert prior_findings[0].id in str(listed.content)
+
+    monkeypatch.setattr(partex.agent_adapter, 'brief', fake_brief)
+    monkeypatch.setattr(partex.agent_adapter, 'chat', fake_chat)
+    run_id = await run_agent(
+        path,
+        db,
+        TestModel(),
+        authorized=True,
+        from_run=prior_id,
+        checks=('version-disclosure',) if explicit_checks else None,
+        briefing=briefing,
+    )
+    assert run_id != prior_id
+    assert briefed == ([run_id if explicit_checks else prior_id] if briefing else [])
+    async with await RunStore.open(db) as store:
+        resumed = await store.get_run(run_id)
+        assert resumed.state == 'checks_complete'
+        assert resumed.authorized and resumed.scope_snapshot == prior.scope_snapshot
+        assert bool(resumed.requests_spent) == explicit_checks
+        assert bool(resumed.selected_checks) == explicit_checks
+        assert bool(target_app.requests) == explicit_checks
+        assert await store.get_run(prior_id) == prior
+        assert await store.findings(prior_id) == prior_findings
+        assert await store.coverage(prior_id) == prior_coverage
 
 
 async def test_run_agent_unknown_from_run_sends_nothing(tmp_path: Path, target_app: Any) -> None:
@@ -1915,3 +2146,100 @@ async def test_failed_http_request_and_download_scrub_url_secrets_from_errors(
             dumped = json.dumps(call.args) + json.dumps(call.result)
             assert secret not in dumped
             assert REDACTED in dumped
+
+
+# ── credential placeholder wording (#373) ────────────────────────────────────
+
+
+def _instruction_capturing_model(seen: dict[str, str]) -> FunctionModel:
+    """A model that records the instructions it was given, then answers 'done'."""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen['instructions'] = info.instructions or ''
+        return ModelResponse(parts=[TextPart('done')])
+
+    return streaming(respond)
+
+
+def _credential_placeholder_sites() -> list[str]:
+    """Every model-facing text that tells the agent how to write a credential placeholder."""
+    from partex.agent_adapter.tester import http_request
+
+    skill = build_registry().skills['login-flow-discovery']
+    return [http_request.__doc__ or '', skill_text(skill)]
+
+
+async def test_session_prompt_says_how_cred_set_takes_the_value(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#384: the agent must not tell the operator to type a secret on the /cred set command line."""
+    from partex.agent_adapter.tester import http_request
+
+    seen: dict[str, str] = {}
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        tester_deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
+        await agent.run('go', deps=tester_deps, model=_instruction_capturing_model(seen))
+    rule = 'takes only the name and then reads the value at a hidden prompt'
+    assert rule in seen['instructions']
+    assert 'never tell the operator to put the value on the command line' in seen['instructions']
+    assert 'takes only the name and reads the value at a hidden prompt' in ' '.join(
+        (http_request.__doc__ or '').split()
+    )
+
+
+async def test_session_prompt_shows_the_full_credential_placeholder_name(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    seen: dict[str, str] = {}
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        session.client.credentials.set('PARTEX_CRED_SESSION', 'fixture-session-value')
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        tester_deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
+        await agent.run('go', deps=tester_deps, model=_instruction_capturing_model(seen))
+    prompt = seen['instructions']
+    assert 'Credentials you may use (names only): PARTEX_CRED_SESSION' in prompt
+    assert '/cred set PARTEX_CRED_<NAME>' in prompt
+    assert '{{cred:PARTEX_CRED_<NAME>}}' in prompt
+    assert '{{cred:NAME}}' not in prompt
+    assert 'fixture-session-value' not in prompt
+
+
+@pytest.mark.parametrize('site', ['http_request docstring', 'login-flow-discovery skill'])
+def test_every_placeholder_instruction_uses_the_full_name(site: str) -> None:
+    docstring, skill = _credential_placeholder_sites()
+    text = docstring if site == 'http_request docstring' else skill
+    assert '/cred set' in text
+    assert '{{cred:PARTEX_CRED_<NAME>}}' in text
+    assert '{{cred:NAME}}' not in text
+
+
+@pytest.mark.parametrize(
+    ('placeholder', 'problem'),
+    [
+        ('not a name!', 'a placeholder must give the full name, like {{cred:PARTEX_CRED_NAME}}'),
+        ('PARTEX_CRED_SESION', 'unknown credential PARTEX_CRED_SESION; the name must be one partex holds'),
+    ],
+)
+def test_unknown_credential_error_names_the_expected_format(placeholder: str, problem: str) -> None:
+    store = CredentialStore({'PARTEX_CRED_SESSION': 'fixture-session-value'})
+    with pytest.raises(PartexError) as excinfo:
+        store.substitute(f'{{{{cred:{placeholder}}}}}', lambda value: value)
+    message = str(excinfo.value)
+    assert excinfo.value.rule_code == 'credential-missing'
+    assert problem in message
+    assert 'configured names: PARTEX_CRED_SESSION' in message
+    assert 'nothing was sent' in message
+    # A rejected name is never echoed, and no credential value ever reaches the message.
+    assert 'not a name!' not in message
+    assert 'fixture-session-value' not in message
+
+
+def test_unknown_credential_error_says_when_nothing_is_configured() -> None:
+    store = CredentialStore()
+    with pytest.raises(PartexError) as excinfo:
+        store.substitute('{{cred:PARTEX_CRED_SESSION}}', lambda value: value)
+    message = str(excinfo.value)
+    assert 'unknown credential PARTEX_CRED_SESSION' in message
+    assert 'no credentials are configured' in message
+    assert 'configured names' not in message

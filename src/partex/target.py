@@ -466,6 +466,8 @@ class ScopedHttpClient:
         # the same host before either writes the pin.
         self._pins: dict[str, str] = pins if pins is not None else {}
         self._pin_lock = anyio.Lock()
+        self._credentialed_requests = 0
+        self._credentialed_refused = 0
         # One engagement-wide budget shared by every handle bound to it (D2):
         # passing a shared RequestBudget is what makes role clients pool their
         # request/rate allowance instead of each getting a fresh one.
@@ -490,6 +492,14 @@ class ScopedHttpClient:
         """Values redacted at capture: the caller's, and everything the credential store holds right now."""
         return (*self._extra_secrets, *self.credentials.secrets())
 
+    def credential_tally(self) -> tuple[int, int]:
+        """``(credentialed requests sent, of those the target refused with ``401`` or ``403``)`` (#372).
+
+        A credentialed request is one whose template carried a ``{{cred:...}}`` placeholder that was sent.
+        A count of requests with every one refused is the "tried to authenticate, never got in" shape.
+        """
+        return self._credentialed_requests, self._credentialed_refused
+
     @property
     def budget(self) -> RequestBudget:
         """The engagement budget this client draws on (read its remaining counts; it cannot be bypassed)."""
@@ -500,11 +510,22 @@ class ScopedHttpClient:
         """Number of in-scope requests sent under this client's budget."""
         return self._budget.requests_spent
 
+    def _session_cookies(self, url: str) -> str | None:
+        """The ``Cookie`` header the session's jar alone would send to *url*, honouring each cookie's scope.
+
+        Building a request is local: nothing is sent. It is the same lookup the HTTP client applies.
+        """
+        return self._client.build_request('GET', url).headers.get('cookie')
+
     def _preview_headers(
         self, method: str, url: str, *, headers: HeaderInput | None = None, body: str | None = None
     ) -> Headers:
         """Compute the wire headers ``request()`` would send (defaults + cookie jar + *headers*) without I/O."""
         header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
+        cookie_index = next((i for i, (name, _) in enumerate(header_list) if name.lower() == 'cookie'), None)
+        if cookie_index is not None:
+            merged = merge_cookie_header(header_list[cookie_index][1], self._session_cookies(url))
+            header_list = [*header_list[:cookie_index], ('Cookie', merged or ''), *header_list[cookie_index + 1 :]]
         built = self._client.build_request(
             method.upper(), url, headers=header_list or None, content=body.encode() if body else None
         )
@@ -666,10 +687,25 @@ class ScopedHttpClient:
                 )
             header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
             wire_url, wire_headers, wire_body = url, header_list, body
+            uses_credential = False
             if substitute:  # before the budget and DNS: a refused placeholder sends and spends nothing
                 if credential_revisions is not None:
                     self.credentials.check_revisions(credential_revisions)
                 wire_url, wire_headers, wire_body = self._substitute(url, header_list, body)
+                uses_credential = any(
+                    PLACEHOLDER.search(part)
+                    for part in (url.partition('?')[2], body or '', *(value for _, value in header_list))
+                )
+            # #381: a request that names cookies sends them together with the session's cookies for this URL.
+            cookie_index = next((i for i, (name, _) in enumerate(wire_headers) if name.lower() == 'cookie'), None)
+            session_cookies = self._session_cookies(wire_url) if cookie_index is not None else None
+            if cookie_index is not None:
+                merged = merge_cookie_header(wire_headers[cookie_index][1], session_cookies)
+                wire_headers = [
+                    *wire_headers[:cookie_index],
+                    ('Cookie', merged or ''),
+                    *wire_headers[cookie_index + 1 :],
+                ]
             await self._budget.acquire(write=verb not in SAFE_METHODS)  # rule 5, plus the write budget
             await self._pin_host(url)  # rule 2: resolve once per run
             # build_request (not a bare httpx2.Request) so the client cookie jar and
@@ -690,6 +726,11 @@ class ScopedHttpClient:
                 for (_, template), (_, wire) in zip(header_list, wire_headers, strict=True)
                 if template != wire
             }
+            if cookie_index is not None:
+                # Evidence keeps the caller's template for the cookie it named and shows the session's others.
+                templates[wire_headers[cookie_index][1]] = (
+                    merge_cookie_header(header_list[cookie_index][1], session_cookies) or ''
+                )
             event.stage = 'transport'
             try:
                 response = await self._client.send(http_request, follow_redirects=False, stream=True)
@@ -706,6 +747,10 @@ class ScopedHttpClient:
                 raise PartexError(f'request to {url} failed: {scrub_secrets(str(exc), self._secrets)}') from None
             event.stage = 'capture'
             self._budget.record_send()
+            if uses_credential:  # #372: count what was sent; the status says whether the target accepted the credential
+                self._credentialed_requests += 1
+                if response.status_code in (401, 403):
+                    self._credentialed_refused += 1
             evidence = await self._capture(
                 http_request, requested_url, response, body, content, truncated, templates=templates
             )
@@ -991,6 +1036,23 @@ class ScopedHttpClient:
 
     def _carries_secret(self, text: str) -> bool:
         return carries_secret(text, self._secrets)
+
+
+def merge_cookie_header(explicit: str | None, session_cookies: str | None) -> str | None:
+    """The ``Cookie`` header sent when a request names cookies while the session already holds some (#381).
+
+    The session's cookies come first in their own order; an explicitly named cookie replaces every session
+    cookie with the same name, because the caller supplied that value on purpose; other explicit cookies
+    follow. ``None`` when there is nothing to send.
+    """
+    session_pairs = [pair.strip() for pair in (session_cookies or '').split(';') if pair.strip()]
+    explicit_pairs = [pair.strip() for pair in (explicit or '').split(';') if pair.strip()]
+    if not explicit_pairs:
+        return session_cookies if session_pairs else None
+    named = {pair.partition('=')[0] for pair in explicit_pairs}
+    kept = [pair for pair in session_pairs if pair.partition('=')[0] not in named]
+    merged = kept + explicit_pairs
+    return '; '.join(merged) if merged else None
 
 
 def preview_credentials(
