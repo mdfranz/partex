@@ -185,6 +185,39 @@ async def test_run_check_commits_passive_findings_once(tmp_store: RunStore, tmp_
             await session.run_check('nope')
 
 
+# ── session prompt shows the method policy (#374) ────────────────────────────
+
+
+async def _instructions_given_to_model(session: LiveSession, store: RunStore) -> str:
+    """The instructions the tester agent hands the model for this session, right now."""
+    seen: dict[str, str] = {}
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen['instructions'] = info.instructions or ''
+        return ModelResponse(parts=[TextPart('done')])
+
+    agent: Agent[TesterDeps, str] = build_tester_agent('test')
+    tester_deps = TesterDeps(run_id=session.run_id, reader=store, session=session, store=store)
+    await agent.run('go', deps=tester_deps, model=streaming(respond))
+    return seen['instructions']
+
+
+async def test_session_prompt_shows_the_method_policy(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        read_only = await _instructions_given_to_model(session, tmp_store)
+        assert 'methods GET, HEAD, OPTIONS (no write requests authorized)' in read_only
+        assert 'write requests used' not in read_only
+        assert 'refused until the operator changes the method policy (/method)' in read_only
+
+        # The operator amends the policy: the next turn's prompt follows it, with the write budget.
+        policy = session.engagement.scope.model_copy(
+            update={'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'], 'max_write_requests': 5}
+        )
+        await session.amend_method_policy(policy, confirmed_by='test')
+        after = await _instructions_given_to_model(session, tmp_store)
+        assert 'methods GET, HEAD, OPTIONS, POST; write requests used 0 of 5' in after
+
+
 # ── tester tools ──────────────────────────────────────────────────────────────
 
 
