@@ -1196,6 +1196,8 @@ class LiveSession:
         self.registry = registry
         self.captured: list[Evidence] = []
         self.findings: list[Finding] = []
+        self.initial_checks_ran: list[str] = []
+        self.initial_checks_skipped: list[str] = []
         self._store = store
         self._discovery_cursor = 0
         self._discovery_lock = anyio.Lock()
@@ -1618,9 +1620,15 @@ async def live_session(
                 for check in (*active, *passive):  # probes first, so passive checks also see their traffic
                     if check.applies_to(session.captured):
                         await session.run_check(check.check_id)
-                await (
-                    session.refresh_discovery()
-                )  # a baseline that is itself a spec or asset feeds discovery right away
+                        session.initial_checks_ran.append(check.check_id)
+                    else:
+                        session.initial_checks_skipped.append(check.check_id)
+                if (
+                    discovery := await session.refresh_discovery()
+                ) is not None:  # a baseline that is itself a spec or asset feeds discovery right away
+                    for check_id in discovery.checks:
+                        if check_id not in session.initial_checks_ran:
+                            session.initial_checks_ran.append(check_id)
             yield session
         except BaseException as exc:
             with anyio.CancelScope(shield=True):

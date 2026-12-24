@@ -10,9 +10,14 @@ by checks alone.
 from collections.abc import Mapping
 from typing import Any
 
+from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 
 from ..registry import SKILL_FILE, Skill, _split_frontmatter
+from ..storage import RunStore
+
+SKILL_LOAD_TOOL = 'load_skill'
+"""Audit-log tool name recorded when a live session activates a deferred skill playbook."""
 
 MAX_SKILL_CHARS = 60_000
 """Cap on one skill's loaded text (body plus references), so a huge playbook cannot flood the context."""
@@ -60,6 +65,22 @@ def usable_skills(skills: Mapping[str, Skill], checks: Mapping[str, Any]) -> lis
     ]
 
 
+class SkillCapability(Capability[Any]):
+    """Deferred skill playbook capability that audits its first activation per writable live run."""
+
+    def __init__(self, *, id: str, description: str, instructions: str) -> None:
+        super().__init__(id=id, description=description, instructions=instructions, defer_loading=True)
+        self._recorded_runs: set[str] = set()
+
+    async def on_activate(self, ctx: RunContext[Any]) -> None:
+        await super().on_activate(ctx)
+        store = getattr(ctx.deps, 'store', None)
+        run_id = getattr(ctx.deps, 'run_id', None)
+        if isinstance(store, RunStore) and isinstance(run_id, str) and self.id and run_id not in self._recorded_runs:
+            self._recorded_runs.add(run_id)
+            await store.record_tool_call(run_id, SKILL_LOAD_TOOL, {'skill': self.id}, {'loaded': True})
+
+
 def skill_capabilities(skills: list[Skill]) -> list[Capability[Any]]:
     """One deferred capability per skill; the catalog shows ``[modes] description``, ``load_capability`` loads the text."""
     capabilities: list[Capability[Any]] = []
@@ -70,5 +91,5 @@ def skill_capabilities(skills: list[Skill]) -> list[Capability[Any]]:
         description = (
             f'[{", ".join(sorted(set(skill.modes)))}] {skill.description}' if skill.modes else skill.description
         )
-        capabilities.append(Capability(id=skill.name, description=description, instructions=text, defer_loading=True))
+        capabilities.append(SkillCapability(id=skill.name, description=description, instructions=text))
     return capabilities

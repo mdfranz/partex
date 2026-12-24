@@ -33,6 +33,7 @@ See [ARCHITECTURE.md](../../ARCHITECTURE.md) for the system map and boundaries, 
 | | [`operator_export.py`](operator_export.py) | Operator-only Markdown report and `0600` secrets file exports |
 | | [`report.py`](report.py) | Cross-run reporting rollup for `partex report` |
 | | [`targets.py`](targets.py) | Deterministic cross-run target discovery rollup |
+| | [`status.py`](status.py) | Deterministic run `/status` and `/journey` methodology rollup |
 | **Local runtime & telemetry** | [`paths.py`](paths.py) | Default state directory, DB, artifact, and report path resolution |
 | | [`telemetry.py`](telemetry.py) | Default `0600` local JSONL span log and opt-in Logfire export |
 | | [`models_config.py`](models_config.py) | Model resolution for analyst, search, and decision roles plus Gemini safety settings |
@@ -67,6 +68,7 @@ See [agent_adapter/IMPL.md](agent_adapter/IMPL.md) for module details and invari
 | [`agent_adapter/scope_plugin.py`](agent_adapter/scope_plugin.py) | Operator-only Pax plugin for `/scope`, `/method`, `/budget`, `/cred`, `/report`, and `/secrets` |
 | [`agent_adapter/cred_command.py`](agent_adapter/cred_command.py) | Hidden-prompt `/cred` subcommand handler |
 | [`agent_adapter/targets_plugin.py`](agent_adapter/targets_plugin.py) | Operator-only `/targets` command and status badge |
+| [`agent_adapter/status_plugin.py`](agent_adapter/status_plugin.py) | Operator-only `/status` and `/journey` commands |
 | [`agent_adapter/search.py`](agent_adapter/search.py) | `partex_search_agent`, `WebSearcher`, egress validation, and `web_research` persistence |
 | [`agent_adapter/decide.py`](agent_adapter/decide.py) | `partex_decision_agent`, `DecisionRunner`, `frame_decision_excerpt`, and predicate lint |
 | [`agent_adapter/skills.py`](agent_adapter/skills.py) | Deferred `load_capability` wrapper for inert `skills/` Markdown playbooks |
