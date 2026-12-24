@@ -1,0 +1,858 @@
+"""Tests for deterministic ``/status`` and ``/journey`` rollup and ``StatusPlugin`` (#423)."""
+
+import hashlib
+import inspect
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ToolCallPart,
+    ToolReturnPart,
+)
+
+from partex.agent_adapter.scope_plugin import ScopeControl
+from partex.agent_adapter.status_plugin import (
+    STATUS_PLUGIN_FACTORY,
+    STATUS_PLUGIN_ID,
+    StatusControl,
+    StatusPlugin,
+    StatusPluginSettings,
+    current_status,
+    extract_loaded_skills,
+)
+from partex.engine import live_session
+from partex.ids import evidence_id, finding_id
+from partex.models import (
+    ArtifactAsset,
+    ArtifactEvidence,
+    ConfigEvidence,
+    ConfigExcerpt,
+    CoverageEntry,
+    Evidence,
+    Finding,
+    HttpEvidence,
+    HttpExchange,
+    HttpRequest,
+    HttpResponse,
+    Scope,
+)
+from partex.registry import Registry, Skill
+from partex.status import (
+    RunStatusInput,
+    build_status_rollup,
+    gather_run_status,
+    latest_usable_run_id,
+    render_journey,
+    render_status,
+)
+from partex.storage import ReportRecord, RunReader, RunRecord, RunStore, ToolCallRecord, WebResearchRecord
+
+
+class _FakePassiveCheck:
+    def __init__(self, check_id: str, *, applicable: bool = True) -> None:
+        self.check_id = check_id
+        self._applicable = applicable
+
+    def applies_to(self, evidence: Any) -> bool:
+        return self._applicable and bool(evidence)
+
+    def review(self, evidence: Any) -> list[Any]:
+        return []
+
+
+class _FakeActiveCheck:
+    def __init__(self, check_id: str, *, applicable: bool = True) -> None:
+        self.check_id = check_id
+        self._applicable = applicable
+
+    def applies_to(self, evidence: Any) -> bool:
+        return self._applicable and bool(evidence)
+
+    async def probe(self, evidence: Any, client: Any) -> list[Any]:
+        return []
+
+
+def _http_ev(
+    url: str,
+    *,
+    method: str = 'GET',
+    status: int = 200,
+    headers: list[tuple[str, str]] | None = None,
+    body: str | None = 'ok',
+    secret_fields: list[str] | None = None,
+) -> HttpEvidence:
+    ev = HttpEvidence(
+        id='',
+        source='capture:test',
+        http=HttpExchange(
+            request=HttpRequest(method=method, url=url, headers=[]),
+            response=HttpResponse(status_code=status, headers=headers or [], body=body),
+        ),
+        secret_fields=secret_fields or [],
+    )
+    return ev.model_copy(update={'id': evidence_id(ev)})
+
+
+def _artifact_ev(url: str, *, content_type: str = 'application/javascript') -> ArtifactEvidence:
+    payload = b'console.log(1);'
+    ev = ArtifactEvidence(
+        id='',
+        source='capture:test',
+        artifact=ArtifactAsset(
+            url=url,
+            status_code=200,
+            headers=[('Content-Type', content_type)],
+            content_type=content_type,
+            sha256=hashlib.sha256(payload).hexdigest(),
+            size_bytes=len(payload),
+        ),
+    )
+    return ev.model_copy(update={'id': evidence_id(ev)})
+
+
+def _config_ev(path: str, *, fmt: str = 'openapi') -> ConfigEvidence:
+    ev = ConfigEvidence(
+        id='',
+        source='capture:test',
+        config=ConfigExcerpt(path=path, format=fmt, content='{"openapi":"3.0.0"}'),
+    )
+    return ev.model_copy(update={'id': evidence_id(ev)})
+
+
+def _finding(
+    evidence: Evidence,
+    *,
+    check_id: str = 'version-disclosure',
+    severity: Any = 'low',
+    subject: str = 'header:server',
+    title: str = 'Version banner disclosed',
+    status: Any = 'reported',
+) -> Finding:
+    return Finding(
+        id=finding_id(check_id, subject, title, [evidence.id]),
+        check_id=check_id,
+        check_version='0.1',
+        severity=severity,
+        subject=subject,
+        title=title,
+        description='detail',
+        evidence_ids=[evidence.id],
+        remediation='fix',
+        status=status,
+    )
+
+
+def _run_record(
+    run_id: str = 'run_11111111111111111111111111111111',
+    *,
+    scope: Scope | None = None,
+    state: Any = 'checks_complete',
+    selected_checks: tuple[str, ...] = ('version-disclosure', 'js-analysis'),
+    spent: int = 12,
+    writes_spent: int = 0,
+    ended_at: str | None = '2026-11-22T00:05:02+00:00',
+) -> RunRecord:
+    return RunRecord(
+        id=run_id,
+        created_at='2026-11-22T00:00:00+00:00',
+        ended_at=ended_at,
+        state=state,
+        input_kind='engagement',
+        input_ref='engagement.json',
+        input_sha256='0' * 64,
+        engine_version='0.1.0',
+        selected_checks=selected_checks,
+        authorized=True,
+        model='test',
+        requests_spent=spent,
+        write_requests_spent=writes_spent,
+        scope_snapshot=scope,
+        error=None,
+        findings_count=0,
+    )
+
+
+def _synthetic_registry(tmp_path: Path) -> Registry:
+    checks: dict[str, Any] = {
+        'version-disclosure': _FakeActiveCheck('version-disclosure'),
+        'js-analysis': _FakePassiveCheck('js-analysis'),
+        'privacy-signals': _FakePassiveCheck('privacy-signals'),
+        'header-security': _FakePassiveCheck('header-security'),
+        'server-error': _FakePassiveCheck('server-error'),
+        'openapi-spec-review': _FakePassiveCheck('openapi-spec-review', applicable=False),
+        'authz-boundary': _FakeActiveCheck('authz-boundary'),
+    }
+    skills_list = [
+        Skill(name='version-disclosure', directory=tmp_path, modes=('active',), checks=('version-disclosure',)),
+        Skill(name='js-analysis', directory=tmp_path, modes=('passive',), checks=('js-analysis',)),
+        Skill(name='privacy-review', directory=tmp_path, modes=('passive',), checks=('privacy-signals',)),
+        Skill(name='header-review', directory=tmp_path, modes=('passive',), checks=('header-security',)),
+        Skill(name='server-error', directory=tmp_path, modes=('passive',), checks=('server-error',)),
+        Skill(name='openapi-spec-review', directory=tmp_path, modes=('passive',), checks=('openapi-spec-review',)),
+        Skill(
+            name='authorization-testing', directory=tmp_path, modes=('active', 'passive'), checks=('authz-boundary',)
+        ),
+        Skill(name='login-flow-discovery', directory=tmp_path, modes=('active', 'passive'), checks=()),
+        Skill(name='api-inventory', directory=tmp_path, modes=('passive',), checks=()),
+    ]
+    return Registry(checks=checks, skills={s.name: s for s in skills_list}, diagnostics=())
+
+
+def _engagement(tmp_path: Path, server: Any, **scope_extra: Any) -> Path:
+    scope_data: dict[str, Any] = {
+        'hosts': ['127.0.0.1'],
+        'path_prefixes': ['/'],
+        'exclusions': ['/admin/shutdown'],
+        'ports': [server.port],
+        'max_rps': 64,
+        'max_requests': 100,
+    }
+    scope_data.update(scope_extra)
+    directory = tmp_path / 'engagement'
+    directory.mkdir(exist_ok=True)
+    (directory / 'engagement.json').write_text(
+        json.dumps(
+            {
+                'schema_version': 1,
+                'target': {'name': 'fixture-app', 'base_url': server.base_url + '/'},
+                'scope': scope_data,
+                'authorization': {'attestation': 'local loopback fixture', 'operator': 'test'},
+            }
+        ),
+        encoding='utf-8',
+    )
+    return directory
+
+
+async def _invoke(command: Any, args: list[str]) -> str:
+    result = command.handler(args)
+    if inspect.isawaitable(result):
+        return str(await result)
+    return str(result)
+
+
+@dataclass
+class _FakeConversation:
+    messages: list[ModelMessage]
+
+
+@dataclass
+class _FakeHost:
+    console: Any = None
+    conversation: _FakeConversation | None = None
+
+    def settings(self, model: type[BaseModel], **kwargs: Any) -> BaseModel:
+        return model()
+
+
+# ── pure boundary, rollup, & rendering ────────────────────────────────────────
+
+
+def test_status_module_does_not_import_pax() -> None:
+    """``partex.status`` stays outside ``agent_adapter`` and never imports ``pydantic_ai_pax``."""
+    import ast
+
+    import partex.status as status_mod
+
+    tree = ast.parse(inspect.getsource(status_mod))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    assert not any('pydantic_ai_pax' in name or 'agent_adapter' in name for name in imported)
+    assert 'partex.status' in sys.modules
+
+
+def test_status_and_journey_rollup_diffs_checks_skills_and_collapses_bursts(tmp_path: Path) -> None:
+    registry = _synthetic_registry(tmp_path)
+    scope = Scope(
+        hosts=['app.example.test'],
+        ports=[443],
+        allowed_methods=['GET', 'HEAD', 'OPTIONS', 'POST'],
+        max_write_requests=10,
+        max_requests=0,
+    )
+    ev_root = _http_ev('https://app.example.test/?secret_token=MUST_NOT_LEAK#frag')
+    ev_js_main = _artifact_ev('https://app.example.test/static/main.js?token=TOP_SECRET')
+    ev_js_chunk = _artifact_ev('https://app.example.test/static/chunk.js')
+    ev_spec = _config_ev('https://app.example.test/openapi.json')
+
+    f_banner = _finding(ev_root, check_id='version-disclosure', severity='low', title='Banner\x1b[31m disclosed')
+    f_js = _finding(ev_js_main, check_id='js-analysis', severity='info', subject='js:endpoints', title='API routes')
+    f_priv = _finding(ev_root, check_id='privacy-signals', severity='info', subject='tracker:demo', title='Tracker')
+
+    tool_calls = [
+        ToolCallRecord(
+            'c0', 'credential_names', {'credentials': {}, 'roles': {}}, {'loaded': False}, '2026-11-22T00:00:01+00:00'
+        ),
+        ToolCallRecord(
+            'c1',
+            'download_asset',
+            {'method': 'GET', 'url': 'https://app.example.test/static/main.js?secret=LEAK1'},
+            {'evidence_id': ev_js_main.id, 'status': 200, 'size_bytes': 330_000},
+            '2026-11-22T00:00:45+00:00',
+        ),
+        ToolCallRecord(
+            'c2',
+            'download_asset',
+            {'method': 'GET', 'url': 'https://app.example.test/static/chunk.js'},
+            {'evidence_id': ev_js_chunk.id, 'status': 200, 'size_bytes': 4_200},
+            '2026-11-22T00:00:47+00:00',
+        ),
+        ToolCallRecord(
+            'c3',
+            'discovery_refresh',
+            {},
+            {'checks': ['js-analysis'], 'failed': [], 'new_findings': 0},
+            '2026-11-22T00:00:48+00:00',
+        ),
+        ToolCallRecord(
+            'c4',
+            'run_check',
+            {'check_id': 'js-analysis', 'refresh': True},
+            {'finding_ids': [f_js.id]},
+            '2026-11-22T00:00:52+00:00',
+        ),
+        ToolCallRecord(
+            'c5',
+            'http_request_batch',
+            {
+                'count': 3,
+                'requests': [
+                    {'method': 'GET', 'url': 'https://app.example.test/api/v1/status?api_key=LEAK2'},
+                    {'method': 'GET', 'url': 'https://app.example.test/api/v1/config'},
+                    {'method': 'GET', 'url': 'https://app.example.test/api/v1/missing'},
+                ],
+            },
+            {
+                'total': 3,
+                'sent': 3,
+                'refused': 0,
+                'errored': 0,
+                'items': [
+                    {'path': '/api/v1/status', 'status': 200, 'evidence_id': 'ev_1'},
+                    {'path': '/api/v1/config', 'status': 401, 'evidence_id': 'ev_2'},
+                    {'path': '/api/v1/missing', 'status': 404, 'evidence_id': 'ev_3'},
+                ],
+            },
+            '2026-11-22T00:01:30+00:00',
+        ),
+        ToolCallRecord('c6', 'load_skill', {'skill': 'api-inventory'}, {'loaded': True}, '2026-11-22T00:02:00+00:00'),
+        ToolCallRecord('c7', 'load_skill', {'skill': 'privacy-review'}, {'loaded': True}, '2026-11-22T00:02:05+00:00'),
+        ToolCallRecord(
+            'c8',
+            'run_check',
+            {'check_id': 'privacy-signals'},
+            {'finding_ids': [f_priv.id]},
+            '2026-11-22T00:02:10+00:00',
+        ),
+        ToolCallRecord(
+            'c9',
+            'write_approval',
+            {
+                'method': 'POST',
+                'url': 'https://app.example.test/api/v1/items?tok=LEAK3',
+                'credentials': ['PARTEX_CRED_PASSWORD (body)'],
+            },
+            {'decision': 'denied', 'source': 'operator', 'reason': 'stay read-only'},
+            '2026-11-22T00:03:00+00:00',
+        ),
+        ToolCallRecord(
+            'c10',
+            'scope_amend',
+            {'action': 'request-budget', 'max_requests': 250, 'confirmed_by': 'op'},
+            {'max_requests_before': 0, 'max_requests_after': 250},
+            '2026-11-22T00:03:30+00:00',
+        ),
+        ToolCallRecord(
+            'c11',
+            'web_search',
+            {'query': 'framework default error\x07 behavior'},
+            {'research_id': 'wr_123456', 'sources': 4},
+            '2026-11-22T00:04:00+00:00',
+        ),
+        ToolCallRecord(
+            'c12',
+            'save_report',
+            {'name': 'assessment-summary', 'size_bytes': 4096},
+            {'refused': 'unknown_ids'},
+            '2026-11-22T00:04:40+00:00',
+        ),
+        ToolCallRecord(
+            'c13',
+            'save_report',
+            {'name': 'assessment-summary', 'size_bytes': 4090},
+            {'path': '/tmp/assessment-summary.md', 'size_bytes': 4200, 'redactions': 0},
+            '2026-11-22T00:04:55+00:00',
+        ),
+    ]
+    coverage = [
+        CoverageEntry(
+            surface='https://app.example.test',
+            risk_area='js-analysis',
+            outcome='reported',
+            source='check_observed',
+            evidence_ids=[ev_js_main.id],
+            reason='2 JS assets analyzed',
+        ),
+        CoverageEntry(
+            surface='GET /api/v1/admin',
+            risk_area='authz-boundary',
+            outcome='needs_follow_up',
+            source='check_observed',
+            evidence_ids=[ev_root.id],
+            reason='requires authenticated role\x1b[2J',
+        ),
+    ]
+    reports = [
+        ReportRecord(
+            'run_11111111111111111111111111111111', 'assessment-summary', 4200, '2026-11-22T00:04:55Z', 'a' * 64
+        )
+    ]
+    research = [
+        WebResearchRecord(
+            id='wr_123456',
+            call_id='c11',
+            query='framework default error behavior',
+            provider='google',
+            model='gemini',
+            auth_mode='api_key',
+            answer='ok',
+            sources=({'url': 'https://docs.example.com', 'title': 'Docs'},),
+            truncated=False,
+            created_at='2026-11-22T00:04:00+00:00',
+        )
+    ]
+
+    rollup = build_status_rollup(
+        RunStatusInput(
+            run=_run_record(scope=scope, selected_checks=('version-disclosure', 'js-analysis', 'openapi-spec-review')),
+            evidence=[ev_root, ev_js_main, ev_js_chunk, ev_spec],
+            findings=[f_banner, f_js, f_priv],
+            coverage=coverage,
+            tool_calls=tool_calls,
+            web_research=research,
+            reports=reports,
+            registry=registry,
+        )
+    )
+
+    status_text = render_status(rollup)
+    journey_text = render_journey(rollup)
+    journey_all = render_journey(rollup, show_all=True)
+
+    # Query secrets and raw terminal escape sequences never appear in either output.
+    for secret in ('MUST_NOT_LEAK', 'TOP_SECRET', 'LEAK1', 'LEAK2', 'LEAK3'):
+        assert secret not in status_text
+        assert secret not in journey_text
+        assert secret not in journey_all
+    assert '\x1b' not in status_text and '\x07' not in journey_text
+
+    # /status diffs ran vs unrun checks, loaded vs unloaded skills, coverage, and actionable next items.
+    assert 'https://app.example.test' in status_text
+    assert '5m 02s' in status_text
+    assert (
+        '12 / unlimited requests · 0 / 10 writes · creds: PARTEX_CRED_PASSWORD · reports: 1 (assessment-summary.md)'
+        in status_text
+    )
+    assert '1 HTTP, 2 artifact(s) (2 JS), 1 OpenAPI · 1 web search' in status_text
+    assert '3 total (1 low, 2 info · 0 verified)' in status_text
+    assert 'Checks (3/7 ran):' in status_text
+    assert 'js-analysis (x2 -> 1 finding, initial unknown)' in status_text
+    assert 'privacy-signals (x1 -> 1 finding)' in status_text
+    assert 'version-disclosure (x1 -> 1 finding)' in status_text
+    assert 'header-security' in status_text and 'server-error' in status_text
+    assert 'openapi-spec-review (not applicable yet)' in status_text
+    assert 'Skills (2/9 loaded):' in status_text
+    assert 'loaded:   api-inventory, privacy-review' in status_text
+    assert '/status --all' in status_text
+    assert '/status --all' not in render_status(rollup, show_all=True)
+    assert (
+        'Passive checks ready on captured evidence: header-security (header-review), server-error (server-error)'
+        in status_text
+    )
+    assert 'Active checks not yet run: authz-boundary (authorization-testing)' in status_text
+    assert 'Coverage follow-ups (1): authz-boundary' in status_text
+
+    # /journey shows chronological steps, collapses download & skill bursts, and hides minor 0-finding auto-discovery by default.
+    assert 'initial pass' in journey_text
+    assert 'download_asset x2' in journey_text
+    assert 'load_skill x2' in journey_text and 'api-inventory, privacy-review' in journey_text
+    assert 'http_request_batch' in journey_text and '200, 401, 404' in journey_text
+    assert (
+        'write_approval' in journey_text
+        and 'denied by operator for POST /api/v1/items [PARTEX_CRED_PASSWORD (body)]' in journey_text
+    )
+    assert 'scope_amend' in journey_text and 'max_requests 250' in journey_text
+    assert 'web_search' in journey_text and 'wr_123456' in journey_text
+    assert 'refused (unknown_ids)' in journey_text and 'saved assessment-summary.md' in journey_text
+    assert 'auto_discovery' not in journey_text
+    assert '1 zero-change auto-discovery pass(es) hidden' in journey_text
+    assert 'auto_discovery' in journey_all
+
+
+def test_extract_loaded_skills_ignores_failed_calls_and_handles_json_strings() -> None:
+    messages: list[ModelMessage] = [
+        ModelResponse(
+            parts=[
+                ToolCallPart('load_capability', {'id': 'privacy-review'}, tool_call_id='ok_1'),
+                ToolCallPart('load_capability', '{"id": "typo-skill"}', tool_call_id='fail_1'),
+                ToolCallPart('load_capability', '{"id": "header-review"}', tool_call_id='ok_2'),
+                ToolCallPart('load_capability', '{malformed json', tool_call_id='bad_json'),
+            ]
+        ),
+        ModelRequest(
+            parts=[
+                ToolReturnPart('load_capability', {'message': 'loaded'}, tool_call_id='ok_1'),
+                ToolReturnPart(
+                    'load_capability',
+                    'unknown capability',
+                    tool_call_id='fail_1',
+                    outcome='retried',
+                ),
+                ToolReturnPart('load_capability', {'message': 'loaded'}, tool_call_id='ok_2'),
+            ]
+        ),
+    ]
+    assert extract_loaded_skills(messages) == ('privacy-review', 'header-review')
+
+
+def test_extract_loaded_skills_rejects_failed_only_and_interrupted_histories() -> None:
+    # Failed-only history with no ToolReturnPart (e.g. RetryPromptPart-style retry without ToolReturnPart).
+    failed_without_tool_return: list[ModelMessage] = [
+        ModelResponse(parts=[ToolCallPart('load_capability', {'id': 'unknown-skill'}, tool_call_id='bad_1')]),
+        ModelRequest.user_text_prompt('retry prompt without ToolReturnPart'),
+    ]
+    assert extract_loaded_skills(failed_without_tool_return) == ()
+
+    # Failed-only history with non-success ToolReturnPart outcomes.
+    failed_outcomes_only: list[ModelMessage] = [
+        ModelResponse(
+            parts=[
+                ToolCallPart('load_capability', {'id': 'bad-a'}, tool_call_id='ret_1'),
+                ToolCallPart('load_capability', {'id': 'bad-b'}, tool_call_id='err_1'),
+            ]
+        ),
+        ModelRequest(
+            parts=[
+                ToolReturnPart('load_capability', 'unknown', tool_call_id='ret_1', outcome='retried'),
+                ToolReturnPart('load_capability', 'failed', tool_call_id='err_1', outcome='failed'),
+            ]
+        ),
+    ]
+    assert extract_loaded_skills(failed_outcomes_only) == ()
+
+    # Interrupted / cancelled turn: ToolCallPart emitted, no return recorded yet (or missing tool_call_id).
+    interrupted: list[ModelMessage] = [
+        ModelResponse(
+            parts=[
+                ToolCallPart('load_capability', {'id': 'privacy-review'}, tool_call_id='pending_1'),
+                ToolCallPart('load_capability', {'id': 'header-review'}, tool_call_id=''),
+            ]
+        )
+    ]
+    assert extract_loaded_skills(interrupted) == ()
+
+
+def test_malformed_saved_urls_render_placeholder_without_crashing(tmp_path: Path) -> None:
+    registry = _synthetic_registry(tmp_path)
+    ev_valid = _http_ev('https://app.example.test/')
+    tool_calls = [
+        ToolCallRecord(
+            'm1',
+            'http_request',
+            {'method': 'GET', 'url': 'http://[unclosed-ipv6/login?secret=URL_SECRET_1'},
+            {'refused': 'scope', 'reason': 'malformed URL'},
+            '2026-11-22T00:00:10+00:00',
+        ),
+        ToolCallRecord(
+            'm2',
+            'download_asset',
+            {'method': 'GET', 'url': 'http://app.example.test:99999/app.js?token=URL_SECRET_2'},
+            {'refused': 'scope'},
+            '2026-11-22T00:00:20+00:00',
+        ),
+        ToolCallRecord(
+            'm3',
+            'http_request_batch',
+            {
+                'count': 2,
+                'requests': [
+                    {'method': 'GET', 'url': 'https:///missing-host/path?key=URL_SECRET_3'},
+                    {'method': 'GET', 'url': 'https://app.example.test/ok'},
+                ],
+            },
+            {
+                'total': 2,
+                'sent': 1,
+                'refused': 1,
+                'errored': 0,
+                'items': [
+                    {'path': 'https:///missing-host/path', 'refused': 'scope'},
+                    {'path': '/ok', 'status': 200, 'evidence_id': 'ev_ok'},
+                ],
+            },
+            '2026-11-22T00:00:30+00:00',
+        ),
+        ToolCallRecord(
+            'm4',
+            'write_approval',
+            {'method': 'POST', 'url': 'http://[bad-v6/submit?pw=URL_SECRET_4'},
+            {'decision': 'deny', 'source': 'operator'},
+            '2026-11-22T00:00:40+00:00',
+        ),
+    ]
+    rollup = build_status_rollup(
+        RunStatusInput(
+            run=_run_record(selected_checks=('version-disclosure',)),
+            evidence=[ev_valid],
+            findings=[_finding(ev_valid)],
+            coverage=[],
+            tool_calls=tool_calls,
+            registry=registry,
+        )
+    )
+    status_out = render_status(rollup)
+    journey_out = render_journey(rollup)
+    assert '<invalid-url>' in journey_out
+    assert '/ok' in journey_out
+    assert 'https://app.example.test' in status_out
+    for secret in ('URL_SECRET_1', 'URL_SECRET_2', 'URL_SECRET_3', 'URL_SECRET_4'):
+        assert secret not in status_out
+        assert secret not in journey_out
+
+
+def test_saved_run_does_not_credit_later_check_to_initial_pass_and_marks_unknown(tmp_path: Path) -> None:
+    # Registry where openapi-spec-review is applicable once ConfigEvidence(format='openapi') is present.
+    base = _synthetic_registry(tmp_path)
+    checks = dict(base.checks)
+    checks['openapi-spec-review'] = _FakePassiveCheck('openapi-spec-review', applicable=True)
+    registry = Registry(checks=checks, skills=base.skills, diagnostics=())
+
+    ev_root = _http_ev('https://app.example.test/')
+    ev_spec = _config_ev('https://app.example.test/openapi.json')
+    f_banner = _finding(ev_root, check_id='version-disclosure', title='Banner')
+    f_spec = _finding(ev_spec, check_id='openapi-spec-review', subject='spec:auth', title='Missing security')
+
+    # Saved interactive run: openapi-spec-review and header-security were in selected_checks, an OpenAPI spec was
+    # fetched mid-session, and openapi-spec-review was run manually once afterwards.
+    saved_interactive = build_status_rollup(
+        RunStatusInput(
+            run=_run_record(selected_checks=('version-disclosure', 'openapi-spec-review', 'header-security')),
+            evidence=[ev_root, ev_spec],
+            findings=[f_banner, f_spec],
+            coverage=[],
+            tool_calls=[
+                ToolCallRecord(
+                    't1',
+                    'http_request',
+                    {'method': 'GET', 'url': 'https://app.example.test/openapi.json'},
+                    {'status': 200, 'evidence_id': 'ev_spec_http'},
+                    '2026-11-22T00:01:00+00:00',
+                ),
+                ToolCallRecord(
+                    't2',
+                    'run_check',
+                    {'check_id': 'openapi-spec-review'},
+                    {'finding_ids': [f_spec.id]},
+                    '2026-11-22T00:01:05+00:00',
+                ),
+            ],
+            registry=registry,
+        )
+    )
+    by_id = {c.check_id: c for c in saved_interactive.checks}
+    # version-disclosure ran only at startup (finding recorded, no manual/auto runs).
+    assert by_id['version-disclosure'].initial_runs == 1
+    assert by_id['version-disclosure'].initial_unknown is False
+    # openapi-spec-review ran manually once; startup pass is not double-credited and is marked unknown.
+    assert by_id['openapi-spec-review'].initial_runs == 0
+    assert by_id['openapi-spec-review'].manual_runs == 1
+    assert by_id['openapi-spec-review'].total_runs == 1
+    assert by_id['openapi-spec-review'].initial_unknown is True
+    # header-security has no recorded findings/coverage and later traffic arrived -> startup state unknown, not ran.
+    assert by_id['header-security'].initial_runs == 0
+    assert by_id['header-security'].ran is False
+    assert by_id['header-security'].initial_unknown is True
+
+    status_out = render_status(saved_interactive)
+    journey_out = render_journey(saved_interactive)
+    assert 'openapi-spec-review (x1 -> 1 finding, initial unknown)' in status_out
+    assert 'header-security (initial unknown)' in status_out
+    assert 'ran version-disclosure' in journey_out
+    assert 'initial unknown: openapi-spec-review, header-security' in journey_out
+
+    # Contrast with a non-interactive batch run (no interactive tool_calls): startup applicability is exact.
+    batch_rollup = build_status_rollup(
+        RunStatusInput(
+            run=_run_record(selected_checks=('version-disclosure', 'header-security')),
+            evidence=[ev_root],
+            findings=[f_banner],
+            coverage=[],
+            tool_calls=[],
+            registry=registry,
+        )
+    )
+    batch_by_id = {c.check_id: c for c in batch_rollup.checks}
+    assert batch_by_id['header-security'].initial_runs == 1
+    assert batch_by_id['header-security'].initial_unknown is False
+
+
+# ── StatusPlugin & StatusControl across live, chat, and standalone modes ──────
+
+
+async def test_live_session_status_and_journey_update_across_actions(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    eng = _engagement(tmp_path, target_app)
+    async with live_session(
+        eng, tmp_store, authorized=True, checks=('version-disclosure', 'openapi-spec-review')
+    ) as session:
+        control = StatusControl.for_session(
+            session,
+            previous_run_id='run_prev0000000000000000000000000000',
+            offered_skills=('version-disclosure', 'header-review', 'privacy-review'),
+        )
+        token = current_status.set(control)
+        try:
+            plugin = StatusPlugin.from_host(_FakeHost())  # ty: ignore[invalid-argument-type]
+            assert plugin.get_capabilities() == ()
+            assert plugin.get_status_segments() == ()
+            status_cmd, journey_cmd = plugin.get_commands()
+            assert status_cmd.name == 'status' and journey_cmd.name == 'journey'
+
+            # Completions include flags, current run ID, and previous run ID.
+            comps = status_cmd.complete([''])
+            assert '--all' in comps and session.run_id in comps and 'run_prev0000000000000000000000000000' in comps
+
+            initial_status = await _invoke(status_cmd, [])
+            assert f'Run {session.run_id} (live · http://127.0.0.1:{target_app.port}' in initial_status
+            assert 'version-disclosure (x1 ->' in initial_status
+            assert 'openapi-spec-review (not applicable yet)' in initial_status
+            assert 'header-security' in initial_status
+
+            # Live credential entry and budget amendment show immediately in /status and /journey.
+            session.client.credentials.set('PARTEX_CRED_ADMIN', 'super-secret-value')
+            scope_ctrl = ScopeControl(session)
+            await scope_ctrl.handle_budget(['200'])
+            await scope_ctrl.handle_budget(['confirm'])
+            await tmp_store.record_tool_call(session.run_id, 'load_skill', {'skill': 'header-review'}, {'loaded': True})
+
+            updated_status = await _invoke(status_cmd, [])
+            assert 'PARTEX_CRED_ADMIN' in updated_status
+            assert 'super-secret-value' not in updated_status
+            assert '/ 200 requests' in updated_status
+            assert 'loaded:   header-review' in updated_status
+
+            journey_out = await _invoke(journey_cmd, [])
+            assert 'initial pass' in journey_out
+            assert 'ran version-disclosure; skipped openapi-spec-review' in journey_out
+            assert 'scope_amend' in journey_out and 'max_requests 200' in journey_out
+            assert 'load_skill' in journey_out and 'header-review' in journey_out
+
+            # Clearing the credential updates live /status immediately.
+            session.client.credentials.clear('PARTEX_CRED_ADMIN')
+            assert 'creds: none' in await _invoke(status_cmd, [])
+
+            # Help and invalid args return usage cleanly.
+            assert 'Usage: /status' in await _invoke(status_cmd, ['--help'])
+            assert 'Usage: /status' in await _invoke(status_cmd, ['--bogus'])
+            assert 'Usage: /journey' in await _invoke(journey_cmd, ['a', 'b'])
+        finally:
+            current_status.reset(token)
+
+
+async def test_chat_reader_status_plugin_is_read_only_and_reads_live_chat_skills(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    async with live_session(
+        _engagement(tmp_path, target_app), tmp_store, authorized=True, checks=('version-disclosure',)
+    ) as session:
+        run_id = session.run_id
+        await tmp_store.record_tool_call(run_id, 'load_skill', {'skill': 'version-disclosure'}, {'loaded': True})
+    before_calls = await tmp_store.tool_calls(run_id)
+    await tmp_store.aclose()
+
+    chat_messages: list[ModelMessage] = [
+        ModelResponse(parts=[ToolCallPart('load_capability', {'id': 'header-review'}, tool_call_id='chat_c1')]),
+        ModelRequest(parts=[ToolReturnPart('load_capability', {'message': 'loaded'}, tool_call_id='chat_c1')]),
+    ]
+    host = _FakeHost(conversation=_FakeConversation(messages=chat_messages))
+
+    async with await RunReader.open(tmp_store.path) as reader:
+        control = StatusControl.for_reader(
+            reader, run_id, offered_skills=('version-disclosure', 'header-review', 'privacy-review')
+        )
+        token = current_status.set(control)
+        try:
+            plugin = StatusPlugin.from_host(host)  # ty: ignore[invalid-argument-type]
+            assert plugin.get_capabilities() == ()
+            status_cmd, journey_cmd = plugin.get_commands()
+            status_out = await _invoke(status_cmd, [])
+            journey_out = await _invoke(journey_cmd, [])
+            # Reflects both the persisted run skill and the active review-chat skill without touching SQLite.
+            assert 'loaded:   version-disclosure, header-review' in status_out
+            assert 'header-review (active chat)' in journey_out
+            assert await gather_run_status(reader, run_id)
+        finally:
+            current_status.reset(token)
+
+    async with await RunReader.open(tmp_store.path) as reader:
+        assert await reader.tool_calls(run_id) == before_calls
+
+
+async def test_standalone_status_plugin_picks_latest_usable_run_and_handles_empty_or_missing_db(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Empty store returns a clean message rather than crashing.
+    empty_db = tmp_path / 'empty.db'
+    empty_store = await RunStore.open(empty_db)
+    await empty_store.aclose()
+    empty_plugin = StatusPlugin(_FakeHost(), StatusPluginSettings(db=str(empty_db)))  # ty: ignore[invalid-argument-type]
+    assert await _invoke(empty_plugin.get_commands()[0], []) == 'No runs recorded yet.'
+    assert await _invoke(empty_plugin.get_commands()[1], []) == 'No runs recorded yet.'
+
+    # Populate one valid run followed by one invalid run; standalone picks the newest non-invalid run.
+    async with live_session(
+        _engagement(tmp_path, target_app), tmp_store, authorized=True, checks=('version-disclosure',)
+    ) as session:
+        valid_run_id = session.run_id
+    invalid_id = await tmp_store.create_run(
+        input_kind='engagement',
+        input_ref='bad',
+        input_sha256='',
+        engine_version='0.1.0',
+        selected_checks=(),
+    )
+    await tmp_store.set_state(invalid_id, 'invalid', error='E1: bad')
+    assert await latest_usable_run_id(tmp_store) == valid_run_id
+    db_path = tmp_store.path
+    await tmp_store.aclose()
+
+    assert current_status.get() is None
+    monkeypatch.setenv('PARTEX_DB', str(db_path))
+    env_plugin = StatusPlugin.from_host(_FakeHost())  # ty: ignore[invalid-argument-type]
+    status_cmd, journey_cmd = env_plugin.get_commands()
+    assert valid_run_id in await _invoke(status_cmd, [])
+    assert invalid_id in await _invoke(journey_cmd, [invalid_id])
+
+    missing_plugin = StatusPlugin(
+        _FakeHost(),  # ty: ignore[invalid-argument-type]
+        StatusPluginSettings(db=str(tmp_path / 'missing.db')),
+    )
+    assert 'Could not read' in await _invoke(missing_plugin.get_commands()[0], [])
+
+
+def test_plugin_constants_match_class() -> None:
+    assert STATUS_PLUGIN_ID == 'partex_status'
+    assert STATUS_PLUGIN_FACTORY == 'partex.agent_adapter.status_plugin:StatusPlugin'

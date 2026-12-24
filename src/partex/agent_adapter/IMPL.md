@@ -18,6 +18,7 @@ See [../IMPL.md](../IMPL.md) for the package overview, [RUNTIME.md](../../../RUN
 | | [`scope_plugin.py`](scope_plugin.py) | `ScopePlugin`, `ScopeControl` — operator-only `/scope`, `/method`, `/budget`, `/cred`, `/report`, and `/secrets` slash commands with staged confirm/cancel flows |
 | | [`cred_command.py`](cred_command.py) | `handle_cred` — hidden-prompt `/cred` handler keeping credential values in memory only |
 | | [`targets_plugin.py`](targets_plugin.py) | `TargetsPlugin`, `TargetsControl` — operator-only `/targets` command and Pax status bar segment |
+| | [`status_plugin.py`](status_plugin.py) | `StatusPlugin`, `StatusControl` — operator-only `/status` and `/journey` commands |
 | **Isolated one-shot model roles** | [`search.py`](search.py) | `partex_search_agent`, `build_search_agent`, `WebSearcher`, `validate_search_query`, `extract_sources` — native-only `WebSearch(local=None)`, egress validation, 20-call/session and 20-source caps, `web_research` persistence |
 | | [`decide.py`](decide.py) | `partex_decision_agent`, `DecisionRunner`, `ChoiceSpec`, `DecisionResult`, `frame_decision_excerpt`, `assert_decision_question` — stateless closed-set classifier with timeout/cap, metadata-only spans, predicate lint, and non-raising typed outcomes |
 

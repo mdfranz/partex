@@ -9,6 +9,7 @@ new live session, adding ``partex_scope`` and the tester's scoped ``http_request
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import anyio.to_thread
 from pydantic_ai.capabilities import AgentCapability
@@ -43,6 +44,7 @@ from .decide import ChoiceSpec, DecisionResult, DecisionRunner, frame_decision_e
 from .reviewer import BRIEFING_PROMPT, build_reviewer_agent
 from .scope_plugin import SCOPE_PLUGIN_FACTORY, SCOPE_PLUGIN_ID, ScopeControl, current_control
 from .search import WebSearcher, build_search_agent, verify_search_model
+from .status_plugin import STATUS_PLUGIN_FACTORY, STATUS_PLUGIN_ID, StatusControl, current_status
 from .targets_plugin import TARGETS_PLUGIN_FACTORY, TARGETS_PLUGIN_ID, TargetsControl, current_targets
 from .tester import TesterDeps, build_tester_agent
 from .tools import ReviewDeps
@@ -130,6 +132,12 @@ def _session_model_settings(base: ModelSettings | None) -> ModelSettings:
     return {'request_timeout': SESSION_MODEL_REQUEST_TIMEOUT_SECONDS, **(base or {})}
 
 
+def _offered_skill_names(skills: Sequence[AgentCapability[Any]]) -> tuple[str, ...] | None:
+    if not skills:
+        return None
+    return tuple(cap_id for cap in skills if isinstance(cap_id := getattr(cap, 'id', None), str) and cap_id)
+
+
 def _safety_warning(console: Console, settings: ModelSettings | None) -> None:
     """Print the startup line for a relaxed Gemini filter set (#218), so the transcript shows it."""
     if summary := google_safety_summary(settings):
@@ -163,19 +171,25 @@ async def run_chat(
             chat_dir = db_path.with_name(f'{db_path.name}.clai2')
             chat_dir.mkdir(mode=0o700, exist_ok=True)
             targets_control = await TargetsControl.for_reader(reader, run_id)
+            status_control = StatusControl.for_reader(reader, run_id, offered_skills=_offered_skill_names(skills))
             token = current_targets.set(targets_control)
+            status_token = current_status.set(status_control)
             try:
                 await chat(
                     agent,
                     deps=deps,
                     load_plugins=True,
                     store=SettingsStore(chat_dir / 'config.db'),
-                    builtin_plugins=(PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),),
+                    builtin_plugins=(
+                        PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),
+                        PluginSettings(id=STATUS_PLUGIN_ID, factory=STATUS_PLUGIN_FACTORY),
+                    ),
                     console=console,
                     settings=CHAT_SETTINGS,
                     usage_limits=UsageLimits(request_limit=request_limit),
                 )
             finally:
+                current_status.reset(status_token)
                 current_targets.reset(token)
 
 
@@ -321,6 +335,13 @@ async def run_agent(
             with tempfile.TemporaryDirectory(prefix='partex-clai2-') as config_dir:
                 scope_token = current_control.set(ScopeControl(session, write_gate=write_gate))
                 targets_token = current_targets.set(TargetsControl.for_session(session))
+                status_token = current_status.set(
+                    StatusControl.for_session(
+                        session,
+                        previous_run_id=from_run,
+                        offered_skills=_offered_skill_names(skills),
+                    )
+                )
                 try:
                     await chat(
                         agent,
@@ -330,12 +351,14 @@ async def run_agent(
                         builtin_plugins=(
                             PluginSettings(id=SCOPE_PLUGIN_ID, factory=SCOPE_PLUGIN_FACTORY),
                             PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),
+                            PluginSettings(id=STATUS_PLUGIN_ID, factory=STATUS_PLUGIN_FACTORY),
                         ),
                         console=console,
                         settings=CHAT_SETTINGS,
                         usage_limits=UsageLimits(request_limit=request_limit),
                     )
                 finally:
+                    current_status.reset(status_token)
                     current_targets.reset(targets_token)
                     current_control.reset(scope_token)
         return session.run_id

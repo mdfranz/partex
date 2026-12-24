@@ -293,3 +293,47 @@ def test_auth_skills_name_login_flow_discovery_as_a_prerequisite() -> None:
         text = skill_text(skill)
         assert 'Prerequisite' in text
         assert 'login-flow-discovery' in text
+
+
+async def test_skill_activation_audits_once_for_writable_deps_and_never_for_review_deps(
+    tmp_path: Path, tmp_store: RunStore
+) -> None:
+    """Loading a deferred skill records one ``load_skill`` audit row on writable runs, zero on read-only review."""
+    from dataclasses import dataclass
+
+    skills = skill_capabilities(_skills(tmp_path))
+
+    @dataclass(frozen=True)
+    class _WritableDeps(ReviewDeps):
+        store: RunStore | None = None
+
+    calls = 0
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        returns = [p for m in messages if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, ToolReturnPart)]
+        if not returns:
+            return ModelResponse(parts=[ToolCallPart('load_capability', {'id': 'demo-playbook'}, tool_call_id='c0')])
+        return ModelResponse(parts=[TextPart('loaded')])
+
+    # Read-only ReviewDeps writes no tool_calls row.
+    ro_run = await tmp_store.create_run(
+        input_kind='bundle', input_ref='b', input_sha256='0' * 64, engine_version='0', selected_checks=['c']
+    )
+    ro_agent = build_reviewer_agent(FunctionModel(model), skills=skills)
+    await ro_agent.run('turn 1', deps=ReviewDeps(ro_run, tmp_store))
+    assert await tmp_store.tool_calls(ro_run) == []
+
+    # Writable session deps record load_skill once even across resumed turns with the same history.
+    rw_run = await tmp_store.create_run(
+        input_kind='engagement', input_ref='e', input_sha256='1' * 64, engine_version='0', selected_checks=['c']
+    )
+    deps = _WritableDeps(run_id=rw_run, reader=tmp_store, store=tmp_store)
+    first = await ro_agent.run('turn 1', deps=deps)
+    await ro_agent.run('turn 2', deps=deps, message_history=first.all_messages())
+    recorded = await tmp_store.tool_calls(rw_run)
+    assert len(recorded) == 1
+    assert recorded[0].tool == 'load_skill'
+    assert recorded[0].args == {'skill': 'demo-playbook'}
+    assert recorded[0].result == {'loaded': True}
