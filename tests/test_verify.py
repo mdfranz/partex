@@ -7,9 +7,14 @@ yields ``inconclusive`` with the finding keeping its status.  In every
 case the original evidence and the finding remain readable.
 """
 
+import http.server
 import importlib.util
+import json
+import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import cast
+from urllib.parse import urlparse
 
 import pytest
 from plugins.target_app import FixtureApp
@@ -17,7 +22,17 @@ from plugins.target_app import FixtureApp
 from partex.checks.version_disclosure import version_disclosure_check
 from partex.engine import run_test
 from partex.errors import PartexError, ValidationFailed
-from partex.models import Finding, HttpEvidence, VerificationRecipe, VerificationRequest
+from partex.ids import evidence_id as compute_evidence_id
+from partex.models import (
+    Finding,
+    HttpEvidence,
+    HttpExchange,
+    HttpRequest,
+    HttpResponse,
+    Scope,
+    VerificationRecipe,
+    VerificationRequest,
+)
 from partex.storage import RunStore
 from partex.verify import run_verification
 
@@ -262,3 +277,222 @@ async def test_replay_runs_inside_the_recorded_scope(
     (directory / 'engagement.json').write_text(json.dumps(manifest))
     result = await run_verification(run_id, original.id, tmp_store, authorized=True)
     assert result.verdict == 'confirmed'  # snapshot, not the mutated file, governs
+
+
+# ── Headers intact and cookie isolation across steps (#341) ──────────────────
+
+
+class _CookieOrderServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, server_address: tuple[str, int]) -> None:
+        self.recorded: list[tuple[str, str | None, str | None]] = []
+        super().__init__(server_address, _CookieOrderHandler)
+
+    @property
+    def port(self) -> int:
+        return int(self.server_address[1])
+
+    @property
+    def base_url(self) -> str:
+        return f'http://127.0.0.1:{self.port}'
+
+
+class _CookieOrderHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        server = cast(_CookieOrderServer, self.server)
+        authorization = self.headers.get('Authorization')
+        cookie = self.headers.get('Cookie')
+        server.recorded.append((urlparse(self.path).path, authorization, cookie))
+        if authorization == 'Bearer owner-secret-token':
+            role = 'owner'
+        elif authorization == 'Bearer guest-secret-token':
+            role = 'guest'
+        else:
+            role = None
+        if role is not None and urlparse(self.path).path == '/api/orders/1':
+            body = json.dumps({'id': '1', 'owner': 'owner', 'amount': 42}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Set-Cookie', f'role_session={role}; Path=/')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        body = b'{"error": "forbidden"}'
+        self.send_response(403)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+@pytest.fixture
+def cookie_order_app() -> Iterator[_CookieOrderServer]:
+    server = _CookieOrderServer(('127.0.0.1', 0))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _write_seed_bundle(root: Path, url: str) -> Path:
+    evidence_dir = root / 'evidence'
+    evidence_dir.mkdir(parents=True)
+    item = HttpEvidence(
+        id='',
+        source='capture:test',
+        http=HttpExchange(
+            request=HttpRequest(method='GET', url=url, headers=[('Host', '127.0.0.1')]),
+            response=HttpResponse(status_code=200, headers=[('Content-Type', 'application/json')], body='ok'),
+        ),
+    )
+    (evidence_dir / '0001.json').write_text(json.dumps(item.model_dump(mode='json', exclude={'id', 'source'})))
+    (root / 'bundle.json').write_text(
+        json.dumps(
+            {
+                'schema_version': 1,
+                'target': {'name': 'cookie-order', 'base_url': 'http://127.0.0.1:1'},
+                'evidence_files': ['evidence/0001.json'],
+            }
+        )
+    )
+    return root
+
+
+async def test_authz_boundary_verify_passes_headers_intact_and_isolates_cookies(
+    cookie_order_app: _CookieOrderServer,
+    tmp_path: Path,
+    tmp_store: RunStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#341: multi-step authz-boundary replay preserves Authorization headers and isolates Set-Cookie."""
+    monkeypatch.setenv('PARTEX_CRED_OWNER', 'owner-secret-token')
+    monkeypatch.setenv('PARTEX_CRED_GUEST', 'guest-secret-token')
+    eng_dir = tmp_path / 'engagement'
+    eng_dir.mkdir()
+    (eng_dir / 'engagement.json').write_text(
+        json.dumps(
+            {
+                'schema_version': 1,
+                'target': {'name': 'cookie-order', 'base_url': cookie_order_app.base_url},
+                'scope': {
+                    'hosts': ['127.0.0.1'],
+                    'path_prefixes': ['/'],
+                    'ports': [cookie_order_app.port],
+                    'max_rps': 64,
+                    'max_requests': 100,
+                },
+                'roles': {'owner': 'PARTEX_CRED_OWNER', 'guest': 'PARTEX_CRED_GUEST'},
+                'authorization': {'attestation': 'local fixture app on loopback', 'operator': 'test'},
+                'suggested_checks': ['authz-boundary'],
+            }
+        )
+    )
+    seed_bundle = _write_seed_bundle(tmp_path / 'bundle', f'{cookie_order_app.base_url}/api/orders/1')
+    run_result = await run_test(eng_dir, tmp_store, ['authz-boundary'], authorized=True, seed_bundle=seed_bundle)
+    assert run_result.state == 'checks_complete'
+    finding = next(f for f in run_result.findings if f.subject == 'bola:GET /api/orders/{id}')
+
+    cookie_order_app.recorded.clear()
+    verify_result = await run_verification(run_result.run_id, finding.id, tmp_store, authorized=True)
+    assert verify_result.verdict == 'confirmed'
+    assert verify_result.finding_status == 'verified'
+    assert verify_result.requests_spent == 2
+    assert cookie_order_app.recorded == [
+        ('/api/orders/1', 'Bearer guest-secret-token', None),
+        ('/api/orders/1', 'Bearer owner-secret-token', None),
+    ]
+
+
+async def test_verify_shares_request_budget_across_isolated_step_clients(
+    target_app: FixtureApp, tmp_store: RunStore
+) -> None:
+    """#341: per-step clients isolate cookies while still sharing one RequestBudget for the verification."""
+    scope = Scope(hosts=['127.0.0.1'], ports=[target_app.port], path_prefixes=['/'], max_rps=64, max_requests=1)
+    run_id = await tmp_store.create_run(
+        input_kind='engagement',
+        input_ref='test',
+        input_sha256='0' * 64,
+        engine_version='0',
+        selected_checks=['version-disclosure'],
+        scope_snapshot=scope,
+    )
+    exchange = HttpEvidence(
+        id='',
+        source=f'capture:{run_id}',
+        http=HttpExchange(
+            request=HttpRequest(method='GET', url=f'{target_app.base_url}/', headers=[('Host', '127.0.0.1')]),
+            response=HttpResponse(status_code=200, headers=[('Server', 'FixtureTarget/2.3.1')], body='ok'),
+        ),
+    )
+    exchange = exchange.model_copy(update={'id': compute_evidence_id(exchange)})
+    await tmp_store.add_evidence(run_id, exchange, count_request=True)
+    finding = Finding(
+        id='fn_budget_test',
+        check_id='version-disclosure',
+        check_version='0.4',
+        severity='low',
+        subject='header:server',
+        title='Server version banner',
+        description='Fixture banner',
+        evidence_ids=[exchange.id],
+        remediation='Hide version',
+        status='reported',
+    )
+    await tmp_store.commit_findings(run_id, [finding])
+
+    class TwoStepRecipe:
+        check_id = 'version-disclosure'
+
+        def verify_recipe(self, f: Finding, evidence: Sequence[object]) -> VerificationRecipe:
+            request = VerificationRequest(method='GET', path=f'{target_app.base_url}/')
+            return VerificationRecipe(description='two steps', requests=[request, request])
+
+    target_app.requests.clear()
+    result = await run_verification(
+        run_id, finding.id, tmp_store, authorized=True, registry={'version-disclosure': TwoStepRecipe()}
+    )
+    assert result.verdict == 'inconclusive'
+    assert result.requests_spent == 1
+    assert 'budget' in result.detail
+    assert len(target_app.requests) == 1
+
+
+async def test_verify_refuses_credential_placeholder_in_recipe_headers(
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore
+) -> None:
+    """#341: verify refuses {{cred:...}} placeholders in header names or values without sending anything."""
+    run_id, findings = await make_run(tmp_path, tmp_store, target_app)
+    original = banner_finding(findings)
+
+    class PlaceholderHeaderRecipe:
+        check_id = 'version-disclosure'
+
+        def verify_recipe(self, f: Finding, evidence: Sequence[object]) -> VerificationRecipe:
+            return VerificationRecipe(
+                description='credential placeholder in header',
+                requests=[
+                    VerificationRequest(
+                        method='GET',
+                        path=f'{target_app.base_url}/',
+                        headers={'Authorization': 'Bearer {{cred:PARTEX_CRED_TOKEN}}'},
+                    )
+                ],
+            )
+
+    target_app.requests.clear()
+    result = await run_verification(
+        run_id, original.id, tmp_store, authorized=True, registry={'version-disclosure': PlaceholderHeaderRecipe()}
+    )
+    assert result.verdict == 'inconclusive'
+    assert result.requests_spent == 0
+    assert 'credential' in result.detail
+    assert target_app.requests == []
