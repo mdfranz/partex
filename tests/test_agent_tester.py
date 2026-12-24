@@ -14,7 +14,14 @@ from typing import Any, cast
 import anyio
 import pytest
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.models.test import TestModel
@@ -25,6 +32,7 @@ from rich.console import Console
 from partex import engine, target
 from partex.agent_adapter import CHAT_SETTINGS, TesterDeps, build_tester_agent, run_agent
 from partex.agent_adapter.scope_plugin import ScopeControl, ScopePlugin, current_control
+from partex.agent_adapter.skills import skill_text
 from partex.agent_adapter.tester import (
     BATCH_MAX_ITEMS,
     CODE_MODE_TOOLS,
@@ -35,11 +43,13 @@ from partex.agent_adapter.tester import (
     _requests_used,
 )
 from partex.agent_adapter.tools import REVIEWER_TOOLS, ReviewDeps
+from partex.credentials import CredentialStore
 from partex.engine import LiveSession, LiveSessionRefused, live_session
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.export import export_run_data
 from partex.models import REDACTED, Scope
 from partex.operator_export import render_markdown_report
+from partex.registry import build_registry
 from partex.storage import MAX_REPORT_BYTES, RunStore, artifact_dir, run_reports_dir
 
 _TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
@@ -1985,3 +1995,81 @@ async def test_failed_http_request_and_download_scrub_url_secrets_from_errors(
             dumped = json.dumps(call.args) + json.dumps(call.result)
             assert secret not in dumped
             assert REDACTED in dumped
+
+
+# ── credential placeholder wording (#373) ────────────────────────────────────
+
+
+def _instruction_capturing_model(seen: dict[str, str]) -> FunctionModel:
+    """A model that records the instructions it was given, then answers 'done'."""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen['instructions'] = info.instructions or ''
+        return ModelResponse(parts=[TextPart('done')])
+
+    return streaming(respond)
+
+
+def _credential_placeholder_sites() -> list[str]:
+    """Every model-facing text that tells the agent how to write a credential placeholder."""
+    from partex.agent_adapter.tester import http_request
+
+    skill = build_registry().skills['login-flow-discovery']
+    return [http_request.__doc__ or '', skill_text(skill)]
+
+
+async def test_session_prompt_shows_the_full_credential_placeholder_name(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    seen: dict[str, str] = {}
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        session.client.credentials.set('PARTEX_CRED_SESSION', 'fixture-session-value')
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        tester_deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
+        await agent.run('go', deps=tester_deps, model=_instruction_capturing_model(seen))
+    prompt = seen['instructions']
+    assert 'Credentials you may use (names only): PARTEX_CRED_SESSION' in prompt
+    assert '/cred set PARTEX_CRED_<NAME>' in prompt
+    assert '{{cred:PARTEX_CRED_<NAME>}}' in prompt
+    assert '{{cred:NAME}}' not in prompt
+    assert 'fixture-session-value' not in prompt
+
+
+@pytest.mark.parametrize('site', ['http_request docstring', 'login-flow-discovery skill'])
+def test_every_placeholder_instruction_uses_the_full_name(site: str) -> None:
+    docstring, skill = _credential_placeholder_sites()
+    text = docstring if site == 'http_request docstring' else skill
+    assert '/cred set' in text
+    assert '{{cred:PARTEX_CRED_<NAME>}}' in text
+    assert '{{cred:NAME}}' not in text
+
+
+@pytest.mark.parametrize(
+    ('placeholder', 'problem'),
+    [
+        ('not a name!', 'a placeholder must give the full name, like {{cred:PARTEX_CRED_NAME}}'),
+        ('PARTEX_CRED_SESION', 'unknown credential PARTEX_CRED_SESION; the name must be one partex holds'),
+    ],
+)
+def test_unknown_credential_error_names_the_expected_format(placeholder: str, problem: str) -> None:
+    store = CredentialStore({'PARTEX_CRED_SESSION': 'fixture-session-value'})
+    with pytest.raises(PartexError) as excinfo:
+        store.substitute(f'{{{{cred:{placeholder}}}}}', lambda value: value)
+    message = str(excinfo.value)
+    assert excinfo.value.rule_code == 'credential-missing'
+    assert problem in message
+    assert 'configured names: PARTEX_CRED_SESSION' in message
+    assert 'nothing was sent' in message
+    # A rejected name is never echoed, and no credential value ever reaches the message.
+    assert 'not a name!' not in message
+    assert 'fixture-session-value' not in message
+
+
+def test_unknown_credential_error_says_when_nothing_is_configured() -> None:
+    store = CredentialStore()
+    with pytest.raises(PartexError) as excinfo:
+        store.substitute('{{cred:PARTEX_CRED_SESSION}}', lambda value: value)
+    message = str(excinfo.value)
+    assert 'unknown credential PARTEX_CRED_SESSION' in message
+    assert 'no credentials are configured' in message
+    assert 'configured names' not in message
