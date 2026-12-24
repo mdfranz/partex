@@ -1267,6 +1267,9 @@ async def summarize_run(run_id: str, store: RunStore, model: Model | str) -> Rev
   no network exporter is configured so offline runs and the hermetic test suite never open
   external telemetry sockets. A `chat` or `agent` session with remote export prints which scrubbing
   mode is active (#238).
+- **SDK spans (#353)**: the Anthropic SDK emits its own spans, which Pydantic AI instrumentation settings do not
+  control. Without `--logfire-content`, `configure_telemetry` removes
+  `ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE` before any client is built, so those spans carry metadata only.
 - **One trace per session (#347)**: a `chat` or `agent` session runs under a `partex.run` span (`mode`,
   `run_id`), including the agent session's startup probes. An exception leaving it records only `error_type`.
 - **Local trace log by default**: `review`, `test`, `verify`, `chat` and `agent` also write every

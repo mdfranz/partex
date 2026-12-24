@@ -8,8 +8,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import logfire
 import pytest
+from anthropic import AsyncAnthropic
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic_ai import Agent
@@ -284,3 +286,44 @@ def test_run_span_records_only_the_class_of_an_exception(in_memory_span_exporter
 def test_announce_scrubbing_names_the_mode(content: bool, expected: str, capsys: pytest.CaptureFixture[str]) -> None:
     announce_scrubbing(content=content)
     assert f'logfire content scrubbing: {expected}' in capsys.readouterr().err
+
+
+async def _anthropic_spans(path: Path) -> str:
+    """One Anthropic SDK call, built the way providers build clients (no ``open_telemetry`` option), no network."""
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        message = {
+            'id': 'msg_1',
+            'type': 'message',
+            'role': 'assistant',
+            'model': 'claude-test',
+            'content': [{'type': 'text', 'text': 'reply-marker'}],
+            'stop_reason': 'end_turn',
+            'usage': {'input_tokens': 1, 'output_tokens': 1},
+        }
+        return httpx2.Response(200, json=message)
+
+    http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(respond))
+    async with AsyncAnthropic(api_key='not-a-key', base_url='http://127.0.0.1:9', http_client=http_client) as client:
+        await client.messages.create(
+            model='claude-test',
+            max_tokens=8,
+            system='system-marker',
+            messages=[{'role': 'user', 'content': 'prompt-marker'}],
+        )
+    return path.read_text()
+
+
+@pytest.mark.parametrize('content', [False, True])
+async def test_anthropic_sdk_span_content_follows_the_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: bool
+) -> None:
+    monkeypatch.setenv('ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE', 'content')
+    path = tmp_path / 'trace.jsonl'
+    configure_telemetry(log_path=path, remote=False, service_version='test', content=content)
+
+    spans = await _anthropic_spans(path)
+
+    assert 'anthropic.messages.create' in spans  # the span exists either way
+    for marker in ('system-marker', 'prompt-marker', 'reply-marker'):
+        assert (marker in spans) is content
