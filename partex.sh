@@ -14,7 +14,7 @@
 #   -S, --search-model NAME  optional separate model for web_search [PARTEX_SEARCH_MODEL]: anthropic:<name>,
 #                            google:<name> (API key), google-cloud:<name> (ADC), or openai:<name>; off unless set. Queries
 #                            leave this machine and never go through the Gateway. Anthropic may filter security-research
-#                            queries; repeated filters warn the operator to switch providers or disable search.
+#                            queries; repeated filters warn the operator to resume with another provider or disable search.
 #   -D, --decision-model NAME
 #                            optional decision model for closed-set judgements [PARTEX_DECISION_MODEL]:
 #                            google-decisions:<name>, openai-decisions:<name>, or degraded uncalibrated

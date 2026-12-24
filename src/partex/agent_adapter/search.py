@@ -326,9 +326,10 @@ class WebSearcher:
             return SEARCH_BLOCKED_MESSAGE
         message = (
             f'web search model {self.config.spec} has returned {self.content_filter_results} content-filter '
-            'results in this session. It may not be usable for security-research queries. Restart with a '
-            'different --search-model provider (for example openai: or google:) or omit web search. '
-            'Do not keep rephrasing queries to get around the filter.'
+            'results in this session. It may not be usable for security-research queries. Live search-model '
+            'switching is unavailable: exit and use ./partex.sh --resume -S <provider:model> to continue with a '
+            'different --search-model provider (for example openai: or google:), or resume without -S to disable '
+            'search. Do not keep rephrasing queries to get around the filter.'
         )
         if not self.content_filter_warning_sent:
             self.content_filter_warning_sent = True

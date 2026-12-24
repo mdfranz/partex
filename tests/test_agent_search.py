@@ -793,7 +793,8 @@ async def test_run_agent_prints_repeated_content_filter_warning_to_the_operator(
     output = console.export_text()
     assert output.count('web search warning:') == 1
     assert 'anthropic:fake-search' in output
-    assert 'Restart with a different --search-model provider' in output
+    assert 'Live search-model switching is unavailable' in output
+    assert './partex.sh --resume -S <provider:model>' in output
 
 
 def test_cli_agent_rejects_bad_search_model_before_opening_session(
