@@ -36,6 +36,8 @@ from partex.agent_adapter.skills import skill_text
 from partex.agent_adapter.tester import (
     BATCH_MAX_ITEMS,
     CODE_MODE_TOOLS,
+    HANDOFF_NUDGE,
+    MAX_CREDENTIAL_REFUSALS,
     MODEL_BODY_CHARS,
     TESTER_INSTRUCTIONS,
     TESTER_TOOLS,
@@ -280,6 +282,49 @@ async def test_budget_exhaustion_fails_the_tool(tmp_store: RunStore, tmp_path: P
         result = await drive(session, tmp_store, [('http_request', {'method': 'GET', 'path': '/robots.txt'})])
         (failed,) = tool_returns(result.all_messages())
         assert 'budget' in str(failed.content)
+
+
+# ── credential-refusal guard: stop a model that keeps fabricating {{cred:...}} names (#370) ──────────
+
+
+async def test_empty_credential_store_fails_fast_then_hands_off(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """With no credential configured, a ``{{cred:...}}`` placeholder is refused with nothing sent; after
+    ``MAX_CREDENTIAL_REFUSALS`` in a row the refusal escalates to an operator hand-off (#370)."""
+    placeholder = (
+        'http_request',
+        {'method': 'GET', 'path': '/', 'headers': {'Authorization': '{{cred:PARTEX_CRED_SESSION}}'}},
+    )
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        assert session.client.credentials.names() == ()
+        before = list(target_app.requests)
+        result = await drive(session, tmp_store, [placeholder] * MAX_CREDENTIAL_REFUSALS)
+        returns = [str(part.content) for part in tool_returns(result.all_messages())]
+        assert target_app.requests == before  # nothing reached the wire
+    assert len(returns) == MAX_CREDENTIAL_REFUSALS
+    assert all('no credentials are configured' in text for text in returns)
+    assert HANDOFF_NUDGE not in returns[0]  # the first refusal just explains the fix
+    assert HANDOFF_NUDGE in returns[-1]  # the streak crosses the threshold and hands off
+
+
+async def test_a_successful_send_resets_the_credential_refusal_streak(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """An unknown ``{{cred:...}}`` name is refused and counted, but a request that actually sends breaks the streak,
+    so the hand-off nudge does not fire while the model is still making progress (#370)."""
+    bad = ('http_request', {'method': 'GET', 'path': '/', 'headers': {'Authorization': '{{cred:PARTEX_CRED_NOPE}}'}})
+    good = ('http_request', {'method': 'GET', 'path': '/robots.txt'})
+    calls = [bad] * (MAX_CREDENTIAL_REFUSALS - 1) + [good] + [bad] * (MAX_CREDENTIAL_REFUSALS - 1)
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        session.client.credentials.set('PARTEX_CRED_TOKEN', 'a-real-token-value')  # store non-empty: the generic path
+        result = await drive(session, tmp_store, calls)
+        returns = [str(part.content) for part in tool_returns(result.all_messages())]
+    refusals = [text for text in returns if 'unknown credential' in text]
+    assert len(refusals) == 2 * (MAX_CREDENTIAL_REFUSALS - 1)  # every bad name refused, with nothing sent
+    assert all('no credentials are configured' not in text for text in refusals)  # store is not empty
+    assert any('http_exchange' in text for text in returns)  # the good request sent
+    assert all(HANDOFF_NUDGE not in text for text in returns)  # the mid-streak success keeps it below the threshold
 
 
 async def test_run_check_tool_and_unknown_check_retry(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:

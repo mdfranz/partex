@@ -104,6 +104,39 @@ class BatchRequestItem(BaseModel):
     headers: dict[str, str] | None = None
 
 
+MAX_CREDENTIAL_REFUSALS = 3
+"""Consecutive credential refusals before ``http_request`` stops explaining the name and tells the model to hand the
+engagement back to the operator (#370). ``DetectLoops`` already covers identical repeats; this counts refusals that
+share the ``credential-missing`` cause while the fabricated name keeps changing."""
+
+HANDOFF_NUDGE = (
+    'Stop retrying credentials and hand off to the operator: several credential attempts in a row have been refused '
+    'with nothing sent. Per login-flow-discovery, report what you found and let the operator supply a credential '
+    '(/cred set PARTEX_CRED_<NAME>) or decide how to proceed; do not invent more {{cred:...}} names.'
+)
+
+
+@dataclass(slots=True)
+class LoginGuard:
+    """Mutable per-session tally so a model that keeps fabricating ``{{cred:...}}`` names is told to hand off instead
+    of burning the whole request budget one refusal at a time (#370)."""
+
+    credential_refusals: int = 0
+
+    def record_refusal(self) -> int:
+        """Count one more consecutive credential refusal and return the running streak."""
+        self.credential_refusals += 1
+        return self.credential_refusals
+
+    def reset(self) -> None:
+        """A request got far enough to send, so the refusal streak is broken."""
+        self.credential_refusals = 0
+
+    def refusal_message(self, reason: str) -> str:
+        """*reason* alone until the streak crosses the threshold, then *reason* plus the hand-off directive."""
+        return f'{reason} {HANDOFF_NUDGE}' if self.credential_refusals >= MAX_CREDENTIAL_REFUSALS else reason
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TesterDeps(ReviewDeps):
     """The read-tool deps (``reader`` is the session's engine store) plus the open live session."""
@@ -120,6 +153,9 @@ class TesterDeps(ReviewDeps):
     write_gate: WriteGate = field(default_factory=WriteGate)
     """Operator approval for state-changing requests (#65). Unbound (every write denied) unless the ``/scope``
     plugin binds the terminal picker; shared with :class:`ScopeControl` so both see the same session."""
+    login_guard: LoginGuard = field(default_factory=LoginGuard)
+    """Consecutive-credential-refusal tally (#370); mutated in place like ``write_gate``, so the frozen deps keep
+    one guard for the whole session."""
 
 
 async def _audit(ctx: RunContext[TesterDeps], tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
@@ -220,15 +256,26 @@ async def http_request(
         if len(body) > MAX_REQUEST_BODY_CHARS:
             await _audit(ctx, 'http_request', args, {'refused': 'body-size'})
             raise ToolFailed(f'the request body is over the {MAX_REQUEST_BODY_CHARS}-character limit; nothing was sent')
+    has_placeholder = _has_placeholder(url, headers, body)
+    if has_placeholder and not session.client.credentials.names():
+        # No credential is configured, so every {{cred:...}} name is doomed; say so once, clearly, instead of
+        # letting the model discover it one fabricated name at a time (#370).
+        ctx.deps.login_guard.record_refusal()
+        reason = (
+            'no credentials are configured for this engagement, so a {{cred:...}} placeholder cannot resolve; '
+            'ask the operator to run /cred set PARTEX_CRED_<NAME>. Nothing was sent.'
+        )
+        await _audit(ctx, 'http_request', args, {'refused': 'credential', 'reason': 'no-credentials'})
+        raise ToolFailed(ctx.deps.login_guard.refusal_message(reason))
     try:
         uses, revisions = (
-            preview_credentials(session.client, url, headers=headers, body=body)
-            if _has_placeholder(url, headers, body)
-            else ((), {})
+            preview_credentials(session.client, url, headers=headers, body=body) if has_placeholder else ((), {})
         )
     except PartexError as exc:
-        await _audit(ctx, 'http_request', args, {'refused': 'credential', 'reason': str(exc)})
-        raise ToolFailed(str(exc)) from exc
+        reason = str(exc)
+        ctx.deps.login_guard.record_refusal()
+        await _audit(ctx, 'http_request', args, {'refused': 'credential', 'reason': reason})
+        raise ToolFailed(ctx.deps.login_guard.refusal_message(reason)) from exc
     if verb not in SAFE_METHODS or uses:
         await _approve_write(ctx, verb, url, headers, body, args, secrets, credentials=uses)
     try:
@@ -248,6 +295,7 @@ async def http_request(
         reason = scrub_secrets(str(exc), secrets)
         await _audit(ctx, 'http_request', args, {'error': reason})
         raise ToolFailed(f'request failed: {reason}') from exc
+    ctx.deps.login_guard.reset()  # a request got far enough to send, so the credential-refusal streak is broken (#370)
     args['header_names'] = _request_header_names(headers, evidence.http.request.headers)
     await _audit(ctx, 'http_request', args, {'evidence_id': evidence.id, 'status': evidence.http.response.status_code})
     return await _discovery_note(ctx) + frame_untrusted('http_exchange', _exchange_for_model(evidence, secrets))
