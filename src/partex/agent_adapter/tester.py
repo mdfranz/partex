@@ -206,8 +206,9 @@ async def http_request(
         headers: Optional extra request headers (set ``Content-Type`` when sending a body).
         body: Optional request body text, at most 64 KiB.
 
-    To send a credential, write ``{{cred:NAME}}`` in the query, a header value or the body; you never see the value.
-    Every such request, safe methods included, waits for the operator's approval.
+    To send a credential, write ``{{cred:PARTEX_CRED_<NAME>}}`` in the query, a header value or the body, using the
+    full name the operator set with ``/cred set``; you never see the value. Every such request, safe methods included,
+    waits for the operator's approval.
     """
     verb = method.strip().upper()
     session = ctx.deps.session
@@ -889,9 +890,10 @@ def build_tester_agent(
             f'scope hosts {", ".join(scope.hosts)}, ports {", ".join(map(str, scope.ports)) or "80/443"}, '
             f'paths {", ".join(scope.path_prefixes) or "/"}, excluded {", ".join(scope.exclusions) or "none"}; '
             f'requests used {_requests_used(session.requests_spent, scope.max_requests)}.{_authorized_urls(scope)}{seed}'
-            f'\nCredentials you may use (names only): {", ".join(session.client.credentials.names()) or "none"}. Write '
-            '{{cred:NAME}} in an http_request query, header value or body; each use waits for approval. Never ask the '
-            'operator to type a secret into chat: ask them to run /cred set PARTEX_CRED_<NAME>.'
+            f'\nCredentials you may use (names only): {", ".join(session.client.credentials.names()) or "none"}. Never ask the '
+            'operator to type a secret into chat: ask them to run /cred set PARTEX_CRED_<NAME>. To use one, write '
+            '{{cred:PARTEX_CRED_<NAME>}} in an http_request query, header value or body, with the same full name and '
+            'exactly as it is listed above; each use waits for approval.'
         )
 
     return agent
