@@ -229,14 +229,17 @@ def test_login_flow_discovery_covers_human_required_and_transport_handoff() -> N
     # After #381 the client sends the session's cookies with a supplied one, so the skill no longer
     # makes the agent list every cookie by hand.
     assert 'are sent with it' in lower
+    assert 'replaces the session' not in lower
     # #184: corroboration and guardrails live in this playbook, not in a second skill.
     assert '### Corroborate before you trust the trace' in text
     assert '### What is not evidence' in text
+    assert 'securitySchemes' in text
+    assert '/.well-known/openid-configuration' in text
+    assert '/.well-known/oauth-protected-resource' in text
     assert 'A path name alone' in text
+    assert 'guessed login `POST`' in text
     assert 'None of these justifies a login `POST`' in text
     assert 'auth-discovery' not in registry.skills
-
-    assert 'replaces the session' not in lower
     # #375: confirm cookie vs Authorization: Bearer from client code / 401 and stick to it.
     assert 'Authorization: Bearer' in text
     assert '401' in text

@@ -67,15 +67,36 @@ shape was guessed. The playbook now asks for a second source for every fact it r
 **Sources that corroborate each other**
 
 - **The OpenAPI specification**, when one was captured, against the client's calls: a matching path and
-  method confirms the request shape and the fields.
+  method confirms the request shape and the fields, and `components.securitySchemes` (`apiKey`
+  `in: cookie`, `http` `bearer`, `oauth2`, `openIdConnect`) plus operation-level `security` show what
+  auth schemes the declared API expects (which may differ from an SPA's internal UI session flow).
+- **OAuth / OIDC discovery metadata**: `/.well-known/openid-configuration`,
+  `/.well-known/oauth-authorization-server`, and `/.well-known/oauth-protected-resource` confirm
+  authorization/token endpoints, PKCE support, and trusted authorization servers.
 - **Captured traffic**: a request the client actually made, with its content type and status.
 - **Where authentication is enforced**: an unauthenticated request to a protected endpoint that is
-  refused or redirected to a sign-in page.
+  refused (`401` with `WWW-Authenticate` when present, or `403`) or redirected to a sign-in page.
 
-**Standards:** OWASP API2:2023 (Broken Authentication) for what a login must and must not reveal,
-RFC 6749 for the token and redirect shapes of an OAuth 2.0 flow, and RFC 6265bis for how a cookie
-session is scoped to its host. These frame what the trace should confirm; none of them makes a path name
-proof of anything.
+**Standards:**
+
+- [OWASP WSTG v4.2 Authentication Testing (`WSTG-ATHN`)](https://owasp.org/www-project-web-security-testing-guide/v42/4-Web_Application_Security_Testing/04-Authentication_Testing/README)
+  and `WSTG-INFO-02` / `WSTG-INFO-04` for passive endpoint/IdP discovery and login-flow mapping.
+- [OWASP API2:2023 (Broken Authentication)](https://owasp.org/API-Security/editions/2023/en/0xa2-broken-authentication/)
+  for authentication-mechanism weaknesses, token handling, and brute-force/lockout controls.
+- [OpenAPI 3.1 `securitySchemes`](https://spec.openapis.org/oas/v3.1.0.html#security-scheme-object)
+  for declared cookie, Bearer, OAuth 2.0, and OpenID Connect schemes.
+- [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110) (`401 Unauthorized` and `WWW-Authenticate`
+  challenges), [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749) and
+  [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) (OAuth 2.0 flows and Bearer token challenges),
+  and [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414),
+  [OpenID Connect Discovery 1.0](https://openid.net/specs/openid-connect-discovery-1_0.html), and
+  [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) (`.well-known` authorization-server and
+  protected-resource metadata).
+- [RFC 6265bis (`draft-ietf-httpbis-rfc6265bis`)](https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html)
+  for host-only vs. `Domain` cookie scoping, Public Suffix List checks, and `__Host-`/`__Secure-`
+  prefixes (currently in the RFC Editor Queue).
+
+These frame what the trace should confirm; none of them makes a path name proof of anything.
 
 **Why a second skill was not added**
 
