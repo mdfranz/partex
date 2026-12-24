@@ -202,6 +202,31 @@ async def test_missing_credential_aborts_before_any_socket(
     assert target_app.requests == []
 
 
+async def test_run_records_credential_and_role_names_for_a_later_resume(
+    target_app: FixtureApp, tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#337: a resumed session can carry the declared names over; only names are ever recorded."""
+    import json
+
+    monkeypatch.setenv('PARTEX_CRED_SESSION', 'fixture-session-value')
+    monkeypatch.setenv('PARTEX_ROLE_OWNER', 'fixture-owner-value')
+    directory = engagement_dir(tmp_path, target_app)
+    manifest = directory / 'engagement.json'
+    data = json.loads(manifest.read_text())
+    data['credentials'] = {'session': 'PARTEX_CRED_SESSION'}
+    data['roles'] = {'owner': 'PARTEX_ROLE_OWNER'}
+    manifest.write_text(json.dumps(data))
+    result = await run_test(directory, tmp_store, ['version-disclosure'], authorized=True)
+    assert result.state == 'checks_complete', result.error
+    (row,) = [call for call in await tmp_store.tool_calls(result.run_id) if call.tool == 'credential_names']
+    assert row.args == {
+        'credentials': {'session': 'PARTEX_CRED_SESSION'},
+        'roles': {'owner': 'PARTEX_ROLE_OWNER'},
+    }
+    stored = json.dumps(row.args) + json.dumps(row.result)
+    assert 'fixture-session-value' not in stored and 'fixture-owner-value' not in stored
+
+
 # ── The live path itself ──────────────────────────────────────────────────────
 
 

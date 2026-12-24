@@ -503,6 +503,21 @@ def _apply_insecure(engagement: Engagement, insecure: bool) -> Engagement:
     return engagement.model_copy(update={'tls': TlsPolicy(verify=False, insecure_hosts=engagement.tls.insecure_hosts)})
 
 
+async def _record_credential_names(store: RunStore, run_id: str, engagement: Engagement) -> None:
+    """Record which credential and role names the engagement declares, so a resumed session can carry them over (#337).
+
+    Environment variable names only: no value is ever stored here or anywhere else. Nothing loads from this record.
+    """
+    if not engagement.credentials and not engagement.roles:
+        return
+    await store.record_tool_call(
+        run_id,
+        CREDENTIAL_NAMES_TOOL,
+        {'credentials': engagement.credentials, 'roles': engagement.roles},
+        {'loaded': False},
+    )
+
+
 async def _record_tls_policy(store: RunStore, run_id: str, engagement: Engagement) -> None:
     """Audit and announce a run that does not verify certificates; silent for the strict default (#71)."""
     tls = engagement.tls
@@ -648,6 +663,7 @@ async def run_test(
         engagement=engagement,
     )
     await _record_tls_policy(store, run_id, engagement)
+    await _record_credential_names(store, run_id, engagement)
 
     captured: list[Evidence] = []
     findings: list[Finding] = []
@@ -829,6 +845,10 @@ async def run_test(
         for handle in role_client_handles.values():
             await handle.client.aclose()
         await client.aclose()
+
+
+CREDENTIAL_NAMES_TOOL = 'credential_names'
+"""The audit-log tool name for the credential and role names a run's engagement declared (#337)."""
 
 
 CREDENTIAL_TALLY_TOOL = 'credential_tally'
@@ -1573,6 +1593,7 @@ async def live_session(
         engagement=engagement,
     )
     await _record_tls_policy(store, run_id, engagement)
+    await _record_credential_names(store, run_id, engagement)
     session = LiveSession(run_id=run_id, engagement=engagement, registry=registry, store=store)
     with run_span(run_id, 'agent'):  # startup probes and every turn in one trace (#347)
         try:
