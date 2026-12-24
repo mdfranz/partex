@@ -9,7 +9,11 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
 
+import anyio
 import pytest
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -432,6 +436,43 @@ async def test_failed_briefing_still_opens_the_chat(
     assert 'briefing unavailable' in buffer.getvalue()
     (call,) = calls
     assert 'already gave the operator' not in call['instructions']
+
+
+async def test_model_timeouts_allow_another_prompt_in_pax(
+    seeded: tuple[RunReader, str, str, HttpEvidence, HttpEvidence, Finding],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import partex.agent_adapter as adapter
+
+    reader, run_id, _, _, _, _ = seeded
+    console, buffer = _console()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(adapter, 'SESSION_MODEL_REQUEST_TIMEOUT_SECONDS', 0.5)
+
+    async def brief_without_response(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        await anyio.sleep_forever()
+        raise AssertionError('the briefing was never cancelled')
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        if any(part.part_kind == 'user-prompt' and part.content == 'Ask again' for part in messages[-1].parts):
+            yield 'Second prompt answered'
+        else:
+            yield 'Partial response'
+            await anyio.sleep_forever()
+
+    model = FunctionModel(brief_without_response, stream_function=stream)
+    with create_pipe_input() as keyboard, create_app_session(input=keyboard, output=DummyOutput()):
+        keyboard.send_text('Wait for model\rAsk again\r/exit\r')
+        with anyio.fail_after(10):
+            await adapter.run_chat(run_id, reader.path, model, console=console)
+
+    shown = ' '.join(buffer.getvalue().split())
+    assert 'briefing unavailable' in shown
+    assert 'Partial response' in shown
+    assert 'ModelRequestTimeout' in shown
+    assert shown.count('timed out after 0.5 seconds') == 2
+    assert 'Second prompt answered' in shown
 
 
 async def test_terminal_waits_for_enter_after_the_briefing(

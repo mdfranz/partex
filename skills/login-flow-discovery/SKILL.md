@@ -85,12 +85,11 @@ When a flow is human-required:
    - **Session cookie:** Name the exact cookie confirmed from client or response evidence, ask
      the operator to copy its value from DevTools → Application → Cookies, and run
      `/cred set PARTEX_CRED_SESSION` and paste at the hidden prompt. Verify with
-     `Cookie: <name>={{cred:PARTEX_CRED_SESSION}}`. **An explicit `Cookie` header replaces the
-     session's other cookies; it does not add to them.** If the application also needs another
-     cookie (a CSRF or bot-protection cookie, for example), name each one, have the operator supply
-     each through `/cred set`, and send all of them in that one header, such as
-     `Cookie: session={{cred:PARTEX_CRED_SESSION}}; csrftoken={{cred:PARTEX_CRED_CSRF}}`. A request
-     that fails while other cookies are missing can look like a bad session when the session is fine.
+     `Cookie: <name>={{cred:PARTEX_CRED_SESSION}}`. Cookies the session already holds for the
+     host, such as a CSRF cookie the target set earlier, are sent with it, and a cookie you name
+     replaces a session cookie of the same name. If the application needs a cookie the session does
+     not hold, name it, have the operator supply it through `/cred set`, and include it in the same
+     header.
 4. **Stick to the confirmed transport.** Once client code establishes Bearer authentication (or
    a specific cookie name), keep using that transport. Do not revert to guessing cookie names or
    conclude the operator is logged out simply because a guessed cookie is absent.

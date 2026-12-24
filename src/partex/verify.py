@@ -41,7 +41,7 @@ from .models import (
     get_header,
 )
 from .storage import RunStore
-from .target import ScopedHttpClient
+from .target import RequestBudget, ScopedHttpClient
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,46 +174,61 @@ async def run_verification(
         await store.add_evidence(run_id, evidence, count_request=True)
         replays.append(evidence)
 
-    client = ScopedHttpClient(engagement, source=f'capture:{run_id}:verify', on_capture=on_capture)
+    # Each recipe step gets its own client (and cookie jar) so Set-Cookie on one step never bleeds into
+    # another role's replay (#341), while sharing one budget and DNS pin table across the verification.
+    budget = RequestBudget(engagement.scope.max_requests, engagement.scope.max_rps, engagement.scope.max_write_requests)
+    pins: dict[str, str] = {}
     try:
-        try:
-            for request in recipe.requests:
-                if any(PLACEHOLDER.search(part) for part in (request.path, request.body or '')):
-                    raise PartexError('the recipe needs a credential, which verify does not substitute')
-                absolute = _absolute_replay_url(request.path, _origin_of(original))
-                await client.request(request.method, absolute, headers=list(request.headers), body=request.body)
-        except BudgetExhausted as exc:
-            return await _record(
-                store,
-                run_id,
-                finding,
-                replays,
-                verdict='inconclusive',
-                replayable=False,
-                detail=f'replay exhausted the engagement budget: {exc}',
-                counterevidence='budget exhaustion is a local limit, not evidence about the target',
-                requests_spent=client.requests_spent,
-                transition=False,
-            )
-        except ScopeViolation as exc:
-            raise PartexError(
-                f'replay left the run scope (recipe or target drift): {exc}', rule_code='verify-scope'
-            ) from exc
-        except PartexError as exc:
-            return await _record(
-                store,
-                run_id,
-                finding,
-                replays,
-                verdict='inconclusive',
-                replayable=False,
-                detail=f'replay did not complete: {exc}',
-                counterevidence='no response was captured; unreachability is not evidence of a fix',
-                requests_spent=client.requests_spent,
-                transition=False,
-            )
-    finally:
-        await client.aclose()
+        for request in recipe.requests:
+            if any(
+                PLACEHOLDER.search(part)
+                for part in (
+                    request.path,
+                    request.body or '',
+                    *request.headers.keys(),
+                    *request.headers.values(),
+                )
+            ):
+                raise PartexError('the recipe needs a credential, which verify does not substitute')
+            absolute = _absolute_replay_url(request.path, _origin_of(original))
+            async with ScopedHttpClient(
+                engagement,
+                source=f'capture:{run_id}:verify',
+                on_capture=on_capture,
+                budget=budget,
+                pins=pins,
+            ) as client:
+                await client.request(request.method, absolute, headers=request.headers, body=request.body)
+    except BudgetExhausted as exc:
+        return await _record(
+            store,
+            run_id,
+            finding,
+            replays,
+            verdict='inconclusive',
+            replayable=False,
+            detail=f'replay exhausted the engagement budget: {exc}',
+            counterevidence='budget exhaustion is a local limit, not evidence about the target',
+            requests_spent=budget.requests_spent,
+            transition=False,
+        )
+    except ScopeViolation as exc:
+        raise PartexError(
+            f'replay left the run scope (recipe or target drift): {exc}', rule_code='verify-scope'
+        ) from exc
+    except PartexError as exc:
+        return await _record(
+            store,
+            run_id,
+            finding,
+            replays,
+            verdict='inconclusive',
+            replayable=False,
+            detail=f'replay did not complete: {exc}',
+            counterevidence='no response was captured; unreachability is not evidence of a fix',
+            requests_spent=budget.requests_spent,
+            transition=False,
+        )
 
     replay_exchanges = [item for item in replays if isinstance(item, HttpEvidence)]
     if not replay_exchanges:
@@ -226,7 +241,7 @@ async def run_verification(
             replayable=False,
             detail='replay captured no http exchange',
             counterevidence='no response was captured; unreachability is not evidence of a fix',
-            requests_spent=client.requests_spent,
+            requests_spent=budget.requests_spent,
             transition=False,
         )
     # #176: every captured replay goes to the matcher. Checks that predate the
@@ -249,7 +264,7 @@ async def run_verification(
             detail=f'replay still exhibits the finding ({finding.subject}); response status {status}',
             counterevidence=f'the replay reached the target (HTTP {status}); scope, budget, and '
             'reachability preconditions all held',
-            requests_spent=client.requests_spent,
+            requests_spent=budget.requests_spent,
             transition=True,
         )
     return await _record(
@@ -262,7 +277,7 @@ async def run_verification(
         detail=f'replay no longer exhibits the finding ({finding.subject}); response status {status}',
         counterevidence=f'a clean response arrived (HTTP {status}), so absence is evidence of '
         'absence, not unreachability',
-        requests_spent=client.requests_spent,
+        requests_spent=budget.requests_spent,
         transition=True,
     )
 
