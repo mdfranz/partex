@@ -740,6 +740,63 @@ async def test_run_agent_startup_line_and_search_visibility(
     assert 'queries leave this machine' in out
 
 
+async def test_run_agent_prints_repeated_content_filter_warning_to_the_operator(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#390: the production wiring surfaces the warning outside the model-visible tool error."""
+
+    class AlwaysBlockedSearchModel(FakeNativeSearchModel):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            return ModelResponse(parts=[], finish_reason='content_filter', model_name='fake')
+
+    async def skip_check(agent: Any, *, spec: str) -> None:
+        del agent, spec
+
+    async def fake_chat(agent: Any, **kwargs: Any) -> None:
+        del agent
+        searcher = kwargs['deps'].searcher
+        assert searcher is not None
+
+        async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+            pass
+
+        for query in ('first query', 'second query', 'third query'):
+            with contextlib.suppress(ToolFailed):
+                await searcher.search(query, secrets=(), audit=audit)
+
+    monkeypatch.setattr(agent_adapter, 'verify_search_model', skip_check)
+    monkeypatch.setattr(agent_adapter, 'chat', fake_chat)
+    config = SearchModelConfig(
+        spec='anthropic:fake-search',
+        provider='anthropic',
+        model_name='fake-search',
+        auth_mode='api_key',
+        model=AlwaysBlockedSearchModel(),
+    )
+    console = Console(record=True)
+    await run_agent(
+        _engagement(tmp_path, target_app),
+        tmp_path / 'runs.db',
+        'test',
+        authorized=True,
+        checks=(),
+        briefing=False,
+        search_model=config,
+        console=console,
+    )
+
+    output = console.export_text()
+    assert output.count('web search warning:') == 1
+    assert 'anthropic:fake-search' in output
+    assert 'Live search-model switching is unavailable' in output
+    assert './partex.sh --resume -S <provider:model>' in output
+
+
 def test_cli_agent_rejects_bad_search_model_before_opening_session(
     tmp_path: Path, target_app: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1006,6 +1063,48 @@ async def test_a_blocked_or_malformed_search_response_fails_without_leaking_the_
         assert message == 'web search failed: unreadable search response'
         assert audited == [{'error': 'unreadable search response'}]
     assert searcher.calls_used == 1  # the query left the machine
+
+
+async def test_repeated_content_filters_warn_the_operator_once_without_query_or_response_content() -> None:
+    """#390: repeated provider refusals recommend changing search models, not filter-evading rewrites."""
+    marker = 'raw-provider-response-marker'
+
+    class AlwaysBlockedSearchModel(FakeNativeSearchModel):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            return ModelResponse(
+                parts=[], finish_reason='content_filter', provider_details={'refusal': marker}, model_name='fake'
+            )
+
+    warnings: list[str] = []
+    searcher = _searcher_with_sources(0)
+    searcher.agent = build_search_agent(AlwaysBlockedSearchModel(), provider='anthropic')
+    searcher.operator_warning = warnings.append
+
+    async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        pass
+
+    queries = ('first target-specific query', 'second target-specific query', 'third target-specific query')
+    messages = []
+    for query in queries:
+        with pytest.raises(ToolFailed) as failed:
+            await searcher.search(query, secrets=(), audit=audit)
+        messages.append(str(failed.value))
+
+    assert searcher.content_filter_results == 3
+    assert len(warnings) == 1
+    warning = warnings[0]
+    assert 'anthropic:fake' in warning and '2 content-filter results' in warning
+    assert '--search-model' in warning and 'openai:' in warning and 'google:' in warning
+    assert 'Do not keep rephrasing' in warning
+    assert 'Rephrase' in messages[0]
+    assert messages[1] == warning and '3 content-filter results' in messages[2]
+    assert all(query not in warning for query in queries)
+    assert marker not in warning and marker not in ''.join(messages)
 
 
 @pytest.mark.parametrize('finish_reason', ['content_filter', None, 'http_error', 'stop'])

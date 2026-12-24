@@ -279,6 +279,7 @@ async def run_agent(
                     agent=build_search_agent(
                         recorded_search, provider=search_model.provider, model_settings=search_safety
                     ),
+                    operator_warning=lambda message: console.print(f'[yellow]web search warning:[/] {message}'),
                 )
             _decision_runner: DecisionRunner | None = None
             if decision_model is not None:
