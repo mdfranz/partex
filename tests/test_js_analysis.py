@@ -182,6 +182,60 @@ def _stored_artifact(
     return artifact.model_copy(update={'id': evidence_id(artifact)})
 
 
+def test_js_analysis_collects_login_and_session_signal_names_only() -> None:
+    """#397: header names, storage key names, credential modes and schemes; never a value."""
+    js = b"""
+const token = localStorage.getItem('access_token');
+sessionStorage.setItem('refreshToken', r);
+const theme = localStorage.getItem('theme');
+fetch('/api/me', { credentials: 'include', headers: { 'X-CSRF-Token': csrf, Authorization: 'Bearer ' + token } });
+axios.defaults.withCredentials = true;
+api.get('/api/login', { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+client.headers.get('X-Auth-Token');
+const raw = document.cookie;
+"""
+    result = analyze_js_bytes(js)
+    assert result.auth_hints == (
+        ('auth-scheme', 'Bearer'),
+        ('cookie-access', 'document.cookie'),
+        ('credential-mode', 'credentials: include'),
+        ('credential-mode', 'withCredentials: true'),
+        ('header', 'Authorization'),
+        ('header', 'X-Auth-Token'),
+        ('header', 'X-CSRF-Token'),
+        ('header', 'X-Requested-With'),
+        ('storage-key', 'localStorage: access_token'),
+        ('storage-key', 'sessionStorage: refreshToken'),
+    )
+
+
+def test_js_analysis_auth_hints_never_carry_a_value() -> None:
+    """#397: a pasted value used as a key name, or sent as a header, is not repeated in the hints."""
+    secret = 'S3cr3tTokenValue98127645'
+    result = analyze_js_bytes(
+        f"localStorage.setItem('{secret}', x); fetch('/api/me', {{headers: {{'X-CSRF-Token': '{secret}'}}}});".encode()
+    )
+    assert result.auth_hints == (('header', 'X-CSRF-Token'),)
+    assert secret not in repr(result.auth_hints)
+
+
+def test_js_analysis_auth_hints_absent_for_a_bundle_without_them() -> None:
+    assert analyze_js_bytes(b'const total = add(1, 2); export default total;').auth_hints == ()
+
+
+def test_js_analysis_reports_auth_hints_as_one_info_finding(tmp_path: Path) -> None:
+    """#397: one ``info`` finding names the bundle, so the login playbook can start there."""
+    artifact = _stored_artifact(tmp_path, b"fetch('/api/me', {credentials: 'include', headers: {'X-CSRF-Token': t}});")
+    drafts = [d for d in js_analysis_check.review([artifact]) if d.subject == 'js:auth-hints']
+    assert len(drafts) == 1
+    (draft,) = drafts
+    assert draft.severity == 'info'
+    assert draft.evidence_ids == [artifact.id]
+    assert 'credential-mode (credentials: include)' in draft.description
+    assert 'header (X-CSRF-Token)' in draft.description
+    assert 'never values' in draft.description
+
+
 def test_js_analysis_fixture_deterministic_and_redacted(tmp_path: Path) -> None:
     artifact = _stored_artifact(tmp_path, FIXTURE_JS.read_bytes())
 
