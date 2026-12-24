@@ -401,7 +401,8 @@ def build_parser() -> argparse.ArgumentParser:
     agent.add_argument(
         '--search-model',
         default=None,
-        help='optional separate model for web_search (anthropic:, google:, google-cloud:, or openai:<name>)',
+        help='optional separate model for web_search (anthropic:, google:, google-cloud:, or openai:<name>); '
+        'Anthropic may filter security-research queries, and repeated filters trigger an operator warning',
     )
     agent.add_argument(
         '-D',
