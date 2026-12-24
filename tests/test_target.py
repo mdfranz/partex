@@ -166,6 +166,7 @@ def test_no_bypass_api() -> None:
     """The only send paths are request/follow_redirect — no escape hatch (set_scope only ever extends, #64;
     set_method_policy and set_request_budget are the audited operator paths that amend the method policy and
         max_requests, #306/#319)."""
+    # credential_tally (#372) only reads two counters; it cannot send anything.
     public = {
         name
         for name in dir(ScopedHttpClient)
@@ -173,6 +174,7 @@ def test_no_bypass_api() -> None:
     }
     assert public == {
         'aclose',
+        'credential_tally',
         'download_asset',
         'follow_redirect',
         'request',
@@ -1194,6 +1196,24 @@ async def test_explicit_cookie_header_is_sent_together_with_the_sessions_cookies
     assert _PASSWORD not in supplied.model_dump_json()
 
 
+@pytest.mark.parametrize('value', ['', ';'])
+async def test_cookie_header_naming_no_cookie_is_recorded_as_empty(value: str) -> None:
+    """With no session cookie either, the sent header is empty and evidence must still be recorded (#381)."""
+    engagement = Engagement.model_validate(
+        {
+            'target': {'name': 'x', 'base_url': 'https://app.test/'},
+            'scope': {'hosts': ['app.test'], 'path_prefixes': ['/'], 'max_rps': 64, 'max_requests': 9},
+            'authorization': {'attestation': 'hermetic', 'operator': 'test'},
+        }
+    )
+    transport = httpx2.MockTransport(lambda request: httpx2.Response(200, text='ok'))
+
+    async with ScopedHttpClient(engagement, resolver=lambda host: '127.0.0.1', transport=transport) as client:
+        evidence = await client.request('GET', 'https://app.test/', headers={'Cookie': value})
+
+    assert get_header(evidence.http.request.headers, 'cookie') == ''
+
+
 async def test_follow_redirect_uses_rotated_jar_cookies_and_strips_cross_origin_credentials() -> None:
     """Redirect follow lets the jar supply updated/domain-scoped cookies and strips cross-origin Authorization."""
     wire: list[tuple[str, str, str | None, str | None, str | None]] = []
@@ -1253,6 +1273,25 @@ async def test_follow_redirect_uses_rotated_jar_cookies_and_strips_cross_origin_
         ('app.test', '/jump', 'sid=authed', 'Bearer role-a', None),
         ('other.test', '/land', None, None, None),
     ]
+
+
+async def test_credential_tally_counts_credentialed_requests_and_target_refusals() -> None:
+    """#372: a request whose template carried a credential is counted once, and again when the target refuses it."""
+    statuses = iter((401, 200, 403))
+    refused_then_ok = httpx2.MockTransport(lambda request: httpx2.Response(next(statuses), text='response'))
+    header = {'Authorization': 'Bearer {{cred:PARTEX_CRED_PW}}'}
+
+    async with ScopedHttpClient(
+        _cred_engagement(),
+        resolver=lambda host: '127.0.0.1',
+        transport=refused_then_ok,
+        credentials=CredentialStore({'PARTEX_CRED_PW': 'fixture-password-value'}),
+    ) as client:
+        assert client.credential_tally() == (0, 0)
+        await client.request('GET', 'http://app.test/me', headers=header, substitute=True)  # 401
+        assert client.credential_tally() == (1, 1)
+        await client.request('GET', 'http://app.test/me', headers=header, substitute=True)  # 200
+        assert client.credential_tally() == (2, 1)
 
 
 # ── {{cred:NAME}} substitution and redaction (#183) ───────────────────────────
