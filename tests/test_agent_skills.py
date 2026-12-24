@@ -226,7 +226,10 @@ def test_login_flow_discovery_covers_human_required_and_transport_handoff() -> N
     assert 'client code is the' in lower and 'deciding evidence' in lower
     assert 'does not establish either' in text
     assert 'or `PARTEX_CRED_SESSION`' not in text
-    assert 'replaces the' in lower and 'other cookies' in lower
+    # After #381 the client sends the session's cookies with a supplied one, so the skill no longer
+    # makes the agent list every cookie by hand.
+    assert 'are sent with it' in lower
+    assert 'replaces the session' not in lower
     # #375: confirm cookie vs Authorization: Bearer from client code / 401 and stick to it.
     assert 'Authorization: Bearer' in text
     assert '401' in text

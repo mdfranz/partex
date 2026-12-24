@@ -1126,30 +1126,63 @@ async def test_cookies_stay_with_the_hostname_that_set_them_despite_dns_pinning(
     assert get_header(redacted.http.request.headers, 'cookie') == 'sid=<redacted>'
 
 
-async def test_explicit_cookie_header_replaces_the_jar_instead_of_adding_to_it() -> None:
-    """A supplied session cookie does not carry the jar's other cookies; the login skill warns the agent (#379)."""
-    wire: list[str | None] = []
+async def test_explicit_cookie_header_is_sent_together_with_the_sessions_cookies() -> None:
+    """#381: a supplied session cookie goes out with the cookies the session already holds for that host."""
+    wire: list[tuple[str, str | None]] = []
 
     def respond(request: httpx2.Request) -> httpx2.Response:
-        wire.append(request.headers.get('cookie'))
+        wire.append((request.headers['host'], request.headers.get('cookie')))
         headers = {'Set-Cookie': 'csrftoken=abc; Path=/'} if request.url.path == '/' else {}
         return httpx2.Response(200, headers=headers, text='ok')
 
     engagement = Engagement.model_validate(
         {
             'target': {'name': 'x', 'base_url': 'https://app.test/'},
-            'scope': {'hosts': ['app.test'], 'path_prefixes': ['/'], 'max_rps': 64, 'max_requests': 9},
+            'scope': {
+                'hosts': ['app.test', 'other.test'],
+                'path_prefixes': ['/'],
+                'max_rps': 64,
+                'max_requests': 9,
+            },
             'authorization': {'attestation': 'hermetic', 'operator': 'test'},
         }
     )
-    async with ScopedHttpClient(
-        engagement, resolver=lambda host: '127.0.0.1', transport=httpx2.MockTransport(respond)
-    ) as client:
-        await client.request('GET', 'https://app.test/')  # the jar now holds csrftoken
-        await client.request('GET', 'https://app.test/me')  # sent on its own
-        await client.request('GET', 'https://app.test/me', headers={'Cookie': 'session=xyz'})
+    captured: list[HttpEvidence] = []
 
-    assert wire == [None, 'csrftoken=abc', 'session=xyz']
+    async def keep(evidence: HttpEvidence) -> None:
+        captured.append(evidence)
+
+    async with ScopedHttpClient(
+        engagement,
+        resolver=lambda host: '127.0.0.1',
+        transport=httpx2.MockTransport(respond),
+        credentials=CredentialStore({'PARTEX_CRED_PW': _PASSWORD}),
+        on_capture=keep,
+    ) as client:
+        await client.request('GET', 'https://app.test/')  # the jar now holds csrftoken for app.test
+        await client.request('GET', 'https://app.test/me')
+        # A credentialed cookie: the session's cookie is sent too.
+        supplied = await client.request(
+            'GET', 'https://app.test/me', headers={'Cookie': 'session=' + '{{cred:PARTEX_CRED_PW}}'}, substitute=True
+        )
+        # An explicitly named cookie replaces the session's cookie of the same name.
+        await client.request('GET', 'https://app.test/me', headers={'Cookie': 'csrftoken=zzz; other=1'})
+        # The session's cookies stay with the host that set them.
+        await client.request('GET', 'https://other.test/me', headers={'Cookie': 'session=xyz'})
+
+    assert wire == [
+        ('app.test', None),
+        ('app.test', 'csrftoken=abc'),
+        ('app.test', f'csrftoken=abc; session={_PASSWORD}'),
+        ('app.test', 'csrftoken=zzz; other=1'),
+        ('other.test', 'session=xyz'),
+    ]
+    # Evidence shows the cookie the caller named as its template, beside the session's other cookie,
+    # and never the credential value; the whole header is marked as a secret field.
+    cookie_index = next(i for i, (name, _) in enumerate(supplied.http.request.headers) if name.lower() == 'cookie')
+    assert supplied.http.request.headers[cookie_index][1] == 'csrftoken=abc; session={{cred:PARTEX_CRED_PW}}'
+    assert f'$.http.request.headers[{cookie_index}][1]' in supplied.secret_fields
+    assert _PASSWORD not in supplied.model_dump_json()
 
 
 async def test_follow_redirect_uses_rotated_jar_cookies_and_strips_cross_origin_credentials() -> None:
