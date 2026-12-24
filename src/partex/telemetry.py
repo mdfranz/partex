@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 LOG_FILE_ENV = 'PARTEX_LOG_FILE'
 LOGFIRE_ENV = 'PARTEX_LOGFIRE'
 LOGFIRE_CONTENT_ENV = 'PARTEX_LOGFIRE_CONTENT'
+ANTHROPIC_CONTENT_ENV = 'ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE'
+"""Puts prompts and replies on the Anthropic SDK's own spans, which Pydantic AI's settings do not control (#353)."""
 LOGGED_COMMANDS = frozenset({'review', 'test', 'verify', 'chat', 'agent'})
 """Commands that log to a file by default; the read-only listing/export commands do not."""
 
@@ -183,6 +185,8 @@ def configure_telemetry(*, log_path: Path | None, remote: bool, service_version:
     """Configure Logfire once for the process: the local JSONL log, and remote export only if *remote*.
 
     With *content*, model and tool content skips the default scrubber (see :data:`CONTENT_ATTRIBUTES`).
+    Without it, :data:`ANTHROPIC_CONTENT_ENV` is removed from this process. The SDK reads it when a client is
+    constructed, so call this before building any model.
     Target-request ``target_path`` keeps its route words, ``target_query_keys`` its names, and a web search's
     ``search_query`` its text in all modes (:func:`keep_target_path`, #269, #345).
 
@@ -190,6 +194,8 @@ def configure_telemetry(*, log_path: Path | None, remote: bool, service_version:
     """
     import logfire
 
+    if not content:
+        os.environ.pop(ANTHROPIC_CONTENT_ENV, None)
     processors = [] if log_path is None else [SimpleSpanProcessor(JsonlSpanExporter(log_path))]
     logfire.configure(
         service_name='partex',
