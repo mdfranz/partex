@@ -247,6 +247,33 @@ def test_login_flow_discovery_covers_human_required_and_transport_handoff() -> N
     assert 'do not revert to' in lower and 'guessing cookie names' in lower
 
 
+def test_login_flow_discovery_single_pass_recipe_and_immediate_mfa_handoff() -> None:
+    """#395: one bounded Monty recipe replaces serial greps, and an OTP challenge stops analysis."""
+    text = skill_text(build_registry().skills['login-flow-discovery'])
+    section = text.split('### Single-pass bundle trace', 1)[1].split('### Corroborate before you trust the trace', 1)[0]
+    snippet = section.split('```python\n', 1)[1].split('```', 1)[0]
+
+    # The recipe is self-contained, discovers mounted artifacts instead of copying SHA-256 paths,
+    # makes one combined regex pass, strips the read-tool envelope, and bounds/sanitizes its output.
+    assert 'await list_evidence()' in snippet
+    assert "Path('/artifacts')" in snippet and "row['sha256']" in snippet
+    assert "re.sub(r'</?partex_untrusted_data[^>]*>', '', raw)" in snippet
+    assert 'PATTERN.finditer(src)' in snippet and snippet.count('PATTERN.finditer(src)') == 1
+    assert "f'{ROUTE}|{SIGNAL}|{STATUS}'" in snippet
+    assert 'ROUTE_RE.fullmatch(token)' in snippet and 'STATUS_RE.fullmatch(token)' in snippet
+    assert 'remaining = 40' in snippet and 'context[:360]' in snippet
+    assert "re.sub(quoted, '<string>', context)" in snippet
+    assert 'lambda' not in snippet
+
+    lower = text.lower()
+    assert 'interactive 2fa/mfa means immediate handoff' in lower
+    assert 'stop immediately and ask the' in lower
+    assert 'do not re-grep bundles' in lower
+    assert 'traced client resubmit call site is authoritative' in lower
+    assert 'only when that call site actually reads and sends it' in lower
+    assert 'never invent a header or cookie' in lower
+
+
 def test_auth_skills_name_login_flow_discovery_as_a_prerequisite() -> None:
     """The two playbooks that assume a working session point at the one that derives it."""
     registry = build_registry()
