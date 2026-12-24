@@ -74,7 +74,7 @@ from .target import (
     preview_request_headers,
     tls_unverified,
 )
-from .telemetry import run_span
+from .telemetry import bind_session_secrets, run_span
 
 ENTRY_POINT_GROUP = 'partex.checks'
 MAX_DRAFTS_PER_CHECK = 1000
@@ -1598,7 +1598,7 @@ async def live_session(
     await _record_tls_policy(store, run_id, engagement)
     await _record_credential_names(store, run_id, engagement)
     session = LiveSession(run_id=run_id, engagement=engagement, registry=registry, store=store)
-    with run_span(run_id, 'agent'):  # startup probes and every turn in one trace (#347)
+    with bind_session_secrets(session.client.credentials.secrets), run_span(run_id, 'agent'):  # one trace (#347, #413)
         try:
             if initial_pass:
                 await session.request('GET', engagement.target.base_url)

@@ -34,7 +34,7 @@ from pydantic_ai.models.decision import DecisionHandOff
 from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.settings import ModelSettings
 
-from ..models import REDACTED, ArtifactEvidence, ConfigEvidence, Evidence, HttpEvidence, redact
+from ..models import ArtifactEvidence, ConfigEvidence, Evidence, HttpEvidence, redact, scrub_secrets
 from ..models_config import DecisionModelConfig
 from ..telemetry import suppress_unconfigured_warning
 from .tools import UNTRUSTED_TAG
@@ -110,12 +110,8 @@ _ARITHMETIC_PREDICATE_RE = re.compile(
 
 
 def scrub_text(text: str, *, secrets: Iterable[str] = ()) -> str:
-    """Replace every non-empty registered secret in *text* with :data:`~partex.models.REDACTED`."""
-    cleaned = text
-    for secret in secrets:
-        if secret:
-            cleaned = cleaned.replace(secret, REDACTED)
-    return cleaned
+    """Replace every non-empty registered secret (raw, JSON-escaped, percent- or ``+``-encoded) in *text*."""
+    return scrub_secrets(text, secrets)
 
 
 def frame_decision_excerpt(
