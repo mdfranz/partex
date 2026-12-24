@@ -252,8 +252,9 @@ async def http_request(
         body: Optional request body text, at most 64 KiB.
 
     To send a credential, write ``{{cred:PARTEX_CRED_<NAME>}}`` in the query, a header value or the body, using the
-    full name the operator set with ``/cred set``; you never see the value. Every such request, safe methods included,
-    waits for the operator's approval.
+    full name the operator set with ``/cred set``, which takes only the name and reads the value at a hidden
+    prompt (never tell the operator to put the value on the command line); you never see the value. Every
+    such request, safe methods included, waits for the operator's approval.
     """
     verb = method.strip().upper()
     session = ctx.deps.session
@@ -965,7 +966,9 @@ def build_tester_agent(
             'refused until the operator changes the method policy (/method); '
             f'requests used {_requests_used(session.requests_spent, scope.max_requests)}.{_authorized_urls(scope)}{seed}'
             f'\nCredentials you may use (names only): {", ".join(session.client.credentials.names()) or "none"}. Never ask the '
-            'operator to type a secret into chat: ask them to run /cred set PARTEX_CRED_<NAME>. To use one, write '
+            'operator to type a secret into chat: ask them to run /cred set PARTEX_CRED_<NAME>. That command takes '
+            'only the name and then reads the value at a hidden prompt, so never tell the operator to put the value '
+            'on the command line. To use one, write '
             '{{cred:PARTEX_CRED_<NAME>}} in an http_request query, header value or body, with the same full name and '
             'exactly as it is listed above; each use waits for approval.'
         )
