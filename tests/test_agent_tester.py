@@ -214,6 +214,35 @@ async def test_session_prompt_tells_the_agent_when_nothing_can_authenticate(
         assert 'fixture-session-value' not in after
 
 
+async def test_session_records_its_credentialed_request_tally(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#372: the run keeps a count of credentialed requests and how many the target refused, names only."""
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        session.client.credentials.set('PARTEX_CRED_SESSION', 'fixture-session-value')
+        await session.request(
+            'GET',
+            f'{target_app.base_url}/',
+            headers={'Authorization': 'Bearer {{cred:PARTEX_CRED_SESSION}}'},
+            substitute=True,
+        )
+    run_id = session.run_id
+    rows = [call for call in await tmp_store.tool_calls(run_id) if call.tool == 'credential_tally']
+    assert len(rows) == 1
+    assert rows[0].args == {'credentialed_requests': 1}
+    assert rows[0].result == {'refused_by_target': 0}
+
+    markdown = render_markdown_report(await export_run_data(tmp_store, run_id), run_id)
+    assert 'Credentialed requests sent: 1; of those refused by the target (401/403): 0.' in markdown
+    assert 'fixture-session-value' not in markdown
+
+    # A session that sent no credentialed request writes no tally row.
+    (tmp_path / 'quiet').mkdir()
+    async with live_session(engagement(tmp_path / 'quiet', target_app), tmp_store, authorized=True) as quiet:
+        quiet_run = quiet.run_id
+    assert not [call for call in await tmp_store.tool_calls(quiet_run) if call.tool == 'credential_tally']
+
+
 async def test_run_check_commits_passive_findings_once(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
         first = await session.run_check('header-security')

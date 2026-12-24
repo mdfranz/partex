@@ -160,6 +160,7 @@ def test_no_bypass_api() -> None:
     """The only send paths are request/follow_redirect — no escape hatch (set_scope only ever extends, #64;
     set_method_policy and set_request_budget are the audited operator paths that amend the method policy and
         max_requests, #306/#319)."""
+    # credential_tally (#372) only reads two counters; it cannot send anything.
     public = {
         name
         for name in dir(ScopedHttpClient)
@@ -167,6 +168,7 @@ def test_no_bypass_api() -> None:
     }
     assert public == {
         'aclose',
+        'credential_tally',
         'download_asset',
         'follow_redirect',
         'request',
@@ -1185,6 +1187,25 @@ async def test_follow_redirect_uses_rotated_jar_cookies_and_strips_cross_origin_
         ('app.test', '/jump', 'sid=authed', 'Bearer role-a', None),
         ('other.test', '/land', None, None, None),
     ]
+
+
+async def test_credential_tally_counts_credentialed_requests_and_target_refusals() -> None:
+    """#372: a request whose template carried a credential is counted once, and again when the target refuses it."""
+    statuses = iter((401, 200, 403))
+    refused_then_ok = httpx2.MockTransport(lambda request: httpx2.Response(next(statuses), text='response'))
+    header = {'Authorization': 'Bearer {{cred:PARTEX_CRED_PW}}'}
+
+    async with ScopedHttpClient(
+        _cred_engagement(),
+        resolver=lambda host: '127.0.0.1',
+        transport=refused_then_ok,
+        credentials=CredentialStore({'PARTEX_CRED_PW': 'fixture-password-value'}),
+    ) as client:
+        assert client.credential_tally() == (0, 0)
+        await client.request('GET', 'http://app.test/me', headers=header, substitute=True)  # 401
+        assert client.credential_tally() == (1, 1)
+        await client.request('GET', 'http://app.test/me', headers=header, substitute=True)  # 200
+        assert client.credential_tally() == (2, 1)
 
 
 # ── {{cred:NAME}} substitution and redaction (#183) ───────────────────────────

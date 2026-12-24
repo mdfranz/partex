@@ -81,6 +81,12 @@ def render_markdown_report(payload: dict[str, Any], run_id: str) -> str:
     calls: list[dict[str, Any]] = payload['tool_calls']
     if any(call['tool'] == 'tls_verify_disabled' for call in calls):
         lines.append('- **TLS certificate verification was disabled for this run.**')
+    tallies = [call for call in calls if call['tool'] == 'credential_tally']
+    if tallies:
+        last = tallies[-1]
+        sent = last['args'].get('credentialed_requests', 0)
+        refused = last['result'].get('refused_by_target', 0)
+        lines.append(f'- Credentialed requests sent: {sent}; of those refused by the target (401/403): {refused}.')
     for call in calls:
         if call['tool'] == 'scope_amend':
             # A policy or budget change can tighten as well as widen, so it is not called an extension.
