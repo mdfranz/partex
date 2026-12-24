@@ -1,7 +1,7 @@
 """Hermetic tests for unified credential expansion/scrubbing and session-scoped telemetry secrets (#413)."""
 
 import json
-from collections.abc import Sequence
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, quote_plus
@@ -9,12 +9,12 @@ from urllib.parse import quote, quote_plus
 import anyio
 import logfire
 import pytest
-from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
+from opentelemetry.context import Context
+from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 
 from partex.credentials import DEFAULT_OTP_NAME, CredentialStore
 from partex.engine import live_session
-from partex.models import REDACTED, carries_secret, expand_secrets, scrub_secrets, scrub_url
+from partex.models import REDACTED, _secrets_pattern, carries_secret, expand_secrets, scrub_secrets, scrub_url
 from partex.storage import RunStore
 from partex.telemetry import bind_session_secrets, session_secrets
 
@@ -87,6 +87,14 @@ def test_expand_and_scrub_secrets_cover_raw_json_percent_plus_and_longest_first(
     scrubbed_url = scrub_url(url, (item for item in (raw_short, raw_long)))
     assert scrubbed_url == f'https://user:{REDACTED}@app.test/callback?tok={REDACTED}'
 
+    # Expanding in one place only: CredentialStore.secrets() and raw secret tuples build the exact same regex
+    # (no 3x/4x re-expansion on quotes or backslashes).
+    store = CredentialStore({'PARTEX_CRED_SHORT': raw_short, 'PARTEX_CRED_LONG': raw_long})
+    store_pattern = _secrets_pattern(store.secrets())
+    raw_pattern = _secrets_pattern((raw_long, raw_short))
+    assert store_pattern is not None and raw_pattern is not None
+    assert store_pattern.pattern == raw_pattern.pattern
+
 
 def test_credential_store_secrets_orders_longest_first_and_retains_retired_and_otp() -> None:
     store = CredentialStore({'PARTEX_CRED_API': 'tok-base'})
@@ -97,14 +105,12 @@ def test_credential_store_secrets_orders_longest_first_and_retains_retired_and_o
     assert store.retire_ephemeral([DEFAULT_OTP_NAME]) == (DEFAULT_OTP_NAME,)
 
     secrets = store.secrets()
-    assert list(secrets) == sorted(secrets, key=lambda item: (-len(item), item))
-    assert {
-        'tok-base',
+    assert secrets == (
         'tok-base/extended "v2"',
-        'tok-base/extended \\"v2\\"',
         'temp-secret-value',
+        'tok-base',
         '849201',
-    } <= set(secrets)
+    )
     assert not any(name in secrets for name in ('PARTEX_CRED_API', 'PARTEX_CRED_TEMP', DEFAULT_OTP_NAME))
 
 
@@ -143,16 +149,23 @@ async def test_live_session_binds_dynamic_telemetry_secrets_including_retired_ot
 
     seen_on_span_end: dict[str, tuple[str, ...]] = {}
 
-    class _RecordingExporter(SpanExporter):
-        def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
-            for span in spans:
-                seen_on_span_end[span.name] = session_secrets()
-            return SpanExportResult.SUCCESS
+    class _OnEndRecordingProcessor(SpanProcessor):
+        def on_start(self, span: Span, parent_context: Context | None = None) -> None:
+            pass
+
+        def on_end(self, span: ReadableSpan) -> None:
+            seen_on_span_end[span.name] = session_secrets()
+
+        def shutdown(self) -> None:
+            pass
+
+        def force_flush(self, timeout_millis: int = 30000) -> bool:
+            return True
 
     logfire.configure(
         send_to_logfire=False,
         console=False,
-        additional_span_processors=[SimpleSpanProcessor(_RecordingExporter())],
+        additional_span_processors=[_OnEndRecordingProcessor()],
     )
 
     assert session_secrets() == ()
@@ -181,13 +194,12 @@ async def test_live_session_binds_dynamic_telemetry_secrets_including_retired_ot
         for expected in (
             initial_secret,
             replaced_secret,
-            json.dumps(replaced_secret)[1:-1],
             cleared_secret,
             otp_secret,
         ):
             assert expected in active_and_retired
 
-        # Child tasks spawned inside the session inherit the contextvar supplier.
+        # Child AnyIO tasks spawned inside the session inherit the ContextVar supplier...
         child_observed: list[tuple[str, ...]] = []
 
         async def _child() -> None:
@@ -197,7 +209,15 @@ async def test_live_session_binds_dynamic_telemetry_secrets_including_retired_ot
             tg.start_soon(_child)
         assert child_observed == [active_and_retired]
 
-    # Reset cleanly after normal exit, while the outer partex.run span still saw the secrets on export.
+        # ...whereas a plain OS worker thread (such as a BatchSpanProcessor export worker) does not inherit
+        # the ContextVar and sees (), which is why processors must read session_secrets() in on_start/on_end.
+        thread_observed: list[tuple[str, ...]] = []
+        worker = threading.Thread(target=lambda: thread_observed.append(session_secrets()))
+        worker.start()
+        worker.join(timeout=5)
+        assert thread_observed == [()]
+
+    # Reset cleanly after normal exit, while the outer partex.run span still saw the secrets in on_end.
     assert session_secrets() == ()
     assert 'partex.run' in seen_on_span_end
     assert otp_secret in seen_on_span_end['partex.run']

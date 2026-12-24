@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Mapping
 
 from .engagement import ENV_VAR_PATTERN
 from .errors import PartexError
-from .models import Engagement, expand_secrets
+from .models import Engagement
 
 PLACEHOLDER = re.compile(r'\{\{cred:([^{}]*)\}\}')
 DEFAULT_OTP_NAME = 'PARTEX_CRED_OTP'
@@ -94,8 +94,13 @@ class CredentialStore:
             )
 
     def secrets(self) -> tuple[str, ...]:
-        """Every value to redact: current and retired, as written and JSON-escaped, longest first."""
-        return expand_secrets((*self._values.values(), *self._retired))
+        """Every value to redact: current and retired raw values, longest first.
+
+        JSON-escaped, percent-encoded, and ``+``-for-space forms are expanded once by the matching and
+        scrubbing helpers in :mod:`partex.models`, keeping pattern size and escape depth uniform across callers.
+        """
+        found = {value for value in (*self._values.values(), *self._retired) if value}
+        return tuple(sorted(found, key=lambda s: (-len(s), s)))
 
     def substitute(self, template: str, encode: Callable[[str], str]) -> str:
         """*template* with each placeholder replaced by ``encode(value)``; an unknown name refuses the whole text."""

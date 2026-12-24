@@ -221,6 +221,12 @@ def bind_session_secrets(supplier: SecretSupplier) -> Generator[None]:
     *supplier* is queried lazily on each :func:`session_secrets` call (never cached or written to disk, and
     exposing values only, never credential names) so credentials added, replaced, cleared, or auto-retired
     during the session remain covered, and the binding resets on normal exit, exception, or cancellation.
+
+    Because the binding lives in a :class:`~contextvars.ContextVar`, downstream telemetry hooks must read
+    :func:`session_secrets` synchronously on the session's execution context—inside ``SpanProcessor.on_start``
+    / ``SpanProcessor.on_end`` or a synchronous scrubbing callback—never from an asynchronous ``SpanExporter``
+    or background worker thread (such as ``BatchSpanProcessor``'s export thread, which runs on a plain
+    ``threading.Thread`` without the session context and would silently see ``()``).
     """
     token = _SESSION_SECRETS.set(supplier)
     try:
@@ -230,7 +236,12 @@ def bind_session_secrets(supplier: SecretSupplier) -> Generator[None]:
 
 
 def session_secrets() -> tuple[str, ...]:
-    """Active and retired engagement secrets for the current live session, or ``()`` outside one (#413)."""
+    """Active and retired engagement secrets for the current live session, or ``()`` outside one (#413).
+
+    Must be called synchronously on the session's context (for example in ``SpanProcessor.on_start`` /
+    ``on_end`` or a scrubbing callback), never from a background exporter/worker thread. Spans ending outside
+    ``live_session`` (including ``run_test``) also receive ``()``.
+    """
     supplier = _SESSION_SECRETS.get()
     if supplier is None:
         return ()
