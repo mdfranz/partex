@@ -1530,9 +1530,63 @@ async def test_ephemeral_otp_retires_only_after_a_sent_request_and_stays_redacte
         assert len(wire) == 1
 
 
+@pytest.mark.parametrize('fail_on', ['read', 'close'])
+async def test_ephemeral_otp_retires_when_response_stream_errors_after_headers(fail_on: str) -> None:
+    """#396: response headers mean the server received the request, so body/close errors still retire the OTP."""
+    otp = '519204'
+    calls = 0
+
+    class FailingStream(httpx2.AsyncByteStream):
+        async def __aiter__(self):  # type: ignore[override]
+            if fail_on == 'read':
+                raise httpx2.ReadError(f'stream dropped after {otp}')
+            yield b'ok'
+
+        async def aclose(self) -> None:
+            if fail_on == 'close':
+                raise httpx2.ReadError(f'close failed after {otp}')
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(200, stream=FailingStream())
+
+    store = CredentialStore()
+    store.set(DEFAULT_OTP_NAME, otp, ephemeral=True)
+    async with ScopedHttpClient(
+        _cred_engagement(),
+        resolver=lambda host: '127.0.0.1',
+        transport=httpx2.MockTransport(handler),
+        credentials=store,
+    ) as client:
+        with pytest.raises(PartexError) as failed:
+            await client.request(
+                'POST',
+                'http://app.test/mfa',
+                headers={'Content-Type': 'application/json'},
+                body='{"otp": "{{cred:PARTEX_CRED_OTP}}"}',
+                substitute=True,
+            )
+        assert otp not in str(failed.value)
+        assert store.names() == ()
+        assert not store.is_ephemeral(DEFAULT_OTP_NAME)
+        assert otp in set(store.secrets())
+
+        with pytest.raises(PartexError) as refused:
+            await client.request(
+                'POST',
+                'http://app.test/mfa',
+                headers={'Content-Type': 'application/json'},
+                body='{"otp": "{{cred:PARTEX_CRED_OTP}}"}',
+                substitute=True,
+            )
+        assert refused.value.rule_code == 'credential-missing'
+        assert calls == 1
+
+
 async def test_custom_auth_and_csrf_header_redaction_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#396: auth/CSRF request headers are secret_fields (and stripped cross-origin);
-    response X-CSRF-Token/X-XSRF-Token/X-Auth-Token stay visible so login flows can echo them."""
+    """#396: auth/CSRF request and response headers are secret_fields (request ones stripped cross-origin);
+    redact() masks both sides while raw stored response values stay available for the live tool view."""
     echoed_secret = 'fixture-echoed-cred'
     monkeypatch.setenv('PARTEX_CRED_SESSION', echoed_secret)
     engagement = _cred_engagement(credentials={'session': 'PARTEX_CRED_SESSION'})
@@ -1569,13 +1623,27 @@ async def test_custom_auth_and_csrf_header_redaction_boundary(monkeypatch: pytes
         )
         redacted = redact(evidence)
         assert isinstance(redacted, HttpEvidence)
+        dumped_redacted = redacted.model_dump_json()
         for header_name in ('x-csrf-token', 'x-xsrf-token', 'x-auth-token'):
+            req_idx = next(
+                i for i, (name, _) in enumerate(evidence.http.request.headers) if name.lower() == header_name
+            )
+            resp_idx = next(
+                i for i, (name, _) in enumerate(evidence.http.response.headers) if name.lower() == header_name
+            )
+            assert f'$.http.request.headers[{req_idx}][1]' in evidence.secret_fields
+            assert f'$.http.response.headers[{resp_idx}][1]' in evidence.secret_fields
             assert get_header(redacted.http.request.headers, header_name) == '<redacted>'
-        assert get_header(redacted.http.response.headers, 'x-csrf-token') == 'resp-csrf-token'
-        assert get_header(redacted.http.response.headers, 'x-xsrf-token') == 'resp-xsrf-token'
-        assert get_header(redacted.http.response.headers, 'x-auth-token') == 'resp-auth-token'
-        # Response Set-Cookie is still value-redacted and echoed engagement credentials are scrubbed.
+            assert get_header(redacted.http.response.headers, header_name) == '<redacted>'
+        for value in ('resp-csrf-token', 'resp-xsrf-token', 'resp-auth-token'):
+            assert value not in dumped_redacted
+        # Raw stored evidence retains target-issued values for the live tool view and replay.
+        assert get_header(evidence.http.response.headers, 'x-csrf-token') == 'resp-csrf-token'
+        assert get_header(evidence.http.response.headers, 'x-xsrf-token') == 'resp-xsrf-token'
+        assert get_header(evidence.http.response.headers, 'x-auth-token') == 'resp-auth-token'
+        # Response Set-Cookie is still value-redacted and echoed engagement credentials are scrubbed at capture.
         assert get_header(redacted.http.response.headers, 'set-cookie') == 'sid=<redacted>; HttpOnly; Secure'
+        assert get_header(evidence.http.response.headers, 'x-echo') == '<redacted>'
         assert get_header(redacted.http.response.headers, 'x-echo') == '<redacted>'
 
         # Cross-origin redirect drops custom auth and CSRF headers too.

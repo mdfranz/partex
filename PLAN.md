@@ -661,10 +661,12 @@ Contract rules:
 - **Secrets**: at capture time the target client marks fields sourced from engagement
   credentials (matched header names and body tokens) in `secret_fields`, along with credential
   and CSRF request headers (`Authorization`, `Proxy-Authorization`, `Cookie`, `X-Auth-Token`,
-  `X-CSRF-Token`, `X-XSRF-Token`), which are also stripped on cross-origin redirects (#396).
-  Response `X-CSRF-Token`, `X-XSRF-Token`, and `X-Auth-Token` headers stay visible to the model
-  during live sessions so interactive login flows can echo target-issued tokens (configured
-  engagement credentials echoed in responses are still scrubbed at capture). Credential values are
+  `X-CSRF-Token`, `X-XSRF-Token`), which are also stripped on cross-origin redirects (#396),
+  and response `X-Auth-Token`, `X-CSRF-Token`, and `X-XSRF-Token` headers. Because those
+  response headers are marked in `secret_fields`, default exports, bundles, and
+  `lookup_evidence` redact them; only the live `http_request` tool's narrowly scoped view
+  exposes target-issued values so interactive login flows can echo them (configured and retired
+  engagement credentials echoed in responses are still scrubbed). Credential values are
   replaced with `<redacted>` at capture in URLs and in response headers and bodies (#288, #183).
   Otherwise storage holds
   cleartext (single-operator machine, deterministic `verify` replay needs it), while **both

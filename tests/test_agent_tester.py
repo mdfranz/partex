@@ -43,6 +43,7 @@ from partex.agent_adapter.tester import (
     TESTER_INSTRUCTIONS,
     TESTER_TOOLS,
     _authorized_urls,
+    _exchange_for_model,
     _requests_used,
 )
 from partex.agent_adapter.tools import REVIEWER_TOOLS, ReviewDeps
@@ -50,7 +51,7 @@ from partex.credentials import DEFAULT_OTP_NAME, CredentialStore
 from partex.engine import LiveSession, LiveSessionRefused, live_session
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.export import export_run_data
-from partex.models import REDACTED, Scope
+from partex.models import REDACTED, HttpEvidence, HttpExchange, HttpRequest, HttpResponse, Scope
 from partex.operator_export import render_markdown_report
 from partex.registry import build_registry
 from partex.storage import MAX_REPORT_BYTES, RunStore, artifact_dir, run_reports_dir
@@ -2379,12 +2380,14 @@ async def test_live_session_otp_auto_retires_and_stays_redacted(tmp_store: RunSt
 async def test_live_session_csrf_headers_visible_in_response_and_redacted_in_export(
     tmp_store: RunStore, tmp_path: Path
 ) -> None:
-    """#396: target-issued CSRF response headers remain usable by the model; outbound request headers redact."""
+    """#396: live http_request shows target-issued token headers; lookup_evidence and exports redact them."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
 
     csrf_value = 'csrf-from-server-1234'
     xsrf_value = 'xsrf-from-server-5678'
+    auth_value = 'auth-from-server-9012'
+    cookie_value = 'server-cookie-9999'
     received_headers: list[dict[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -2392,6 +2395,8 @@ async def test_live_session_csrf_headers_visible_in_response_and_redacted_in_exp
             self.send_response(200)
             self.send_header('X-CSRF-Token', csrf_value)
             self.send_header('X-XSRF-Token', xsrf_value)
+            self.send_header('X-Auth-Token', auth_value)
+            self.send_header('Set-Cookie', f'sid={cookie_value}; HttpOnly; Secure')
             self.end_headers()
             self.wfile.write(b'ok')
 
@@ -2428,7 +2433,11 @@ async def test_live_session_csrf_headers_visible_in_response_and_redacted_in_exp
                         {
                             'method': 'POST',
                             'path': '/submit',
-                            'headers': {'X-CSRF-Token': csrf_value, 'X-XSRF-Token': xsrf_value},
+                            'headers': {
+                                'X-CSRF-Token': csrf_value,
+                                'X-XSRF-Token': xsrf_value,
+                                'X-Auth-Token': auth_value,
+                            },
                             'body': 'a=1',
                         },
                     ),
@@ -2437,21 +2446,90 @@ async def test_live_session_csrf_headers_visible_in_response_and_redacted_in_exp
             )
             get_ret, post_ret = tool_returns(result.all_messages())
             run_id = session.run_id
+            stored = await tmp_store.evidence(run_id)
+            get_ev = next(e for e in stored if isinstance(e, HttpEvidence) and e.http.request.method == 'GET')
+            (lookup_text,) = await drive_code(
+                session, tmp_store, [f"print(await lookup_evidence(evidence_id='{get_ev.id}'))"]
+            )
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
 
-    assert csrf_value in str(get_ret.content) and xsrf_value in str(get_ret.content)
+    # Live http_request output exposes target-issued auth/CSRF headers, never Set-Cookie values.
+    live_text = str(get_ret.content)
+    assert csrf_value in live_text and xsrf_value in live_text and auth_value in live_text
+    assert cookie_value not in live_text
     assert getattr(post_ret, 'outcome', None) != 'failed'
     assert received_headers[0]['x-csrf-token'] == csrf_value
     assert received_headers[0]['x-xsrf-token'] == xsrf_value
+    assert received_headers[0]['x-auth-token'] == auth_value
 
+    # lookup_evidence independently redacts all three response headers and Set-Cookie values.
+    import ast
+
+    for secret in (csrf_value, xsrf_value, auth_value, cookie_value):
+        assert secret not in lookup_text
+    lookup_output = ast.literal_eval(lookup_text)['output']
+    lookup_json = json.loads(lookup_output.split('>', 1)[1].rsplit('</partex_untrusted_data>', 1)[0])
+    lookup_resp_headers = {k.lower(): v for k, v in lookup_json['http']['response']['headers']}
+    assert lookup_resp_headers['x-csrf-token'] == REDACTED
+    assert lookup_resp_headers['x-xsrf-token'] == REDACTED
+    assert lookup_resp_headers['x-auth-token'] == REDACTED
+    assert lookup_resp_headers['set-cookie'] == f'sid={REDACTED}; HttpOnly; Secure'
+
+    # Default export independently redacts both GET response and POST request headers.
     exported = await export_run_data(tmp_store, run_id)
+    exported_text = json.dumps(exported)
+    for secret in (csrf_value, xsrf_value, auth_value, cookie_value):
+        assert secret not in exported_text
+    exported_get = next(e for e in exported['evidence'] if e['http']['request']['method'] == 'GET')
+    exported_get_resp_headers = {k.lower(): v for k, v in exported_get['http']['response']['headers']}
+    assert exported_get_resp_headers['x-csrf-token'] == REDACTED
+    assert exported_get_resp_headers['x-xsrf-token'] == REDACTED
+    assert exported_get_resp_headers['x-auth-token'] == REDACTED
     post_ev = next(e for e in exported['evidence'] if e['http']['request']['method'] == 'POST')
     post_req_headers = {k.lower(): v for k, v in post_ev['http']['request']['headers']}
     assert post_req_headers['x-csrf-token'] == REDACTED
     assert post_req_headers['x-xsrf-token'] == REDACTED
+    assert post_req_headers['x-auth-token'] == REDACTED
+
+
+def test_exchange_for_model_unmasks_only_live_token_headers_and_still_scrubs_secrets() -> None:
+    """#396: _exchange_for_model unmasks only target-issued auth/CSRF headers while still scrubbing secrets."""
+    secret = 'engagement-secret-value'
+    evidence = HttpEvidence(
+        id='ev_' + '0' * 32,
+        source='test',
+        http=HttpExchange(
+            request=HttpRequest(method='GET', url='http://app.test/form', headers=[], body=None),
+            response=HttpResponse(
+                status_code=200,
+                headers=[
+                    ('X-CSRF-Token', 'resp-csrf-live'),
+                    ('X-XSRF-Token', 'resp-xsrf-live'),
+                    ('X-Auth-Token', f'Bearer {secret}'),
+                    ('Set-Cookie', 'sid=resp-cookie-val; HttpOnly'),
+                    ('X-Other-Secret', 'must-stay-redacted'),
+                ],
+                body='ok',
+            ),
+        ),
+        secret_fields=[
+            '$.http.response.headers[0][1]',
+            '$.http.response.headers[1][1]',
+            '$.http.response.headers[2][1]',
+            '$.http.response.headers[3][1]',
+            '$.http.response.headers[4][1]',
+        ],
+    )
+    shown = _exchange_for_model(evidence, secrets=(secret,))
+    headers = {name.lower(): value for name, value in shown['response_headers']}
+    assert headers['x-csrf-token'] == 'resp-csrf-live'
+    assert headers['x-xsrf-token'] == 'resp-xsrf-live'
+    assert headers['x-auth-token'] == f'Bearer {REDACTED}'
+    assert headers['set-cookie'] == f'sid={REDACTED}; HttpOnly'
+    assert headers['x-other-secret'] == REDACTED
 
 
 async def test_otp_instructions_cover_all_model_facing_sites(
