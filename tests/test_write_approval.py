@@ -450,7 +450,7 @@ async def test_approved_write_scrubs_url_secret_everywhere_but_sends_real_url(
     # Every persisted tool_calls row (write_approval + http_request) redacted the URL.
     all_calls = await tmp_store.tool_calls(run_id)
     assert all_calls
-    for row in all_calls:
+    for row in (call for call in all_calls if call.tool in ('write_approval', 'http_request')):
         dumped = json.dumps(row.args) + json.dumps(row.result)
         assert secret not in dumped, f'{row.tool} leaked secret: {dumped}'
         assert '<redacted>' in json.dumps(row.args)

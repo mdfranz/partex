@@ -183,6 +183,66 @@ async def test_error_inside_session_marks_the_run_failed(tmp_store: RunStore, tm
     assert await tmp_store.evidence(run_id)  # the baseline captured before the failure survives
 
 
+async def _captured_session_instructions(session: LiveSession, store: RunStore) -> str:
+    """The tester instructions handed to the model for this session as it stands right now."""
+    seen: dict[str, str] = {}
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen['instructions'] = info.instructions or ''
+        return ModelResponse(parts=[TextPart('done')])
+
+    agent: Agent[TesterDeps, str] = build_tester_agent('test')
+    tester_deps = TesterDeps(run_id=session.run_id, reader=store, session=session, store=store)
+    await agent.run('go', deps=tester_deps, model=streaming(respond))
+    return seen['instructions']
+
+
+async def test_session_prompt_tells_the_agent_when_nothing_can_authenticate(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#372: with no credential to use, the agent is told to hand off instead of trying to log in."""
+    handoff = 'No credentials are configured for this engagement, so authenticated surfaces cannot be tested'
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        before = await _captured_session_instructions(session, tmp_store)
+        assert handoff in before
+        assert '/cred set PARTEX_CRED_<NAME>' in before
+
+        # Once the operator supplies a credential, the advisory leaves the prompt on the next turn.
+        session.client.credentials.set('PARTEX_CRED_SESSION', 'fixture-session-value')
+        after = await _captured_session_instructions(session, tmp_store)
+        assert handoff not in after
+        assert 'fixture-session-value' not in after
+
+
+async def test_session_records_its_credentialed_request_tally(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#372: the run keeps a count of credentialed requests and how many the target refused, names only."""
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        session.client.credentials.set('PARTEX_CRED_SESSION', 'fixture-session-value')
+        await session.request(
+            'GET',
+            f'{target_app.base_url}/',
+            headers={'Authorization': 'Bearer {{cred:PARTEX_CRED_SESSION}}'},
+            substitute=True,
+        )
+    run_id = session.run_id
+    rows = [call for call in await tmp_store.tool_calls(run_id) if call.tool == 'credential_tally']
+    assert len(rows) == 1
+    assert rows[0].args == {'credentialed_requests': 1}
+    assert rows[0].result == {'refused_by_target': 0}
+
+    markdown = render_markdown_report(await export_run_data(tmp_store, run_id), run_id)
+    assert 'Credentialed requests sent: 1; of those refused by the target (401/403): 0.' in markdown
+    assert 'fixture-session-value' not in markdown
+
+    # A session that sent no credentialed request writes no tally row.
+    (tmp_path / 'quiet').mkdir()
+    async with live_session(engagement(tmp_path / 'quiet', target_app), tmp_store, authorized=True) as quiet:
+        quiet_run = quiet.run_id
+    assert not [call for call in await tmp_store.tool_calls(quiet_run) if call.tool == 'credential_tally']
+
+
 async def test_run_check_commits_passive_findings_once(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
         first = await session.run_check('header-security')
