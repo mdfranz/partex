@@ -378,7 +378,14 @@ def test_status_and_journey_rollup_diffs_checks_skills_and_collapses_bursts(tmp_
             'c11',
             'web_search',
             {'query': 'framework default error\x07 behavior'},
-            {'research_id': 'wr_123456', 'sources': 4},
+            {
+                'research_id': 'wr_123456',
+                'sources': [
+                    'https://docs.example.com/a?api_key=LEAK4#section',
+                    'https://docs.example.com/b?[spoof](https://evil.test)\x1b[31m',
+                ],
+                'truncated': False,
+            },
             '2026-11-22T00:04:00+00:00',
         ),
         ToolCallRecord(
@@ -452,7 +459,7 @@ def test_status_and_journey_rollup_diffs_checks_skills_and_collapses_bursts(tmp_
     journey_all = render_journey(rollup, show_all=True)
 
     # Query secrets and raw terminal escape sequences never appear in either output.
-    for secret in ('MUST_NOT_LEAK', 'TOP_SECRET', 'LEAK1', 'LEAK2', 'LEAK3'):
+    for secret in ('MUST_NOT_LEAK', 'TOP_SECRET', 'LEAK1', 'LEAK2', 'LEAK3', 'LEAK4'):
         assert secret not in status_text
         assert secret not in journey_text
         assert secret not in journey_all
@@ -479,11 +486,11 @@ def test_status_and_journey_rollup_diffs_checks_skills_and_collapses_bursts(tmp_
     assert '/status --all' in status_text
     assert '/status --all' not in render_status(rollup, show_all=True)
     assert (
-        '- Passive checks ready on captured evidence: header-security (header-review), server-error (server-error)'
-        in status_text
+        '- Passive checks ready on captured evidence: '
+        '`header-security` (`header-review`), `server-error` (`server-error`)' in status_text
     )
-    assert '- Active checks not yet run: authz-boundary (authorization-testing)' in status_text
-    assert '- Coverage follow-ups (1): authz-boundary' in status_text
+    assert '- Active checks not yet run: `authz-boundary` (`authorization-testing`)' in status_text
+    assert '- Coverage follow-ups (1): `authz-boundary`' in status_text
 
     # /journey leads with short-date UTC timestamps + offsets (no step numbers) and expands findings, batches, and downloads.
     assert '### Journey · `run_11111111111111111111111111111111`' in journey_text
@@ -510,7 +517,8 @@ def test_status_and_journey_rollup_diffs_checks_skills_and_collapses_bursts(tmp_
     )
     assert '  - Reason: stay read-only' in journey_text
     assert '**Scope amended:** request budget → `max_requests` `250` (was `unlimited`)' in journey_text
-    assert '**Web search:**' in journey_text and '`wr_123456`' in journey_text
+    assert r'**Web search:** "framework default error\\x07 behavior" → **2** source(s) (`wr_123456`)' in journey_text
+    assert 'docs.example.com' not in journey_text
     assert 'refused (`unknown_ids`)' in journey_text and '**Report saved:** `assessment-summary.md`' in journey_text
     assert '**Auto-discovery:**' not in journey_text
     assert '1 zero-change auto-discovery pass(es) hidden' in journey_text
@@ -777,6 +785,140 @@ def test_long_paths_preserve_basenames_and_markdown_escapes_untrusted_text(tmp_p
     assert r'\[click\](https://evil.test)' in journey_out
     assert r'\[spoof\](https://evil.test)' in journey_out
     assert r'\`CSP\`' in journey_out
+
+
+def test_review_regressions_seed_surface_web_search_rich_cred_tag_and_initial_findings(tmp_path: Path) -> None:
+    from io import StringIO
+
+    from rich.console import Console
+    from rich.markdown import Markdown
+
+    registry = _synthetic_registry(tmp_path)
+    startup_evs = [_http_ev(f'https://app.example.test/page-{idx}?tok=STARTUP_SECRET_{idx}') for idx in range(10)]
+    ev_js_init = _artifact_ev('https://app.example.test/static/boot.js')
+    ev_js_later = _artifact_ev('https://app.example.test/static/admin.js')
+
+    f_js_init = _finding(
+        ev_js_init, check_id='js-analysis', severity='low', subject='js:boot', title='Initial bundle sink'
+    )
+    f_ver_init = _finding(
+        startup_evs[0], check_id='version-disclosure', severity='low', subject='header:server', title='Initial banner'
+    )
+    f_ver_later = _finding(
+        ev_js_later, check_id='version-disclosure', severity='medium', subject='header:x-powered-by', title='New banner'
+    )
+
+    tool_calls = [
+        ToolCallRecord(
+            'r1',
+            'seed_surface',
+            {'candidates': 3},
+            {
+                'paths': [
+                    'GET https://app.example.test/api/items?token=SEED_SECRET_1#frag',
+                    'OPTIONS https://cdn.example.test/ping?api_key=SEED_SECRET_2',
+                    'GET http://[unclosed-ipv6/login?pw=SEED_SECRET_3',
+                ]
+            },
+            '2026-11-22T00:00:10+00:00',
+        ),
+        ToolCallRecord(
+            'r2',
+            'download_asset',
+            {'method': 'GET', 'url': 'https://app.example.test/static/admin.js'},
+            {'evidence_id': ev_js_later.id, 'status': 200, 'size_bytes': 512},
+            '2026-11-22T00:00:20+00:00',
+        ),
+        ToolCallRecord(
+            'r3',
+            'discovery_refresh',
+            {},
+            {'checks': ['js-analysis'], 'failed': [], 'new_findings': 0},
+            '2026-11-22T00:00:21+00:00',
+        ),
+        ToolCallRecord(
+            'r4',
+            'run_check',
+            {'check_id': 'version-disclosure', 'refresh': True},
+            {'finding_ids': [f_ver_later.id]},
+            '2026-11-22T00:00:25+00:00',
+        ),
+        ToolCallRecord(
+            'r5',
+            'http_request_batch',
+            {'count': 55},
+            {'refused': 'cap'},
+            '2026-11-22T00:00:30+00:00',
+        ),
+        ToolCallRecord(
+            'r6',
+            'web_search',
+            {'query': 'bool source payload'},
+            {'research_id': 'wr_bool', 'sources': True},
+            '2026-11-22T00:00:35+00:00',
+        ),
+    ]
+
+    rollup = build_status_rollup(
+        RunStatusInput(
+            run=_run_record(selected_checks=('version-disclosure', 'js-analysis')),
+            evidence=[*startup_evs, ev_js_init, ev_js_later],
+            findings=[f_js_init, f_ver_init, f_ver_later],
+            coverage=[],
+            tool_calls=tool_calls,
+            registry=registry,
+            is_live=True,
+            live_base_url='https://app.example.test',
+            live_initial_checks_ran=('version-disclosure', 'js-analysis'),
+            live_initial_checks_skipped=('openapi-spec-review',),
+        )
+    )
+
+    status_md = render_status(rollup)
+    journey_md = render_journey(rollup)
+    journey_all_md = render_journey(rollup, show_all=True)
+
+    # 1. seed_surface strips query strings, fragments, and malformed URLs without leaking secrets.
+    for secret in ('SEED_SECRET_1', 'SEED_SECRET_2', 'SEED_SECRET_3', '#frag', 'STARTUP_SECRET_'):
+        assert secret not in journey_md
+        assert secret not in journey_all_md
+    assert '  - Candidate: `GET /api/items`' in journey_md
+    assert '  - Candidate: `OPTIONS https://cdn.example.test/ping`' in journey_md
+    assert '  - Candidate: `GET <invalid-url>`' in journey_md
+
+    # 2. web_search rejects bool as int and safely reports 0 sources.
+    assert '**Web search:** "bool source payload" → **0** source(s) (`wr_bool`)' in journey_md
+
+    # 3. Rich Markdown preserves PARTEX_CRED_<NAME> and code-spanned next-step commands.
+    buf = StringIO()
+    Console(file=buf, force_terminal=False, width=120).print(Markdown(status_md))
+    rendered_status = buf.getvalue()
+    assert '/cred set PARTEX_CRED_<NAME>' in rendered_status
+    assert 'login-flow-discovery' in rendered_status
+    assert '/report' in rendered_status and 'save_report' in rendered_status
+
+    # 4. Initial-pass findings survive discovery_refresh on the same check (js-analysis) and partial run_check IDs.
+    assert f_js_init.id in journey_md
+    assert f_ver_init.id in journey_md
+    assert f_ver_later.id in journey_md
+    assert journey_md.count(f_js_init.id) == 1
+    assert journey_md.count(f_ver_init.id) == 1
+    assert journey_md.count(f_ver_later.id) == 1
+
+    # Nit 1: >8 startup captures keep "+2 more" (and captures 9-10 under --all) directly below capture #8,
+    # before "Checks ran:" and initial findings.
+    idx_cap8 = journey_md.index('Startup capture: `GET /page-7`')
+    idx_more = journey_md.index('+2 more item(s)')
+    idx_checks = journey_md.index('Checks ran:')
+    assert idx_cap8 < idx_more < idx_checks
+    assert (
+        journey_all_md.index('Startup capture: `GET /page-7`')
+        < journey_all_md.index('Startup capture: `GET /page-9`')
+        < journey_all_md.index('Checks ran:')
+    )
+
+    # Nit 2: http_request_batch cap refusal renders as refused (`cap`), not "0 sent, cap refused".
+    assert '**HTTP batch:** **55** requests → refused (`cap`)' in journey_md
 
 
 # ── StatusPlugin & StatusControl across live, chat, and standalone modes ──────

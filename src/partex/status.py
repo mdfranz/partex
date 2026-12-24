@@ -266,6 +266,7 @@ class JourneyStep:
     headline: str
     details: tuple[str, ...] = ()
     extra_details: tuple[str, ...] = ()
+    tail_details: tuple[str, ...] = ()
     minor: bool = False
 
 
@@ -556,7 +557,8 @@ def _build_next_steps(
     suggestions: list[str] = []
 
     def _label_with_skill(item: CheckStatus) -> str:
-        return f'{item.check_id} ({item.skills[0]})' if item.skills else item.check_id
+        check_code = _md_code(item.check_id)
+        return f'{check_code} ({_md_code(item.skills[0])})' if item.skills else check_code
 
     ready_passive = [_label_with_skill(c) for c in checks if not c.ran and c.mode == 'passive' and c.applicable_now]
     if ready_passive:
@@ -570,7 +572,7 @@ def _build_next_steps(
     for entry in coverage:
         if entry.outcome != 'needs_follow_up':
             continue
-        area = _md_text(entry.risk_area)
+        area = _md_code(entry.risk_area)
         reason = _md_text(_truncate(sanitize_text(entry.reason), 72)) if entry.reason else ''
         item = f'{area} ({reason})' if reason else area
         if item not in follow_ups:
@@ -583,7 +585,8 @@ def _build_next_steps(
 
     if http_count > 0 and not credential_names:
         suggestions.append(
-            'Unauthenticated surface only: /cred set PARTEX_CRED_<NAME> (+ login-flow-discovery) for auth flows'
+            f'Unauthenticated surface only: {_md_code("/cred set PARTEX_CRED_<NAME>")} '
+            f'(+ {_md_code("login-flow-discovery")}) for auth flows'
         )
 
     unverified = len(findings) - verified_findings
@@ -591,7 +594,7 @@ def _build_next_steps(
         suggestions.append(f'Findings verification: {len(findings)} reported, {verified_findings} verified')
 
     if findings and not report_names:
-        suggestions.append('No session report saved yet (/report or save_report)')
+        suggestions.append(f'No session report saved yet ({_md_code("/report")} or {_md_code("save_report")})')
 
     return tuple(suggestions)
 
@@ -621,6 +624,16 @@ def _format_http_evidence_meta(ev: HttpEvidence | None, eid: str, primary_origin
     if eid:
         meta.append(_md_code(eid))
     return f' ({", ".join(meta)})' if meta else ''
+
+
+def _format_seed_candidate(raw: str, primary_origin: OriginKey | None) -> str:
+    stripped = raw.strip()
+    method, sep, url = stripped.partition(' ')
+    if sep and url.strip():
+        clean_method = sanitize_text(method).upper()
+        clean_url = _clean_path(url, primary_origin, limit=88)
+        return _md_code(f'{clean_method} {clean_url}') if clean_method else _md_code(clean_url)
+    return _md_code(_clean_path(stripped, primary_origin, limit=88))
 
 
 def _summarize_scope_amend(args: Mapping[str, Any], result: Mapping[str, Any]) -> tuple[str, tuple[str, ...]]:
@@ -701,7 +714,7 @@ def _format_tool_step(
         count = args.get('candidates')
         count_text = str(count) if isinstance(count, int) else '?'
         paths = _as_str_list(result.get('paths'))
-        details = [f'Candidate: {_md_code(_truncate(p, 88))}' for p in paths[:6]]
+        details = [f'Candidate: {_format_seed_candidate(p, primary_origin)}' for p in paths[:6]]
         if len(paths) > 6:
             details.append(f'… +{len(paths) - 6} more candidate(s)')
         return JourneyStep(
@@ -827,15 +840,22 @@ def _format_tool_step(
             f'{_md_code(key)}×{cnt}' if cnt > 1 else _md_code(key) for key, cnt in sorted(status_counts.items())
         )
         if not breakdown:
-            sent = result.get('sent', 0)
-            refused_n = result.get('refused', 0)
-            errored_n = result.get('errored', 0)
-            parts = [f'{sent} sent']
-            if refused_n:
-                parts.append(f'{refused_n} refused')
-            if errored_n:
-                parts.append(f'{errored_n} errored')
-            breakdown = ', '.join(parts)
+            refused_val = result.get('refused')
+            error_val = result.get('error')
+            if isinstance(refused_val, str) and refused_val:
+                breakdown = f'refused ({_md_code(refused_val)})'
+            elif isinstance(error_val, str) and error_val:
+                breakdown = f'error ({_md_text(_truncate(sanitize_text(error_val), 64))})'
+            else:
+                sent = result.get('sent', 0)
+                refused_n = result.get('refused', 0)
+                errored_n = result.get('errored', 0)
+                parts = [f'{sent} sent']
+                if refused_n:
+                    parts.append(f'{refused_n} refused')
+                if errored_n:
+                    parts.append(f'{errored_n} errored')
+                breakdown = ', '.join(parts)
 
         shown_lines = tuple(all_item_lines[:_DEFAULT_BATCH_ITEMS_SHOWN])
         extra_lines = tuple(all_item_lines[_DEFAULT_BATCH_ITEMS_SHOWN:])
@@ -989,14 +1009,20 @@ def _format_tool_step(
     if call.tool == 'web_search':
         query = _md_text(_truncate(sanitize_text(str(args.get('query', ''))), 72))
         if 'research_id' in result or 'sources' in result:
-            sources = result.get('sources', 0)
+            raw_sources = result.get('sources')
+            if isinstance(raw_sources, (list, tuple)):
+                source_count = len(raw_sources)
+            elif isinstance(raw_sources, int) and not isinstance(raw_sources, bool):
+                source_count = max(0, raw_sources)
+            else:
+                source_count = 0
             rid = sanitize_text(str(result.get('research_id', '')))
             rid_note = f' ({_md_code(rid)})' if rid else ''
             return JourneyStep(
                 timestamp=timestamp,
                 offset=offset,
                 label='web_search',
-                headline=f'**Web search:** "{query}" → **{sources}** source(s){rid_note}',
+                headline=f'**Web search:** "{query}" → **{source_count}** source(s){rid_note}',
             )
         refused = sanitize_text(str(result.get('refused', '')))
         err = (
@@ -1108,6 +1134,7 @@ def _build_initial_step(
 
     details: list[str] = []
     extra_details: list[str] = []
+    tail_details: list[str] = []
     later_eids = _interactive_evidence_ids(inp.tool_calls)
 
     if inp.run.input_kind == 'bundle':
@@ -1138,27 +1165,24 @@ def _build_initial_step(
         extra_details.extend(probe_lines[_DEFAULT_INITIAL_PROBES_SHOWN:])
 
     if initial_ran:
-        details.append('Checks ran: ' + ', '.join(_md_code(c) for c in initial_ran))
+        tail_details.append('Checks ran: ' + ', '.join(_md_code(c) for c in initial_ran))
     if initial_skipped:
-        details.append('Checks skipped (not applicable): ' + ', '.join(_md_code(c) for c in initial_skipped))
+        tail_details.append('Checks skipped (not applicable): ' + ', '.join(_md_code(c) for c in initial_skipped))
     if initial_unknown:
-        details.append('Initial state unknown: ' + ', '.join(_md_code(c) for c in initial_unknown))
+        tail_details.append('Initial state unknown: ' + ', '.join(_md_code(c) for c in initial_unknown))
 
-    later_ran_checks: set[str] = set()
+    later_run_check_finding_ids: set[str] = set()
     for call in inp.tool_calls:
-        if call.tool == 'run_check' and 'finding_ids' in _as_dict(call.result):
-            raw_cid = _as_dict(call.args).get('check_id')
-            if isinstance(raw_cid, str) and raw_cid.strip():
-                later_ran_checks.add(sanitize_text(raw_cid))
-        elif call.tool == 'discovery_refresh':
-            for cid in _as_str_list(_as_dict(call.result).get('checks')):
-                later_ran_checks.add(sanitize_text(cid))
+        if call.tool == 'run_check':
+            call_result = _as_dict(call.result)
+            if 'finding_ids' in call_result:
+                later_run_check_finding_ids.update(_as_str_list(call_result.get('finding_ids')))
 
     initial_only_findings = [
-        f for f in sorted_findings if f.check_id in initial_ran and f.check_id not in later_ran_checks
+        f for f in sorted_findings if f.check_id in initial_ran and f.id not in later_run_check_finding_ids
     ]
     for finding in initial_only_findings:
-        details.append(_format_finding_bullet(finding))
+        tail_details.append(_format_finding_bullet(finding))
 
     label = 'bundle_review' if inp.run.input_kind == 'bundle' else 'initial_pass'
     return JourneyStep(
@@ -1168,6 +1192,7 @@ def _build_initial_step(
         headline=headline,
         details=tuple(details),
         extra_details=tuple(extra_details),
+        tail_details=tuple(tail_details),
     )
 
 
@@ -1597,6 +1622,8 @@ def render_journey(rollup: RunStatusRollup, *, show_all: bool = False) -> str:
                     lines.append(f'  - {sub}')
             else:
                 lines.append(f'  - _… +{len(step.extra_details)} more item(s) (`/journey --all`)_')
+        for sub in step.tail_details:
+            lines.append(f'  - {sub}')
 
     notes: list[str] = []
     if hidden_minor:
