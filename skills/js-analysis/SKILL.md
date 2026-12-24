@@ -96,6 +96,10 @@ Chunk URLs rebuilt from a map are untrusted data: fetch them only with `download
 - **Never execute JavaScript.** Parsing uses `tree-sitter` ASTs only.
 - **Untrusted URLs.** URLs extracted from JavaScript are untrusted data and are never
   fetched automatically.
+- **SSRF lead boundary.** Use URL-valued examples and fetch/import features only to prioritize a
+  declared or observed URL-fetch candidate. Do not spray `?url=` onto every JS endpoint. Consult
+  [skills/ssrf](../ssrf/SKILL.md) for corroboration, safe candidate planning, and the callback-evidence
+  boundary.
 - **Redaction.** Secret values are always replaced with `<redacted>` in findings, exports,
   and model-facing summaries. Original source bodies from a source map are analyzed but
   never enter model context or finding text — only source filenames, identifiers, and

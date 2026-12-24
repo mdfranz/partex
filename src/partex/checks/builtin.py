@@ -10,6 +10,7 @@ from .js_analysis import js_analysis_check
 from .openapi_spec_review import openapi_spec_review_check
 from .privacy_signals import privacy_signals_check
 from .server_error import server_error_check
+from .ssrf import ssrf_lead_check
 
 __all__ = [
     'api_contract_conformance_check',
@@ -18,4 +19,5 @@ __all__ = [
     'openapi_spec_review_check',
     'privacy_signals_check',
     'server_error_check',
+    'ssrf_lead_check',
 ]

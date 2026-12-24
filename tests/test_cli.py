@@ -554,6 +554,7 @@ def test_checks_json(capsys: pytest.CaptureFixture[str]) -> None:
         'openapi-spec-review': 'passive',
         'privacy-signals': 'passive',
         'server-error': 'passive',
+        'ssrf-lead': 'active',
         'version-disclosure': 'active',
     }
 
@@ -824,6 +825,42 @@ def agent_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
 
     monkeypatch.setattr(partex.agent_adapter, 'run_agent', fake_run_agent)
     return calls
+
+
+def _engagement_without_or_with_credentials(root: Path, *, credentials: dict[str, str] | None) -> Path:
+    directory = root / 'engagement'
+    directory.mkdir()
+    manifest: dict[str, Any] = {
+        'schema_version': 1,
+        'target': {'name': 'fixture', 'base_url': 'https://app.example.test/'},
+        'scope': {'hosts': ['app.example.test'], 'path_prefixes': ['/']},
+        'authorization': {'attestation': 'local fixture', 'operator': 'test'},
+    }
+    if credentials is not None:
+        manifest['credentials'] = credentials
+    (directory / 'engagement.json').write_text(json.dumps(manifest), encoding='utf-8')
+    return directory
+
+
+@pytest.mark.parametrize(
+    ('credentials', 'advisory_expected'),
+    [(None, True), ({'session': 'PARTEX_CRED_SESSION'}, False)],
+)
+def test_live_commands_warn_when_no_credentials_are_configured(
+    capsys: pytest.CaptureFixture[str],
+    db: Path,
+    tmp_path: Path,
+    agent_calls: list[dict[str, object]],
+    credentials: dict[str, str] | None,
+    advisory_expected: bool,
+) -> None:
+    """#372: `partex test` and `partex agent` say so before any traffic when nothing can authenticate."""
+    engagement = _engagement_without_or_with_credentials(tmp_path, credentials=credentials)
+    advisory = 'no credentials configured: authenticated surfaces will be unreachable'
+    _, _, test_err = run(capsys, 'test', str(engagement), '--checks', 'nope', '--db', str(db))
+    _, _, agent_err = run(capsys, 'agent', str(engagement), '--model', 'test', '--db', str(db))
+    assert (advisory in test_err) is advisory_expected
+    assert (advisory in agent_err) is advisory_expected
 
 
 def test_agent_passes_options_through(

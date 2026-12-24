@@ -84,6 +84,7 @@ def validate_engagement(data: Any) -> Engagement:
     # ever sees them.
     _validate_env_var_map(manifest.get('credentials'), 'credentials', require_distinct=False)
     _validate_env_var_map(manifest.get('roles'), 'roles', require_distinct=True)
+    _validate_env_var_map(manifest.get('callbacks'), 'callbacks', require_distinct=False)
     # Structural backstop: map pydantic failures onto the E-rule failure modes.
     try:
         engagement = Engagement.model_validate(manifest)
@@ -153,7 +154,7 @@ def _rule_code_for(exc: ValidationError) -> str:
         return 'engagement-version'
     if 'authorization' in locations:
         return 'unauthorized'
-    if 'credentials' in locations or 'roles' in locations:
+    if 'credentials' in locations or 'roles' in locations or 'callbacks' in locations:
         return 'credential-invalid'
     if 'tls' in locations:
         return 'tls-invalid'
@@ -172,7 +173,25 @@ def check_credentials_available(engagement: Engagement, env: Mapping[str, str] |
     env = os.environ if env is None else env
     referenced = {var for var in engagement.credentials.values()}
     referenced.update(engagement.roles.values())
+    referenced.update(engagement.callbacks.values())
     return sorted(var for var in referenced if var not in env)
+
+
+CREDENTIAL_ADVISORY = (
+    'no credentials configured: authenticated surfaces will be unreachable; supply a captured session or '
+    'bearer credential with /cred set PARTEX_CRED_<NAME> if authenticated coverage is wanted'
+)
+
+
+def credential_posture_advisory(engagement: Engagement) -> str | None:
+    """The operator-facing advisory for an engagement that declares no credentials at all (#372).
+
+    ``check_credentials_available`` reports only declared variables that are unset, so it is silent here.
+    Advisory only: it names no value, creates no finding and changes no evidence.
+    """
+    if engagement.credentials or engagement.roles:
+        return None
+    return CREDENTIAL_ADVISORY
 
 
 def scoped_hosts(engagement: Engagement) -> set[str]:

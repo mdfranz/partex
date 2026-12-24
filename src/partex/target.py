@@ -466,6 +466,8 @@ class ScopedHttpClient:
         # the same host before either writes the pin.
         self._pins: dict[str, str] = pins if pins is not None else {}
         self._pin_lock = anyio.Lock()
+        self._credentialed_requests = 0
+        self._credentialed_refused = 0
         # One engagement-wide budget shared by every handle bound to it (D2):
         # passing a shared RequestBudget is what makes role clients pool their
         # request/rate allowance instead of each getting a fresh one.
@@ -489,6 +491,14 @@ class ScopedHttpClient:
     def _secrets(self) -> tuple[str, ...]:
         """Values redacted at capture: the caller's, and everything the credential store holds right now."""
         return (*self._extra_secrets, *self.credentials.secrets())
+
+    def credential_tally(self) -> tuple[int, int]:
+        """``(credentialed requests sent, of those the target refused with ``401`` or ``403``)`` (#372).
+
+        A credentialed request is one whose template carried a ``{{cred:...}}`` placeholder that was sent.
+        A count of requests with every one refused is the "tried to authenticate, never got in" shape.
+        """
+        return self._credentialed_requests, self._credentialed_refused
 
     @property
     def budget(self) -> RequestBudget:
@@ -666,10 +676,15 @@ class ScopedHttpClient:
                 )
             header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
             wire_url, wire_headers, wire_body = url, header_list, body
+            uses_credential = False
             if substitute:  # before the budget and DNS: a refused placeholder sends and spends nothing
                 if credential_revisions is not None:
                     self.credentials.check_revisions(credential_revisions)
                 wire_url, wire_headers, wire_body = self._substitute(url, header_list, body)
+                uses_credential = any(
+                    PLACEHOLDER.search(part)
+                    for part in (url.partition('?')[2], body or '', *(value for _, value in header_list))
+                )
             await self._budget.acquire(write=verb not in SAFE_METHODS)  # rule 5, plus the write budget
             await self._pin_host(url)  # rule 2: resolve once per run
             # build_request (not a bare httpx2.Request) so the client cookie jar and
@@ -706,6 +721,10 @@ class ScopedHttpClient:
                 raise PartexError(f'request to {url} failed: {scrub_secrets(str(exc), self._secrets)}') from None
             event.stage = 'capture'
             self._budget.record_send()
+            if uses_credential:  # #372: count what was sent; the status says whether the target accepted the credential
+                self._credentialed_requests += 1
+                if response.status_code in (401, 403):
+                    self._credentialed_refused += 1
             evidence = await self._capture(
                 http_request, requested_url, response, body, content, truncated, templates=templates
             )
