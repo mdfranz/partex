@@ -20,6 +20,7 @@ import stat
 import threading
 import uuid
 from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -34,6 +35,7 @@ from .errors import PartexError
 from .ids import canonical_json, engagement_id, finding_key, sha256_hex
 from .models import (
     SAFE_METHODS,
+    ConfigEvidence,
     CoverageEntry,
     Engagement,
     Evidence,
@@ -61,6 +63,8 @@ _TRANSITIONS: dict[str, frozenset[str]] = {
     'checks_failed': frozenset(),
     'complete': frozenset(),
 }
+
+_VERIFICATION_STATES = frozenset({'created', 'checks_complete', 'complete', 'checks_failed'})
 
 _SCHEMA = """
 CREATE TABLE engagements (
@@ -823,14 +827,14 @@ class RunStore(_Reads):
         """Set ``runs.model`` on *run_id*."""
 
         def write(conn: sqlite3.Connection) -> None:
-            _get_run(conn, run_id)
+            _require_state(conn, run_id, {'created'})
             conn.execute('UPDATE runs SET model = ? WHERE id = ?', (model, run_id))
 
         await self._db.run(lambda conn: _transaction(conn, write))
 
     async def add_requests_spent(self, run_id: str, count: int = 1) -> None:
         def write(conn: sqlite3.Connection) -> None:
-            _get_run(conn, run_id)
+            _require_state(conn, run_id, {'created'})
             conn.execute('UPDATE runs SET requests_spent = requests_spent + ? WHERE id = ?', (count, run_id))
 
         await self._db.run(lambda conn: _transaction(conn, write))
@@ -844,7 +848,7 @@ class RunStore(_Reads):
         call_id = 'tc_' + uuid.uuid4().hex
 
         def write(conn: sqlite3.Connection) -> None:
-            _get_run(conn, run_id)
+            _require_state(conn, run_id, {'created'})
             conn.execute('UPDATE runs SET scope_snapshot = ? WHERE id = ?', (scope.model_dump_json(), run_id))
             conn.execute(
                 'INSERT INTO tool_calls (run_id, call_id, tool, args, result, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -891,6 +895,9 @@ class RunStore(_Reads):
         """
 
         def write(conn: sqlite3.Connection) -> bool:
+            # The verifier commits captures before it knows the verdict (§8).
+            replay = count_request and _is_verify_replay(run_id, item)
+            _require_state(conn, run_id, _VERIFICATION_STATES if replay else {'created'})
             inserted = _insert_evidence(conn, run_id, item)
             if count_request:
                 # A state-changing exchange also counts against max_write_requests (#65), in the same transaction.
@@ -906,7 +913,12 @@ class RunStore(_Reads):
 
     async def commit_findings(self, run_id: str, findings: Sequence[Finding]) -> None:
         """Persist one check's findings; every referenced evidence ID must already be stored."""
-        await self._db.run(lambda conn: _transaction(conn, lambda c: _insert_findings(c, run_id, findings)))
+
+        def write(conn: sqlite3.Connection) -> None:
+            _require_state(conn, run_id, {'created'})
+            _insert_findings(conn, run_id, findings)
+
+        await self._db.run(lambda conn: _transaction(conn, write))
 
     async def record_verification(
         self,
@@ -925,7 +937,7 @@ class RunStore(_Reads):
         """
 
         def write(conn: sqlite3.Connection) -> None:
-            _require_state(conn, run_id, {'created', 'checks_complete', 'complete', 'checks_failed'})
+            run = _require_state(conn, run_id, _VERIFICATION_STATES)
             if (
                 conn.execute(
                     'SELECT 1 FROM findings WHERE run_id = ? AND finding_id = ?', (run_id, verification.finding_id)
@@ -936,7 +948,17 @@ class RunStore(_Reads):
                     f'finding {verification.finding_id!r} not in run {run_id!r}', rule_code='finding-not-found'
                 )
             for item in evidence:
-                _insert_evidence(conn, run_id, item)
+                if item.id not in verification.requests:
+                    raise StoreError(
+                        f'verification {verification.id} does not cite evidence {item.id}',
+                        rule_code='dangling-evidence',
+                    )
+                # A closed run gains replay captures only, the same rule add_evidence applies.
+                inserted = _insert_evidence(conn, run_id, item)
+                if inserted and run.state != 'created' and not _is_verify_replay(run_id, item):
+                    raise StoreError(
+                        f'run {run_id} is {run.state}; only verify replay evidence can be added', rule_code='run-state'
+                    )
             _require_evidence(conn, run_id, verification.requests, f'verification {verification.id}')
             conn.execute(
                 'INSERT OR REPLACE INTO verifications (run_id, verification_id, finding_id, verdict, content, created_at) '
@@ -959,6 +981,53 @@ class RunStore(_Reads):
 
         await self._db.run(lambda conn: _transaction(conn, write))
 
+    async def record_ssrf_confirmation(
+        self,
+        run_id: str,
+        *,
+        log_evidence: ConfigEvidence,
+        finding: Finding,
+        coverage: CoverageEntry,
+    ) -> None:
+        """Atomically record an operator SSRF log confirmation on a live or completed run (#159, #365).
+
+        Appends ``ssrf-log`` evidence, commits the confirmed ``ssrf-lead`` finding, and updates its
+        ``reported`` coverage row in one transaction. Routine writes stay restricted to ``created`` runs.
+        """
+
+        def write(conn: sqlite3.Connection) -> None:
+            _require_state(conn, run_id, _VERIFICATION_STATES)
+            if not _is_ssrf_log(run_id, log_evidence):
+                raise StoreError(
+                    f'run {run_id}: SSRF confirmation requires operator-log ssrf-log evidence',
+                    rule_code='run-state',
+                )
+            if finding.check_id != 'ssrf-lead':
+                raise StoreError(
+                    f'run {run_id}: SSRF confirmation only accepts ssrf-lead findings',
+                    rule_code='run-state',
+                )
+            if log_evidence.id not in finding.evidence_ids:
+                raise StoreError(
+                    f'finding {finding.id} does not cite log evidence {log_evidence.id}',
+                    rule_code='dangling-evidence',
+                )
+            if coverage.risk_area != 'ssrf-lead' or coverage.outcome != 'reported':
+                raise StoreError(
+                    f'run {run_id}: SSRF confirmation only accepts reported ssrf-lead coverage',
+                    rule_code='run-state',
+                )
+            if log_evidence.id not in coverage.evidence_ids:
+                raise StoreError(
+                    f'coverage {coverage.surface} / {coverage.risk_area} does not cite log evidence {log_evidence.id}',
+                    rule_code='dangling-evidence',
+                )
+            _insert_evidence(conn, run_id, log_evidence)
+            _insert_findings(conn, run_id, [finding])
+            _upsert_coverage_rows(conn, run_id, [coverage])
+
+        await self._db.run(lambda conn: _transaction(conn, write))
+
     # ── engagements, audit, coverage, model usage totals ──
 
     async def record_engagement(self, engagement: Engagement) -> str:
@@ -976,7 +1045,7 @@ class RunStore(_Reads):
         call_id = 'tc_' + uuid.uuid4().hex
 
         def write(conn: sqlite3.Connection) -> None:
-            _get_run(conn, run_id)
+            _require_state(conn, run_id, {'created'})
             conn.execute(
                 'INSERT INTO tool_calls (run_id, call_id, tool, args, result, created_at) VALUES (?, ?, ?, ?, ?, ?)',
                 (run_id, call_id, tool, _json(args), _json(result), _now()),
@@ -1017,7 +1086,7 @@ class RunStore(_Reads):
             audit_result['sources_total'] = sources_total
 
         def write(conn: sqlite3.Connection) -> None:
-            _get_run(conn, run_id)
+            _require_state(conn, run_id, {'created'})
             now = _now()
             conn.execute(
                 'INSERT INTO tool_calls (run_id, call_id, tool, args, result, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -1056,7 +1125,7 @@ class RunStore(_Reads):
         """Accumulate model call and token totals onto ``runs`` (and set ``runs.model`` if still unset)."""
 
         def write(conn: sqlite3.Connection) -> None:
-            _get_run(conn, run_id)
+            _require_state(conn, run_id, {'created'})
             conn.execute(
                 'UPDATE runs SET model_calls = model_calls + ?, input_tokens = input_tokens + ?, '
                 'output_tokens = output_tokens + ?, model = COALESCE(model, ?) WHERE id = ?',
@@ -1070,7 +1139,7 @@ class RunStore(_Reads):
         rows = list(entries)
 
         def write(conn: sqlite3.Connection) -> None:
-            _get_run(conn, run_id)
+            _require_state(conn, run_id, {'created'})
             _upsert_coverage_rows(conn, run_id, rows)
 
         await self._db.run(lambda conn: _transaction(conn, write))
@@ -1116,7 +1185,21 @@ def _insert_engagement_row(conn: sqlite3.Connection, eng_id: str, engagement: En
     )
 
 
-def _require_state(conn: sqlite3.Connection, run_id: str, allowed: set[str]) -> RunRecord:
+def _is_verify_replay(run_id: str, item: Evidence) -> bool:
+    return isinstance(item, HttpEvidence) and item.source == f'capture:{run_id}:verify'
+
+
+def _is_ssrf_log(run_id: str, item: Evidence) -> bool:
+    prefix = f'operator-log:{run_id}:'
+    return (
+        isinstance(item, ConfigEvidence)
+        and item.config.format == 'ssrf-log'
+        and item.source.startswith(prefix)
+        and len(item.source) > len(prefix)
+    )
+
+
+def _require_state(conn: sqlite3.Connection, run_id: str, allowed: AbstractSet[str]) -> RunRecord:
     run = _get_run(conn, run_id)
     if run.state not in allowed:
         raise StoreError(f'run {run_id} is {run.state}; expected one of {sorted(allowed)}', rule_code='run-state')
