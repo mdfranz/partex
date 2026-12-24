@@ -41,12 +41,13 @@ Multi-step SPA logins frequently stall autonomous agents in two ways:
   the transport is established. An unauthenticated `401` on a protected identity endpoint is
   supporting evidence only: without a `WWW-Authenticate` header it does not distinguish a cookie
   session from a Bearer one.
-- **An explicit `Cookie` header replaces the session's other cookies.** With the HTTP client
-  partex uses, a request that sets `Cookie` sends only that header; cookies already held for the
-  host are not merged in. A handoff that supplies only the session cookie therefore works for a
-  simple request and fails for one that also needs a CSRF or bot-protection cookie, where the
-  failure looks like an invalid session. Every cookie the application needs must be in the one
-  header, each supplied by the operator. Merging the two in the client is a separate change.
+- **An explicit `Cookie` header is sent with the session's cookies.** When a request names
+  cookies, the client sends them together with the cookies the session already holds for that
+  host, and an explicitly named cookie replaces a session cookie of the same name. A cookie is
+  still sent only to the host that set it. A handoff that supplies only the session cookie
+  therefore also carries, for example, a CSRF cookie the target set earlier (#381). Before that
+  change the named cookies replaced the session's, and a missing CSRF or bot-protection cookie
+  made the request fail in a way that looked like an invalid session.
 
 ## 3. Non-goals and boundaries
 
