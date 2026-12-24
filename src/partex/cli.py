@@ -24,8 +24,9 @@ from typing import Any
 import anyio
 
 from . import engine
+from .engagement import credential_posture_advisory, load_engagement
 from .engine import CheckSelectionError
-from .errors import PartexError
+from .errors import PartexError, ValidationFailed
 from .export import IncludeSecretsWarning, export_run_data, write_run_export
 from .har_io import export_bundle, import_har
 from .ids import canonical_json
@@ -504,10 +505,24 @@ def _cmd_review(args: argparse.Namespace) -> int:
     return _run_exit_code(result.state, bool(result.findings))
 
 
+def _print_credential_advisory(engagement_path: str) -> None:
+    """Warn, before any traffic, when the engagement configures no credentials at all (#372).
+
+    An engagement that does not load is left to the run itself to report.
+    """
+    try:
+        advisory = credential_posture_advisory(load_engagement(engagement_path))
+    except ValidationFailed:
+        return
+    if advisory:
+        print(f'partex: warning: {advisory}', file=sys.stderr)
+
+
 # ── test ──────────────────────────────────────────────────────────────────────
 
 
 def _cmd_test(args: argparse.Namespace) -> int:
+    _print_credential_advisory(args.engagement)
     registry = engine.installed_checks()
     if args.all:
         checks = list(registry)
@@ -916,6 +931,7 @@ def _cmd_agent(args: argparse.Namespace) -> int:
     if args.recursive and args.urls_file is None:
         print('partex: usage: --recursive requires --urls-file', file=sys.stderr)
         return EXIT_USAGE
+    _print_credential_advisory(args.engagement)
     db_path = resolve_db_path(args.db)
     checks = tuple(_split_checks(args.checks)) if args.checks is not None else None
     if args.from_run is not None:

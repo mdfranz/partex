@@ -936,6 +936,16 @@ def build_tester_agent(
         session = ctx.deps.session
         scope = session.engagement.scope
         previous = f'; continues from {ctx.deps.previous_run_id}' if ctx.deps.previous_run_id else ''
+        if session.client.credentials.names() or session.engagement.credentials or session.engagement.roles:
+            posture = ''
+        else:
+            # #372: with nothing to log in with, authenticated surfaces cannot be tested; the agent should say so
+            # to the operator instead of trying to authenticate.
+            posture = (
+                'No credentials are configured for this engagement, so authenticated surfaces cannot be tested; '
+                'if the target requires a login, tell the operator to supply a credential (/cred set '
+                'PARTEX_CRED_<NAME>) rather than attempting to authenticate. '
+            )
         seed = ''
         if ctx.deps.seed_surface:
             shown = 50
@@ -948,6 +958,7 @@ def build_tester_agent(
             )
         return (
             f'Session run {session.run_id}{previous}. Target {session.engagement.target.base_url}; '
+            f'{posture}'
             f'scope hosts {", ".join(scope.hosts)}, ports {", ".join(map(str, scope.ports)) or "80/443"}, '
             f'paths {", ".join(scope.path_prefixes) or "/"}, excluded {", ".join(scope.exclusions) or "none"}; '
             f'{_method_policy(scope, session.client.budget.writes_spent)}. A request with any other method is '

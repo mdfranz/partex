@@ -825,9 +825,28 @@ async def run_test(
             seed_skipped=seed_skipped,
         )
     finally:
+        await _record_credential_tally(store, run_id, client)
         for handle in role_client_handles.values():
             await handle.client.aclose()
         await client.aclose()
+
+
+CREDENTIAL_TALLY_TOOL = 'credential_tally'
+"""The audit-log tool name for a run's credentialed-request tally (#372)."""
+
+
+async def _record_credential_tally(store: RunStore, run_id: str, client: ScopedHttpClient) -> None:
+    """Write how many credentialed requests the run sent, and how many the target refused, to the audit log (#372).
+
+    The operator export and the Markdown report read it from there. Names and counts only: never a value.
+    A run that sent no credentialed request writes no row, so nothing changes for runs that stay read-only.
+    """
+    sent, refused = client.credential_tally()
+    if not sent:
+        return
+    await store.record_tool_call(
+        run_id, CREDENTIAL_TALLY_TOOL, {'credentialed_requests': sent}, {'refused_by_target': refused}
+    )
 
 
 def _resolve_canary_base_url(engagement: Engagement) -> str | None:
@@ -1588,6 +1607,7 @@ async def live_session(
             raise
         else:
             with anyio.CancelScope(shield=True):
+                await _record_credential_tally(store, run_id, session.client)
                 await store.set_state(run_id, 'checks_complete')
                 await session.client.aclose()
 
