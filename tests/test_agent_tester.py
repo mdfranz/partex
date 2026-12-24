@@ -2402,6 +2402,7 @@ async def test_live_session_csrf_headers_visible_in_response_and_redacted_in_exp
 
         def do_POST(self) -> None:
             received_headers.append({k.lower(): v for k, v in self.headers.items()})
+            self.rfile.read(int(self.headers.get('Content-Length', '0')))  # drain the body before replying
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b'updated')
@@ -2434,6 +2435,7 @@ async def test_live_session_csrf_headers_visible_in_response_and_redacted_in_exp
                             'method': 'POST',
                             'path': '/submit',
                             'headers': {
+                                'Content-Type': 'application/x-www-form-urlencoded',
                                 'X-CSRF-Token': csrf_value,
                                 'X-XSRF-Token': xsrf_value,
                                 'X-Auth-Token': auth_value,
