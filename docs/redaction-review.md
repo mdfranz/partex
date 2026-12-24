@@ -1,6 +1,7 @@
 # Redaction review — preserving security testing without widening exposure (2026-12-24)
 
-**Reviewed revision:** `dc50895` on `main` (merge of PR #399)  
+**Reviewed revision:** `dc50895` on `main` (merge of PR #399)
+
 **Status:** evidence review and recommendations, not an implemented design or a normative specification.
 [PLAN.md](../PLAN.md) remains authoritative when it and this review disagree.
 
@@ -57,18 +58,27 @@ the live tool view, and default scrubbing removes a tool result containing `pass
 All measurements were local and hermetic. No real credentials, live targets, model providers, or remote
 telemetry endpoints were used.
 
-**Payload matrix.** Each synthetic payload was assigned to `gen_ai.tool.call.result` on a span after
-calling the production `configure_telemetry()` with `remote=False`. The matrix was run once with
-`content=False` and once with `content=True`, then the emitted JSONL was compared with the original
-string. This measures the telemetry transformation, not how often such strings occur in real sessions.
+**Payload matrix.** Section 2.1 lists the exact inputs used for this rerun. Where the original
+review gave only a description, we supplied a synthetic string matching that description.
+
+1. Call `configure_telemetry(log_path=path, remote=False, service_version="test", content=False)`
+   with a fresh JSONL path.
+2. For each row in table order, open a `logfire.span("tool")` and call
+   `span.set_attribute("gen_ai.tool.call.result", payload)` as in
+   [the telemetry test helper](../tests/test_telemetry.py). Use the text inside the input cell’s
+   backticks verbatim as a string, including any JSON quotes.
+3. Read the JSONL records containing `attributes["gen_ai.tool.call.result"]` in order and compare
+   each value with the input.
+4. Repeat with `content=True` and a fresh file.
 
 **Model-history probe.** A `TestModel` agent received a prompt containing the synthetic identifier
 `fixture-serial-123456` and fixture MAC address `00:11:22:33:44:55`. The local JSONL emitted by the real
 Pydantic AI instrumentation was then searched for that marker. This measures attribute-level content
 retention; it does not require or imply a remote export.
 
-**Path examples.** `scrub_target_path()` was called directly with route words, numeric object IDs, a UUID,
-and a matrix session parameter.
+**Path examples.** We compared direct calls to `scrub_target_path()` with local JSONL records from
+`ScopedHttpClient._request_span()` for synthetic GET URLs under `https://example.test`. We used an empty
+credential store, `remote=False`, and `content=False`. Entering and exiting the span requires no HTTP send.
 
 The 16-case matrix is an illustrative regression set, not a statistical sample of operator workloads.
 The earlier field report in #100 supplies independent operational corroboration: 6 of 16 `run_code`
@@ -81,24 +91,24 @@ calls in one reviewed session lost code or output to keyword scrubbing.
 "Preserved" means the complete attribute value survived byte-for-byte. A result such as
 `[Scrubbed due to 'auth']` counts as a loss even when the input contained no credential.
 
-| Case | Input summary | Default (`content=False`) | `content=True` |
+| Case | Exact string input | Default (`content=False`) | `content=True` |
 |---|---|---:|---:|
 | `ordinary_status` | `GET /status -> 200 OK` | preserved | preserved |
-| `api_users` | API response with an ID and name | preserved | preserved |
+| `api_users` | `{"id":123,"name":"Example"}` | preserved | preserved |
 | `login_route` | `POST /api/login -> 401` | preserved | preserved |
-| `auth_word_only` | helper names `authenticate`, `authorization`, `authn` | **scrubbed: `auth`** | preserved |
+| `auth_word_only` | `authenticate authorization authn` | **scrubbed: `auth`** | preserved |
 | `authorization_header_redacted` | `Authorization: <redacted>` | **scrubbed: `Auth`** | preserved |
-| `cookie_attributes` | cookie name plus `Path`, `Secure`, `HttpOnly`, `SameSite` | **scrubbed: `Cookie`** | preserved |
+| `cookie_attributes` | `Set-Cookie: sid=<redacted>; Path=/; Secure; HttpOnly; SameSite=Lax` | **scrubbed: `Cookie`** | preserved |
 | `csrf_header_redacted` | `X-CSRF-Token: <redacted>` | **scrubbed: `CSRF`** | preserved |
-| `session_field` | session state and role names | **scrubbed: `session`** | preserved |
+| `session_field` | `session state=active role=reader` | **scrubbed: `session`** | preserved |
 | `token_field_redacted` | `access_token=<redacted>; token_type=Bearer` | **scrubbed: `access_token`** | preserved |
 | `secret_key_name_only` | `secret_key: <redacted>` | **scrubbed: `secret`** | preserved |
 | `api_key_name_only` | `apiKey=<redacted>` | **scrubbed: `apiKey`** | preserved |
-| `password_policy_text` | password length policy, no password value | **scrubbed: `password`** | preserved |
-| `openapi_auth_schema` | OpenAPI `securitySchemes` excerpt | preserved | preserved |
-| `run_code_auth_analysis` | regex source containing `auth|token|session` | **scrubbed: `auth`** | preserved |
-| `run_code_route_analysis` | regex source for `/api/` routes | preserved | preserved |
-| `cookie_free_json` | username, role, and MFA-required fields | preserved | preserved |
+| `password_policy_text` | `Minimum password length is 12 characters` | **scrubbed: `password`** | preserved |
+| `openapi_auth_schema` | `{"components":{"securitySchemes":{}}}` | preserved | preserved |
+| `run_code_auth_analysis` | `re.compile("auth")` | **scrubbed: `auth`** | preserved |
+| `run_code_route_analysis` | `re.compile("/api/")` | preserved | preserved |
+| `cookie_free_json` | `{"username":"example","role":"reader","mfa_required":true}` | preserved | preserved |
 | **Total unchanged** | | **6 / 16** | **16 / 16** |
 
 The important distinction is between a **secret value** and the **security context needed to use or test
@@ -125,21 +135,24 @@ exported either way. It is not a remote content boundary.
 
 ### 2.3 Target-path transformation
 
-Current `scrub_target_path()` results include:
+The helper masks numeric segments whenever it runs. Logfire 6.3.0 calls
+[`keep_target_path()`](../src/partex/telemetry.py) only on a scrubber match. A numeric ID alone
+did not trigger the callback. Both the `target_path` attribute and the path in `logfire.msg` showed
+the values in the last column.
 
-| Input | Output |
-|---|---|
-| `/api/v1/users` | `/api/v1/users` |
-| `/api/users/123` | `/api/users/[redacted]` |
-| `/api/users/123/roles/2` | `/api/users/[redacted]/roles/[redacted]` |
-| `/api/session/550e8400-e29b-41d4-a716-446655440000` | `/api/session/[redacted]` |
-| `/api/oauth/authorize` | `/api/oauth/authorize` |
-| `/app;jsessionid=8F3A2B9C1D` | `/app;[redacted]` |
+| Input | Direct `scrub_target_path()` | Local request span |
+|---|---|---|
+| `/api/v1/users` | `/api/v1/users` | `/api/v1/users` |
+| `/api/users/123` | `/api/users/[redacted]` | `/api/users/123` |
+| `/api/users/123/roles/2` | `/api/users/[redacted]/roles/[redacted]` | `/api/users/123/roles/2` |
+| `/api/session/123` | `/api/session/[redacted]` | `/api/session/[redacted]` |
+| `/api/session/550e8400-e29b-41d4-a716-446655440000` | `/api/session/[redacted]` | `/api/session/[redacted]` |
+| `/api/oauth/authorize` | `/api/oauth/authorize` | `/api/oauth/authorize` |
+| `/app;jsessionid=8F3A2B9C1D` | `/app;[redacted]` | `/app;[redacted]` |
 
-Redacting value-like path segments is a reasonable remote default. Applying it to the local diagnostic
-log removes object IDs that are often necessary to reconstruct BOLA and role-based tests. SQLite evidence
-retains the primary request record, so this is diagnostic damage rather than loss of the canonical
-engagement evidence.
+The same ID survived under `/api/users` and disappeared under `/api/session`. Local diagnostics can
+therefore lose IDs depending on the route. A remote policy that requires consistent ID removal
+would need to apply that transformation independently of keyword matches.
 
 ### 2.4 Local and remote configuration are coupled
 
