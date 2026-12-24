@@ -15,6 +15,9 @@ target under the same written authorization; ``--target`` prints only the base U
 - TLS: the run's recorded ``tls_verify_disabled`` audit row restores its policy; ``--insecure`` turns
   verification off regardless.
 - ``--max-requests``, ``--max-rps`` and ``--attestation`` override the stored values.
+- Credential and role *names* are carried over from the run's ``credential_names`` audit row, so credentials
+  supplied by environment variable work again (#337). Only names travel: nothing is loaded, and values entered
+  during the earlier session are gone and must be supplied again.
 """
 
 import argparse
@@ -47,6 +50,9 @@ try:
     ).fetchone()
     tls_row = conn.execute(
         "SELECT args FROM tool_calls WHERE run_id = ? AND tool = 'tls_verify_disabled' LIMIT 1", (args.run_id,)
+    ).fetchone()
+    names_row = conn.execute(
+        "SELECT args FROM tool_calls WHERE run_id = ? AND tool = 'credential_names' LIMIT 1", (args.run_id,)
     ).fetchone()
 except sqlite3.Error as exc:
     sys.exit(f'cannot read {args.db}: {exc}')
@@ -96,4 +102,19 @@ engagement: dict[str, object] = {
 }
 if tls is not None:
     engagement['tls'] = tls
+# Names of environment variables only. A record that is not a mapping of strings is ignored rather than guessed at.
+if names_row is not None:
+    recorded_names: dict[str, Any]
+    try:
+        recorded_names = json.loads(names_row[0])
+    except ValueError:
+        recorded_names = {}
+    for key in ('credentials', 'roles'):
+        names = recorded_names.get(key) if isinstance(recorded_names, dict) else None
+        if (
+            isinstance(names, dict)
+            and names
+            and all(isinstance(k, str) and isinstance(v, str) for k, v in names.items())
+        ):
+            engagement[key] = names
 print(json.dumps(engagement))

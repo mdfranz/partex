@@ -1,11 +1,13 @@
 """``partex.sh`` regression checks that need no model, target or network (issue #73)."""
 
+import json
 import os
 import shutil
 import stat
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -158,7 +160,13 @@ RESUME_SCOPE = (
 )
 
 
-def _resume_db(tmp_path: Path, *, scope_snapshot: str | None = None, tls_hosts: list[str] | None = None) -> Path:
+def _resume_db(
+    tmp_path: Path,
+    *,
+    scope_snapshot: str | None = None,
+    tls_hosts: list[str] | None = None,
+    credential_names: str | None = None,
+) -> Path:
     import json
     import sqlite3
 
@@ -185,6 +193,11 @@ def _resume_db(tmp_path: Path, *, scope_snapshot: str | None = None, tls_hosts: 
                     json.dumps({'hosts': tls_hosts, 'all_in_scope_hosts': False}),
                     '{"verified": false}',
                 ),
+            )
+        if credential_names is not None:
+            conn.execute(
+                'INSERT INTO tool_calls VALUES (?, ?, ?, ?, ?)',
+                (RESUME_RUN, 'c2', 'credential_names', credential_names, '{"loaded": false}'),
             )
     assert json.loads(RESUME_SCOPE)
     return db
@@ -227,6 +240,46 @@ def test_resume_rebuilds_the_engagement_and_continues_from_the_run(tmp_path: Pat
     assert f'--from {RESUME_RUN}' in recorded and '--authorized' in recorded
     assert '"base_url": "https://app.test"' in recorded and '"attestation": "I own app.test"' in recorded
     assert '"max_requests": 0' in recorded and '"verify": false' in recorded
+
+
+def _fresh_resume_db(root: Path, **options: Any) -> Path:
+    """A stored-run database in a folder of its own, so repeated cases do not share one file."""
+    (root / 'db').mkdir()
+    return _resume_db(root / 'db', **options)
+
+
+def test_resume_carries_credential_and_role_names_but_loads_nothing(tmp_path: Path) -> None:
+    """#337: names travel so environment credentials work again; the record itself loads no value."""
+    names = json.dumps(
+        {
+            'credentials': {'session': 'PARTEX_CRED_SESSION'},
+            'roles': {'owner': 'PARTEX_ROLE_OWNER', 'guest': 'PARTEX_ROLE_GUEST'},
+        }
+    )
+    result, recorded = _resume(tmp_path, _fresh_resume_db(tmp_path, credential_names=names), '--resume', RESUME_RUN)
+    assert result.returncode == 0, result.stderr
+    assert '"credentials": {"session": "PARTEX_CRED_SESSION"}' in recorded
+    assert '"roles": {"owner": "PARTEX_ROLE_OWNER", "guest": "PARTEX_ROLE_GUEST"}' in recorded
+
+    # A run that declared no credentials adds nothing to the rebuilt engagement.
+    (tmp_path / 'none').mkdir()
+    result, recorded = _resume(tmp_path, _fresh_resume_db(tmp_path / 'none'), '--resume', RESUME_RUN)
+    assert result.returncode == 0, result.stderr
+    assert '"credentials"' not in recorded and '"roles"' not in recorded
+
+    # A malformed record is ignored rather than guessed at.
+    for index, bad in enumerate(
+        ('not json', json.dumps({'credentials': {'session': 1}}), json.dumps({'credentials': {}}))
+    ):
+        (tmp_path / f'bad{index}').mkdir()
+        result, recorded = _resume(
+            tmp_path / f'bad{index}',
+            _fresh_resume_db(tmp_path / f'bad{index}', credential_names=bad),
+            '--resume',
+            RESUME_RUN,
+        )
+        assert result.returncode == 0, result.stderr
+        assert '"credentials"' not in recorded
 
 
 def test_resume_never_carries_over_write_authority(tmp_path: Path) -> None:

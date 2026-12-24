@@ -1556,7 +1556,8 @@ async def test_save_report_scrubs_engagement_credential_values(
         await drive(session, tmp_store, [('save_report', {'name': 'leak', 'content': 'token is s3cr3t-value, ok'})])
         text = (run_reports_dir(tmp_store.path, session.run_id) / 'leak.md').read_text()
         assert 's3cr3t-value' not in text and REDACTED in text
-        (call,) = await tmp_store.tool_calls(session.run_id)
+        # The engine's own bookkeeping rows (such as credential_names, #337) are not the agent's calls.
+        (call,) = [row for row in await tmp_store.tool_calls(session.run_id) if row.tool == 'save_report']
         assert call.result['redactions'] == 1
 
 
@@ -2072,7 +2073,7 @@ async def test_audit_rows_redact_engagement_secrets_in_urls(
         ]
 
         # Every audit row (args and result) redacts the secret and records <redacted>.
-        calls = await tmp_store.tool_calls(session.run_id)
+        calls = [row for row in await tmp_store.tool_calls(session.run_id) if row.tool != 'credential_names']
         assert [c.tool for c in calls] == ['http_request', 'http_request', 'http_request_batch', 'download_asset']
         for call in calls:
             dumped = json.dumps(call.args) + json.dumps(call.result)
@@ -2145,7 +2146,7 @@ async def test_failed_http_request_and_download_scrub_url_secrets_from_errors(
         for ret in tool_returns(result.all_messages()):
             assert secret not in str(ret.content)
             assert REDACTED in str(ret.content)
-        for call in await tmp_store.tool_calls(session.run_id):
+        for call in [row for row in await tmp_store.tool_calls(session.run_id) if row.tool != 'credential_names']:
             dumped = json.dumps(call.args) + json.dumps(call.result)
             assert secret not in dumped
             assert REDACTED in dumped
