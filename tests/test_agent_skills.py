@@ -260,9 +260,10 @@ def test_login_flow_discovery_single_pass_recipe_and_immediate_mfa_handoff() -> 
     assert "Path('/artifacts')" in snippet and "row['sha256']" in snippet and 'seen_sha' in snippet
     assert "re.sub(r'</?partex_untrusted_data[^>]*>', '', raw)" in snippet
     assert 'PATTERN.finditer(src)' in snippet and snippet.count('PATTERN.finditer(src)') == 1
-    assert "f'{ROUTE}|{MFA}|{SIGNAL}|{STATUS}'" in snippet
+    assert "f'{ROUTE}|{MFA}|{GATE}|{SIGNAL}|{STATUS}'" in snippet
     assert 'ROUTE_RE.fullmatch(token)' in snippet
     assert 'MFA_RE.fullmatch(token)' in snippet
+    assert 'GATE_RE.fullmatch(token)' in snippet
     assert 'STATUS_RE.fullmatch(token)' in snippet
     assert 'max_total = 40' in snippet and 'per_file =' in snippet and 'context[:360]' in snippet
     assert "SECRET_RE.sub('<redacted>', context)" in snippet
@@ -282,6 +283,43 @@ def test_login_flow_discovery_single_pass_recipe_and_immediate_mfa_handoff() -> 
     assert 'never invent a header or cookie' in lower
     for header in ('X-Auth-Token', 'X-CSRF-Token', 'X-XSRF-Token'):
         assert header in carry
+
+
+def test_login_flow_discovery_classifies_captcha_gates_from_passive_signals() -> None:
+    """#437: a passive gate signal stops the agent before a login POST; the recipe sees prefixed APIs."""
+    registry = build_registry()
+    skill = registry.skills['login-flow-discovery']
+    assert [d for d in registry.diagnostics if d.skill == 'login-flow-discovery'] == []
+    assert (skill.directory / 'reference' / 'human-required-gates.md').is_file()
+    text = skill_text(skill)
+    flat = ' '.join(text.lower().split())
+
+    # The reference is loaded with the playbook and marks the rows no run has observed.
+    assert '## Reference: human-required-gates.md' in text
+    assert '## Gate signals' in text
+    assert '## CDN edge block or application gate' in text
+    assert 'not yet observed' in flat
+
+    # Any one passive signal is enough to classify; a rejection only confirms, and only for that request.
+    assert 'any one passive signal is enough to classify the flow' in flat
+    assert 'confirms the gate but is not needed to classify' in flat
+    assert 'for the request that was rejected only' in flat
+    assert 'application/problem+json' in text
+    assert 'never attempt to solve or bypass a captcha' in flat
+    preface = text.split('### Read configuration and policy responses first', 1)[1]
+    assert 'lookup_evidence' in preface.split('### Single-pass bundle trace', 1)[0]
+    assert 'a response with a header or body field that names a captcha or bot-challenge is evidence of a gate' in flat
+
+    # The recipe gains a bounded gate category and prefixed API routes without changing its output cap.
+    snippet = text.split('```python\n', 1)[1].split('```', 1)[0]
+    assert 'GATE = ' in snippet
+    assert "'gate': 6" in snippet
+    assert 'max_total = 40' in snippet
+    assert r'(?:[\w-]*api|' in snippet
+
+    # Details of the target the signals were learned from are not playbook content.
+    assert 'pydantic.dev' not in flat
+    assert 'logfire' not in flat
 
 
 def test_auth_skills_name_login_flow_discovery_as_a_prerequisite() -> None:

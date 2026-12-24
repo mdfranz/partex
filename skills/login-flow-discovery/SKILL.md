@@ -32,7 +32,9 @@ the `auth-session-controls` guidance if it is offered.
    - SSO or token exchange: whether the first token or code is only intermediate and must be posted
      to a second endpoint to get the application session;
    - human-required gates (passwordless emailed/SMS one-time code, magic link, or CAPTCHA /
-     bot-challenge token fields in the request body or headers);
+     bot-challenge token fields in the request body or headers). Any one of the passive gate
+     signals in [human-required-gates.md](reference/human-required-gates.md) is enough to classify
+     the flow before any `POST`;
    - how the client actually authenticates API calls afterwards: a session cookie (with its exact
      name) or an `Authorization` header (for example `Bearer <token>` and where the client reads
      it from, such as request headers or browser storage). Do not assume a cookie name seen on
@@ -48,12 +50,21 @@ the `auth-session-controls` guidance if it is offered.
    `{{cred:PARTEX_CRED_OTP}}`; never inline a literal code from chat into `http_request`. Each
    request that does so waits for approval.
 
+### Read configuration and policy responses first
+
+Before searching bundles, `lookup_evidence` each captured `2xx` JSON response whose path suggests
+public configuration or features (the route list and the OpenAPI spec show which were captured)
+and each response that carries a Content-Security-Policy. A CAPTCHA flag or site key in the first,
+or the challenge host in `script-src` or `frame-src` of the second, classifies the flow as
+human-required (see **Human-required login** below).
+
 ### Single-pass bundle trace
 
 After downloading the candidate bundles, use this one `run_code` call to inspect all downloaded
 JavaScript artifacts. It discovers and deduplicates their SHA-256 names from `list_evidence()`;
 do not copy artifact paths between prompts. One combined regex pass finds quoted auth/login/MFA
-routes, MFA/OTP signals, HTTP call options and auth/CSRF headers, and status branches. Output
+routes, MFA/OTP signals, CAPTCHA and bot-challenge gate markers, HTTP call options and auth/CSRF
+headers, and status branches. Output
 is capped at 40 context windows total (split across artifacts and prioritized by category so a
 noisy vendor bundle cannot starve later files), at most 360 characters each, with secret-shaped
 tokens (JWTs, prefixed API keys, long hex strings) redacted to `<redacted>` while keeping
@@ -75,11 +86,12 @@ except ValueError:
     rows = []
 
 ROUTE = (
-    r"""["'`](/(?:api|v\d+|auth|authorize|login|sign[-_]?in|logout|oauth2?|sso|mfa|2fa|"""
+    r"""["'`](/(?:[\w-]*api|v\d+|auth|authorize|login|sign[-_]?in|logout|oauth2?|sso|mfa|2fa|"""
     r"""otp|totp|verify|token|session|csrf|graphql)(?=[/?#"'`\s]|$)"""
     r"""(?:/[A-Za-z0-9_./{}:$-]{0,120})?)(?=[?"'`#\s]|$)"""
 )
 MFA = r'\b(?:mfa|2fa|otp|totp|one[-_ ]?time|challenge|resubmit)\b'
+GATE = r'turnstile|captcha|site[_-]?key|(?:cf-turnstile|g-recaptcha|h-captcha)-response'
 SIGNAL = (
     r'\b(?:fetch\s*\(|headers\s*:|credentials\s*:)'
     r'|\b(?:axios|XMLHttpRequest|withCredentials|Authorization|'
@@ -93,9 +105,10 @@ SECRET_RE = re.compile(
     r'|\b(?:sk|pk|ghp|gho|glpat|xox[baprs]|AKIA|AIza)[A-Za-z0-9_-]{12,}\b'
     r'|\b[0-9a-fA-F]{32,}\b'
 )
-PATTERN = re.compile(f'{ROUTE}|{MFA}|{SIGNAL}|{STATUS}', re.IGNORECASE)
+PATTERN = re.compile(f'{ROUTE}|{MFA}|{GATE}|{SIGNAL}|{STATUS}', re.IGNORECASE)
 ROUTE_RE = re.compile(ROUTE, re.IGNORECASE)
 MFA_RE = re.compile(MFA, re.IGNORECASE)
+GATE_RE = re.compile(GATE, re.IGNORECASE)
 STATUS_RE = re.compile(STATUS, re.IGNORECASE)
 
 artifacts = []
@@ -116,7 +129,7 @@ for row in rows:
 print('downloaded JavaScript artifacts:', len(artifacts))
 max_total = 40
 per_file = max(1, max_total // max(len(artifacts), 1))
-caps = {'mfa': 10, 'route': 12, 'signal': 8, 'status': 6}
+caps = {'mfa': 10, 'gate': 6, 'route': 12, 'signal': 8, 'status': 6}
 printed = 0
 for row in artifacts:
     evidence_id = row.get('id') or 'unknown-evidence'
@@ -128,10 +141,10 @@ for row in artifacts:
         continue
 
     print('ARTIFACT', evidence_id, url)
-    counts = {'route': 0, 'mfa': 0, 'signal': 0, 'status': 0}
+    counts = {'route': 0, 'mfa': 0, 'gate': 0, 'signal': 0, 'status': 0}
     routes = set()
-    picked = {'mfa': [], 'route': [], 'signal': [], 'status': []}
-    last_pos = {'mfa': -999, 'route': -999, 'signal': -999, 'status': -999}
+    picked = {'mfa': [], 'gate': [], 'route': [], 'signal': [], 'status': []}
+    last_pos = {'mfa': -999, 'gate': -999, 'route': -999, 'signal': -999, 'status': -999}
     for match in PATTERN.finditer(src):
         token = match.group(0)
         if ROUTE_RE.fullmatch(token):
@@ -139,6 +152,8 @@ for row in artifacts:
             token = token[1:]
         elif MFA_RE.fullmatch(token):
             kind = 'mfa'
+        elif GATE_RE.fullmatch(token):
+            kind = 'gate'
         elif STATUS_RE.fullmatch(token):
             kind = 'status'
         else:
@@ -155,7 +170,7 @@ for row in artifacts:
             last_pos[kind] = match.start()
 
     shown = 0
-    for kind in ('mfa', 'route', 'signal', 'status'):
+    for kind in ('mfa', 'gate', 'route', 'signal', 'status'):
         for line in picked[kind]:
             if shown >= per_file or printed >= max_total:
                 break
@@ -203,7 +218,8 @@ you could not check.
   the credential this application sends to its own API.
 - **A `4xx` response to a guessed login `POST` (or credentialed probe) you composed yourself.** It
   shows that your request was wrong, not how the login is shaped. Do not send further variations to
-  find out.
+  find out. The one exception is a challenge rejection: a response with a header or body field that
+  names a CAPTCHA or bot-challenge is evidence of a gate on that endpoint, and it ends the attempt.
 - **A login described in comments or bundled documentation** that the client does not actually call.
 
 None of these justifies a login `POST`. When the sources disagree, or you cannot corroborate a step,
@@ -219,9 +235,18 @@ shapes show either of these mechanisms:
   completed autonomously (often seen as `422` on code requests or `400` on code submits when
   attempted out of band).
 - **CAPTCHA / bot-challenge tokens** (such as Turnstile, hCaptcha, or reCAPTCHA). The login or
-  signup endpoint requires a client-side challenge token the agent cannot mint (often rejected
-  with `422` or a challenge-specific error header). Never invent a credential name for a
-  challenge token and never attempt to solve or bypass a CAPTCHA.
+  signup endpoint requires a client-side challenge token the agent cannot mint. Any one passive
+  signal is enough to classify the flow: a CAPTCHA flag or site key in a public configuration
+  response, the challenge host in a CSP, the challenge loader path in a bundle, or client code that
+  reads a challenge token or a rejection header.
+  [human-required-gates.md](reference/human-required-gates.md) lists each signal, what it proves,
+  and how to tell an application gate from a CDN edge block. A rejection confirms the gate but is
+  not needed to classify: when a request sent without a token is rejected (a `400` or `422`, an
+  `application/problem+json` body, or a vendor-specific response header naming the challenge), stop
+  there. A rejection proves the gate for the request that was rejected only; an endpoint shared by
+  signup and login, or a configuration flag naming one signup method, does not show that the other
+  is gated the same way. Report the gate with the endpoint it was seen on. Never invent a credential
+  name for a challenge token and never attempt to solve or bypass a CAPTCHA.
 
 When a flow is human-required:
 

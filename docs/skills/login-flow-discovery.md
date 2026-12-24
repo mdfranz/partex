@@ -1,8 +1,9 @@
 # Research: Login Flow Discovery (`login-flow-discovery`)
 
 - **Priority / Slice:** data-only playbook (`#321`), extended for human-required login and
-  session-transport handoff (`#371`, `#375`), and for corroboration and evidence guardrails
-  (`#184`, delivered here rather than in a second skill).
+  session-transport handoff (`#371`, `#375`), for corroboration and evidence guardrails
+  (`#184`, delivered here rather than in a second skill), and for passive CAPTCHA-gate signals and
+  a prefixed-API route match in the bundle recipe (`#437`, reference `human-required-gates.md`).
 - **Skill / check:** `skills/login-flow-discovery/SKILL.md` (no paired check; `checks: []`).
 - **Modes:** `passive` + `active`.
 - **Related issues:** `#184` (passive auth-discovery / auth profile), `#261` (auth-gate
