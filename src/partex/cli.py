@@ -42,6 +42,7 @@ from .telemetry import (
     LOGFIRE_CONTENT_ENV,
     LOGFIRE_ENV,
     announce,
+    announce_scrubbing,
     configure_telemetry,
     resolve_log_path,
     suppress_unconfigured_warning,
@@ -1077,6 +1078,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if args.command in {'chat', 'agent'}:
                 announce(log_path)
+                if remote:
+                    announce_scrubbing(content=content)
         else:
             suppress_unconfigured_warning()
         return handler(args)
