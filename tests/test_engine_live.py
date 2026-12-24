@@ -12,6 +12,7 @@ import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import ModuleType
+from typing import cast
 
 import pytest
 from plugins.target_app import FixtureApp
@@ -29,6 +30,7 @@ from partex.engine import (
 )
 from partex.models import Evidence, FindingDraft, HttpEvidence
 from partex.storage import RunStore
+from partex.target import ScopedHttpClient
 
 # tmp_store comes from the root conftest's pytest_plugins (registered there by #8).
 
@@ -871,3 +873,63 @@ async def test_run_test_probe_repeats_reach_the_target(
     )
     assert result.state != 'checks_failed', result.error
     assert len(target_app.requests) == 5  # baseline + four probe sends
+
+
+class CredentialedProbe:
+    """Active check that sends one credentialed request so ``run_test`` records a non-empty tally (#372, #159)."""
+
+    check_id = 'credentialed-probe'
+    version = '1'
+    title = 'Credentialed probe'
+    description = 'Sends a credentialed request.'
+
+    def __init__(self, url: str, *, fail: bool = False) -> None:
+        self.url = url
+        self.fail = fail
+
+    def applies_to(self, evidence: Sequence[Evidence]) -> bool:
+        return True
+
+    async def probe(self, evidence: Sequence[Evidence], client: TargetClient) -> list[FindingDraft]:
+        await cast(ScopedHttpClient, client).request(
+            'GET',
+            self.url,
+            headers={'Authorization': 'Bearer {{cred:PARTEX_CRED_TOKEN}}'},
+            substitute=True,
+        )
+        if self.fail:
+            raise RuntimeError('boom after send')
+        return []
+
+
+@pytest.mark.parametrize(('fail', 'expected_state'), [(False, 'checks_complete'), (True, 'checks_failed')])
+async def test_run_test_records_credential_tally_before_closing_run(
+    target_app: FixtureApp,
+    tmp_path: Path,
+    tmp_store: RunStore,
+    monkeypatch: pytest.MonkeyPatch,
+    fail: bool,
+    expected_state: str,
+) -> None:
+    """#159 + #372: credential_tally commits while the run is still ``created``, on success and CheckFailed."""
+    monkeypatch.setenv('PARTEX_CRED_TOKEN', 'fixture-secret-token')
+    directory = engagement_dir(tmp_path, target_app)
+    manifest = directory / 'engagement.json'
+    data = json.loads(manifest.read_text())
+    data['credentials'] = {'token': 'PARTEX_CRED_TOKEN'}
+    manifest.write_text(json.dumps(data))
+
+    check = CredentialedProbe(f'{target_app.base_url}/robots.txt', fail=fail)
+    result = await run_test(
+        directory,
+        tmp_store,
+        authorized=True,
+        checks=(check.check_id,),
+        registry={check.check_id: check},
+        refresh=True,
+    )
+    assert result.state == expected_state
+    calls = await tmp_store.tool_calls(result.run_id)
+    tally_calls = [call for call in calls if call.tool == 'credential_tally']
+    assert len(tally_calls) == 1
+    assert tally_calls[0].args == {'credentialed_requests': 1}

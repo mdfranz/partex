@@ -805,6 +805,7 @@ async def run_test(
                 coverage.extend(await _record_coverage(store, run_id, check, captured))
                 done.add(check.check_id)
         except CheckFailed as exc:
+            await _record_credential_tally(store, run_id, client)
             await store.set_state(run_id, 'checks_failed', error=str(exc))
             return TestResult(
                 run_id,
@@ -824,6 +825,7 @@ async def run_test(
                 seed_skipped=seed_skipped,
             )
         skipped.extend(check.check_id for check in selected if check.check_id not in done)
+        await _record_credential_tally(store, run_id, client)
         await store.set_state(run_id, 'checks_complete')
         return TestResult(
             run_id,
@@ -841,7 +843,6 @@ async def run_test(
             seed_skipped=seed_skipped,
         )
     finally:
-        await _record_credential_tally(store, run_id, client)
         for handle in role_client_handles.values():
             await handle.client.aclose()
         await client.aclose()
@@ -1727,7 +1728,6 @@ async def confirm_ssrf_lead(
         config=ConfigExcerpt(path=f'ssrf-log/{clean_token}.log', format=LOG_FORMAT, content=log_text),
     )
     log_ev = log_ev.model_copy(update={'id': evidence_id(log_ev)})
-    await store.add_evidence(matched_run_id, log_ev)
 
     cited = list(dict.fromkeys([outer_ev_id, lead_ev.id, log_ev.id, *source_ids]))
     fid = finding_id(CHECK_ID, subject, CONFIRMED_SSRF_TITLE, cited)
@@ -1738,19 +1738,14 @@ async def confirm_ssrf_lead(
         log_evidence_id=log_ev.id,
         cited_evidence_ids=cited,
     )
-    await store.commit_findings(matched_run_id, [finding])
-    await store.upsert_coverage(
-        matched_run_id,
-        [
-            build_confirmed_ssrf_coverage(
-                lead=lead,
-                token=clean_token,
-                outer_evidence_id=outer_ev_id,
-                lead_evidence_id=lead_ev.id,
-                log_evidence_id=log_ev.id,
-            )
-        ],
+    coverage = build_confirmed_ssrf_coverage(
+        lead=lead,
+        token=clean_token,
+        outer_evidence_id=outer_ev_id,
+        lead_evidence_id=lead_ev.id,
+        log_evidence_id=log_ev.id,
     )
+    await store.record_ssrf_confirmation(matched_run_id, log_evidence=log_ev, finding=finding, coverage=coverage)
     return ConfirmSsrfResult(
         run_id=matched_run_id,
         token=clean_token,
