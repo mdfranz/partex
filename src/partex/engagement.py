@@ -177,6 +177,23 @@ def check_credentials_available(engagement: Engagement, env: Mapping[str, str] |
     return sorted(var for var in referenced if var not in env)
 
 
+CREDENTIAL_ADVISORY = (
+    'no credentials configured: authenticated surfaces will be unreachable; supply a captured session or '
+    'bearer credential with /cred set PARTEX_CRED_<NAME> if authenticated coverage is wanted'
+)
+
+
+def credential_posture_advisory(engagement: Engagement) -> str | None:
+    """The operator-facing advisory for an engagement that declares no credentials at all (#372).
+
+    ``check_credentials_available`` reports only declared variables that are unset, so it is silent here.
+    Advisory only: it names no value, creates no finding and changes no evidence.
+    """
+    if engagement.credentials or engagement.roles:
+        return None
+    return CREDENTIAL_ADVISORY
+
+
 def scoped_hosts(engagement: Engagement) -> set[str]:
     """Return the normalized comparison form of the engagement's scope hosts."""
     return {normalize_host(host) for host in engagement.scope.hosts}
