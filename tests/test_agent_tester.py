@@ -516,9 +516,12 @@ async def test_run_agent_opens_pax_on_a_live_session(
 
     monkeypatch.setattr(partex.agent_adapter, 'chat', fake_chat)
     db = tmp_path / 'partex.db'
-    run_id = await run_agent(engagement(tmp_path, target_app), db, TestModel(), authorized=True, briefing=False)
+    run_id = await run_agent(
+        engagement(tmp_path, target_app), db, TestModel(), authorized=True, checks=(), briefing=False
+    )
     (call,) = calls
     assert call['agent'].name == 'partex_tester_agent'
+    assert call['agent'].model_settings == {'request_timeout': 240.0}
     assert call['settings'].code_mode is False
     # Only partex's own /scope and /targets plugins load, from a private settings store (never saved/drop-in ones).
     assert call['load_plugins'] is True

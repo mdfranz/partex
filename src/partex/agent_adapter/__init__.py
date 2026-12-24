@@ -60,6 +60,9 @@ DEFAULT_REQUEST_LIMIT = 200
 """Model turns one operator prompt may take. ``chat()`` does not apply Pax's ``request_limit`` setting (only its CLI
 does), so without an explicit ``usage_limits`` pydantic-ai's own default of 50 silently stopped long turns mid-task."""
 
+SESSION_MODEL_REQUEST_TIMEOUT_SECONDS = 240.0
+"""Wall-clock deadline for one interactive model request, including provider retries and streaming."""
+
 __all__ = [
     'BRIEFING_PROMPT',
     'DEFAULT_REQUEST_LIMIT',
@@ -93,7 +96,8 @@ async def brief(
     """
     with console.status(f'Reviewing {deps.run_id} …'):
         try:
-            result = await build_reviewer_agent(model, model_settings=model_settings).run(BRIEFING_PROMPT, deps=deps)
+            agent = build_reviewer_agent(model, model_settings=_session_model_settings(model_settings))
+            result = await agent.run(BRIEFING_PROMPT, deps=deps)
         except AgentRunError as exc:
             console.print(f'[yellow]briefing unavailable:[/] {exc}')
             return None
@@ -122,6 +126,10 @@ def tester_settings(base: ModelSettings | None, thinking: ThinkingLevel | None) 
     return {**(base or {}), 'thinking': thinking}
 
 
+def _session_model_settings(base: ModelSettings | None) -> ModelSettings:
+    return {'request_timeout': SESSION_MODEL_REQUEST_TIMEOUT_SECONDS, **(base or {})}
+
+
 def _safety_warning(console: Console, settings: ModelSettings | None) -> None:
     """Print the startup line for a relaxed Gemini filter set (#218), so the transcript shows it."""
     if summary := google_safety_summary(settings):
@@ -148,7 +156,9 @@ async def run_chat(
         with bind_run_id(run_id):
             summary = await brief(model, deps, console, model_settings=safety) if briefing else None
             await _pause_on(summary, console)
-            agent = build_reviewer_agent(model, briefing=summary, skills=skills, model_settings=safety)
+            agent = build_reviewer_agent(
+                model, briefing=summary, skills=skills, model_settings=_session_model_settings(safety)
+            )
             # Pax stores conversations, input history, and telemetry beside its settings database.
             chat_dir = db_path.with_name(f'{db_path.name}.clai2')
             chat_dir.mkdir(mode=0o700, exist_ok=True)
@@ -287,7 +297,7 @@ async def run_agent(
                 skills=skills,
                 artifacts_dir=artifacts,
                 web_search_enabled=searcher is not None,
-                model_settings=tester_settings(safety, thinking),
+                model_settings=_session_model_settings(tester_settings(safety, thinking)),
             )
             # The operator-only /scope command is a Pax plugin (slash commands exist only as plugins). A
             # private, empty settings store keeps the operator's saved and drop-in Pax plugins out, and
