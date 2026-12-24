@@ -70,25 +70,30 @@ When a flow is human-required:
    token (`PARTEX_CRED_BEARER`) — supplied via `/cred set PARTEX_CRED_<NAME>`. Because
    `Set-Cookie` values are redacted from the model (§2), supplying a captured-session credential
    via `/cred set` is how the operator closes that gap when browser login is required.
-2. **Confirm the API session transport before prompting the operator.** Check the client bundle
-   and/or send one unauthenticated `GET` to a protected identity endpoint (for example `/me`): a
-   `401` response and the client's request helper show whether API calls use a **session cookie**
-   or an **`Authorization: Bearer` header** (and where the client reads or stores the token).
+2. **Confirm the API session transport before prompting the operator.** The client code is the
+   deciding evidence: find how the application's request helper attaches the session, whether a
+   **session cookie** or an **`Authorization: Bearer` header** (and where the client reads or stores
+   the token). An unauthenticated `GET` to a protected identity endpoint (for example `/me`) is
+   only supporting evidence. A bare `401` looks the same for cookie and Bearer applications and
+   does not establish either; it counts only when its `WWW-Authenticate` header names the scheme.
+   When the client code has not answered the question, say so instead of guessing.
 3. **Give one concise, transport-matched extraction instruction:**
    - **Bearer token:** Ask the operator to copy the token value from an authenticated API
      request's `Authorization: Bearer ...` header in DevTools → Network (or from the storage key
-     confirmed in the client bundle), run `/cred set PARTEX_CRED_BEARER` (or
-     `PARTEX_CRED_SESSION`) and paste at the hidden prompt. Verify with
-     `Authorization: Bearer {{cred:PARTEX_CRED_BEARER}}` (or the matching full name listed in
-     the session prompt).
+     confirmed in the client bundle), run `/cred set PARTEX_CRED_BEARER` and paste at the hidden
+     prompt. Verify with `Authorization: Bearer {{cred:PARTEX_CRED_BEARER}}`.
    - **Session cookie:** Name the exact cookie confirmed from client or response evidence, ask
      the operator to copy its value from DevTools → Application → Cookies, and run
      `/cred set PARTEX_CRED_SESSION` and paste at the hidden prompt. Verify with
-     `Cookie: <name>={{cred:PARTEX_CRED_SESSION}}`.
-4. **Stick to the confirmed transport.** Once client code or a `401` response establishes Bearer
-   authentication (or a specific cookie name), keep using that transport. Do not revert to
-   guessing cookie names or conclude the operator is logged out simply because a guessed cookie
-   is absent.
+     `Cookie: <name>={{cred:PARTEX_CRED_SESSION}}`. **An explicit `Cookie` header replaces the
+     session's other cookies; it does not add to them.** If the application also needs another
+     cookie (a CSRF or bot-protection cookie, for example), name each one, have the operator supply
+     each through `/cred set`, and send all of them in that one header, such as
+     `Cookie: session={{cred:PARTEX_CRED_SESSION}}; csrftoken={{cred:PARTEX_CRED_CSRF}}`. A request
+     that fails while other cookies are missing can look like a bad session when the session is fine.
+4. **Stick to the confirmed transport.** Once client code establishes Bearer authentication (or
+   a specific cookie name), keep using that transport. Do not revert to guessing cookie names or
+   conclude the operator is logged out simply because a guessed cookie is absent.
 
 ## 2. Carry the session explicitly
 

@@ -36,10 +36,17 @@ Multi-step SPA logins frequently stall autonomous agents in two ways:
   redacted from the model (§2), a pre-authenticated credential supplied via `/cred set` is
   the supported way for the operator to hand off a browser-established session.
 - **Confirm and stick to the API session transport.** Confirm cookie vs.
-  `Authorization: Bearer` from client code and/or an unauthenticated `401` response on a
-  protected identity endpoint before prompting the operator, give one concise
-  transport-matched extraction instruction, and do not revert to guessing cookie names once
-  the transport is established.
+  `Authorization: Bearer` from the client's request code before prompting the operator, give one
+  concise transport-matched extraction instruction, and do not revert to guessing cookie names once
+  the transport is established. An unauthenticated `401` on a protected identity endpoint is
+  supporting evidence only: without a `WWW-Authenticate` header it does not distinguish a cookie
+  session from a Bearer one.
+- **An explicit `Cookie` header replaces the session's other cookies.** With the HTTP client
+  partex uses, a request that sets `Cookie` sends only that header; cookies already held for the
+  host are not merged in. A handoff that supplies only the session cookie therefore works for a
+  simple request and fails for one that also needs a CSRF or bot-protection cookie, where the
+  failure looks like an invalid session. Every cookie the application needs must be in the one
+  header, each supplied by the operator. Merging the two in the client is a separate change.
 
 ## 3. Non-goals and boundaries
 

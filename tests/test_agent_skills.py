@@ -221,6 +221,12 @@ def test_login_flow_discovery_covers_human_required_and_transport_handoff() -> N
     assert 'PARTEX_CRED_SESSION' in text
     assert 'PARTEX_CRED_BEARER' in text
     assert 'redacted from the model' in lower
+    # #379 review: a bare 401 does not establish the transport, Bearer has one credential name,
+    # and an explicit Cookie header replaces the session's other cookies.
+    assert 'client code is the' in lower and 'deciding evidence' in lower
+    assert 'does not establish either' in text
+    assert 'or `PARTEX_CRED_SESSION`' not in text
+    assert 'replaces the' in lower and 'other cookies' in lower
     # #375: confirm cookie vs Authorization: Bearer from client code / 401 and stick to it.
     assert 'Authorization: Bearer' in text
     assert '401' in text
