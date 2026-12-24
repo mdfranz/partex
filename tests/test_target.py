@@ -26,7 +26,13 @@ from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.models import ArtifactEvidence, Evidence, HttpEvidence, get_all, get_header, redact
 from partex.storage import RunStore
-from partex.target import DEFAULT_SOURCE, RequestBudget, ScopedHttpClient, TokenBucket
+from partex.target import (
+    DEFAULT_SOURCE,
+    RequestBudget,
+    ScopedHttpClient,
+    TokenBucket,
+    preview_request_headers,
+)
 from partex.telemetry import configure_telemetry, resolve_log_path
 
 pytest_plugins = ['plugins.target_server']
@@ -1165,6 +1171,9 @@ async def test_explicit_cookie_header_is_sent_together_with_the_sessions_cookies
         supplied = await client.request(
             'GET', 'https://app.test/me', headers={'Cookie': 'session=' + '{{cred:PARTEX_CRED_PW}}'}, substitute=True
         )
+        # The approval preview shows the same merged header, with the caller's template.
+        preview = preview_request_headers(client, 'GET', 'https://app.test/me', headers={'Cookie': 'session=xyz'})
+        assert get_header(preview, 'cookie') == 'csrftoken=abc; session=xyz'
         # An explicitly named cookie replaces the session's cookie of the same name.
         await client.request('GET', 'https://app.test/me', headers={'Cookie': 'csrftoken=zzz; other=1'})
         # The session's cookies stay with the host that set them.
