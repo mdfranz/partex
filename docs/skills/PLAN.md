@@ -5,7 +5,7 @@
 > `openapi-spec-review` (#156), `authorization-testing` (#27), `privacy-review` (#224), and
 > `ssrf` (`ssrf-lead`, #196/#365);
 > shipped data-only playbooks: `regression-verify` (#187), `graphql` (#192), and
-> `login-flow-discovery` (#321, #371, #375); staged in
+> `login-flow-discovery` (#321, #371, #375, #184); staged in
 > `skills/` (no registered check yet): `auth-session-controls` (#26)). Consolidates and supersedes
 > `WEB_API_SKILL_PRIORITIES.md` and `SOURCE_SKILL_SYNTHESIS.md` (preserved in git history at
 > 39c1028). The engine contract targeted here is `PLAN.md`: **full offensive scope**, two
