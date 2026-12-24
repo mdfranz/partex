@@ -1,26 +1,30 @@
 # Human-required Gates
 
 Signals that show a login or signup step needs a human, for `SKILL.md` §1 and **Human-required
-login**. Any one signal in the first table is enough to classify the flow before any login `POST`.
-A rejection confirms the gate but is not needed to classify it.
+login**. Any one **step-scoped** passive signal is enough to classify that login or signup step
+before any login `POST`. **App-wide** signals show the client loads a challenge widget somewhere in
+the application and trigger checking public configuration flags and the target endpoint's call site
+before classifying that login step. A rejection confirms the gate on the rejected request but is
+not needed to classify it.
 
 ## Gate signals
 
-| Signal | Where it appears | What it proves | Seen in a partex run |
-| --- | --- | --- | --- |
-| A CAPTCHA flag or site key | Body of a public configuration or feature response (a JSON key naming a CAPTCHA method and a key holding a site key) | A CAPTCHA is configured for the method the flag names; it does not show which other methods are gated | yes |
-| The challenge host in a Content-Security-Policy | `script-src` or `frame-src` of any response, such as `challenges.cloudflare.com` | The page loads a challenge widget somewhere; it does not say which endpoint checks the token | yes |
-| The challenge loader path | A bundle, such as `/turnstile/v0/api.js` in a Trusted Types allowlist | Same as the CSP host: the widget is loaded by the client | yes |
-| Client code that reads a challenge token or a rejection header | A bundle: a field or hidden input named like `cf-turnstile-response`, `g-recaptcha-response` or `h-captcha-response`, or a response header whose name contains `captcha-rejection` | A request carries a token or a response carries a rejection; the call site shows the gated endpoint | yes (rejection header) |
-| A rejection response | `400` or `422` with an `application/problem+json` body and a vendor-specific response header naming the challenge | The rejected endpoint checks the token | yes (`400`) |
+| Signal | Scope | Where it appears | What it proves | Seen in a partex run |
+| --- | --- | --- | --- | --- |
+| A method-specific CAPTCHA flag | Step-scoped | Body of a public configuration or feature response (for example a boolean or mode flag naming a login or signup method, often alongside a site key) | A CAPTCHA is configured for the method the flag names; it does not show which other methods are gated | yes |
+| Client code that sends a challenge token or reads a rejection header | Step-scoped | A bundle: a form field, hidden input, or request payload key named like `cf-turnstile-response`, `g-recaptcha-response`, `h-captcha-response`, or `altcha`, or a response header check containing `captcha-rejection` | The call site's endpoint carries a challenge token or handles a challenge rejection | yes (rejection header) |
+| A rejection response | Step-scoped (confirmatory) | `400` or `422` with an `application/problem+json` body and a vendor-specific response header or body field naming the challenge | The rejected endpoint checks the token for that request | yes (`400`) |
+| A bare global site key | App-wide | Body of a public configuration response or bundle constant holding a challenge site key without naming which flows enforce it | A challenge provider is configured; check method flags and call sites to see which endpoints enforce it | yes |
+| The challenge host in a Content-Security-Policy | App-wide | `script-src` or `frame-src` of any response, such as `challenges.cloudflare.com` | The application permits loading a challenge widget; it does not say which endpoint checks the token | yes |
+| The challenge loader path | App-wide | A bundle, such as `/turnstile/v0/api.js` in a loader or Trusted Types allowlist | Same as the CSP host: the widget can be loaded by the client | yes |
 
 Rows marked "not yet observed" come from vendor documentation and general knowledge, not from a
 partex run; treat them as leads.
 
-| Signal | Where it appears | What it proves | Seen in a partex run |
-| --- | --- | --- | --- |
-| reCAPTCHA or hCaptcha loader | `google.com/recaptcha/api.js`, `hcaptcha.com/1/api.js` in HTML or a bundle | The page loads that provider's widget | not yet observed |
-| Other rejection statuses | `403` or `429` from the application with a challenge-specific header or body | Same as the `400` row | not yet observed |
+| Signal | Scope | Where it appears | What it proves | Seen in a partex run |
+| --- | --- | --- | --- | --- |
+| reCAPTCHA, hCaptcha, or Altcha loader | App-wide | `google.com/recaptcha/api.js`, `recaptcha.net/recaptcha/api.js`, `hcaptcha.com/1/api.js`, or an `altcha` widget import in HTML or a bundle | The page loads that provider's widget; trace the form or call site to see which step enforces it | not yet observed |
+| Other rejection statuses | Step-scoped (confirmatory) | `403` or `429` from the application with a challenge-specific header or body | Same as the `400` row | not yet observed |
 
 ## CDN edge block or application gate
 

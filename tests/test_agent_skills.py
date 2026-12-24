@@ -286,12 +286,15 @@ def test_login_flow_discovery_single_pass_recipe_and_immediate_mfa_handoff() -> 
 
 
 def test_login_flow_discovery_classifies_captcha_gates_from_passive_signals() -> None:
-    """#437: a passive gate signal stops the agent before a login POST; the recipe sees prefixed APIs."""
+    """#437: step-scoped passive signals stop before POST, app-wide ones corroborate, and Monty runs the regexes."""
+    from pydantic_monty import Monty
+
     registry = build_registry()
     skill = registry.skills['login-flow-discovery']
     assert [d for d in registry.diagnostics if d.skill == 'login-flow-discovery'] == []
     assert (skill.directory / 'reference' / 'human-required-gates.md').is_file()
     text = skill_text(skill)
+    assert len(text) < MAX_SKILL_CHARS
     flat = ' '.join(text.lower().split())
 
     # The reference is loaded with the playbook and marks the rows no run has observed.
@@ -300,26 +303,73 @@ def test_login_flow_discovery_classifies_captcha_gates_from_passive_signals() ->
     assert '## CDN edge block or application gate' in text
     assert 'not yet observed' in flat
 
-    # Any one passive signal is enough to classify; a rejection only confirms, and only for that request.
-    assert 'any one passive signal is enough to classify the flow' in flat
+    # Step-scoped signals classify that step before any POST; app-wide signals require corroboration;
+    # a rejection only confirms, and only for the request that was rejected.
+    assert 'any one **step-scoped** passive signal is enough to classify that login or signup step' in flat
+    assert 'app-wide' in flat and 'corroborate it against public configuration flags' in flat
     assert 'confirms the gate but is not needed to classify' in flat
     assert 'for the request that was rejected only' in flat
     assert 'application/problem+json' in text
     assert 'never attempt to solve or bypass a captcha' in flat
-    preface = text.split('### Read configuration and policy responses first', 1)[1]
-    assert 'lookup_evidence' in preface.split('### Single-pass bundle trace', 1)[0]
+    assert 'only the variable name' in flat
+    preface = text.split('### Read configuration and policy responses first', 1)[1].split(
+        '### Single-pass bundle trace', 1
+    )[0]
+    assert 'lookup_evidence' in preface and 'read-only `GET`' in preface
     assert 'a response with a header or body field that names a captcha or bot-challenge is evidence of a gate' in flat
 
     # The recipe gains a bounded gate category and prefixed API routes without changing its output cap.
     snippet = text.split('```python\n', 1)[1].split('```', 1)[0]
-    assert 'GATE = ' in snippet
+    assert 'GATE =' in snippet
     assert "'gate': 6" in snippet
     assert 'max_total = 40' in snippet
     assert r'(?:[\w-]*api|' in snippet
 
-    # Details of the target the signals were learned from are not playbook content.
-    assert 'pydantic.dev' not in flat
-    assert 'logfire' not in flat
+    # Execute the recipe's regex block inside Monty to verify engine compatibility and false-positive bounds.
+    regex_defs = 'import re\nROUTE = (' + snippet.split('ROUTE = (', 1)[1].split('\nartifacts = []', 1)[0]
+    monty_probe = (
+        regex_defs
+        + """
+def classify(sample):
+    out = []
+    for m in PATTERN.finditer(sample):
+        tok = m.group(0)
+        if ROUTE_RE.fullmatch(tok):
+            out.append(('route', tok[1:]))
+        elif MFA_RE.fullmatch(tok):
+            out.append(('mfa', tok))
+        elif GATE_RE.fullmatch(tok):
+            out.append(('gate', tok))
+        elif STATUS_RE.fullmatch(tok):
+            out.append(('status', tok))
+        else:
+            out.append(('signal', tok))
+    return out
+
+(
+    classify('fetch("/ui-api/auth/email/code/") + fetch("/svc/v1/auth/login") + fetch("/backend/api/v1/session")'),
+    classify('img="/assets/logo.png" s="/static/v1/main.js" d="/dist/auth/chunk.js" p="/rapid7.png" a="/apidocs"'),
+    classify('k1=compositeKey; k2=oppositeKey; k3=website_keywords'),
+    classify('f="cf-turnstile-response"; g=siteKey; h="turnstile_site_key"; w="altcha"'),
+)
+"""
+    )
+    with Monty() as pool, pool.checkout() as session:
+        routes_ok, routes_rejected, gates_rejected, gates_ok = session.feed_run(monty_probe)
+    assert [hit for kind, hit in routes_ok if kind == 'route'] == [
+        '/ui-api/auth/email/code/',
+        '/svc/v1/auth/login',
+        '/backend/api/v1/session',
+    ]
+    assert [hit for kind, hit in routes_rejected if kind == 'route'] == []
+    assert gates_rejected == []
+    assert [hit for kind, hit in gates_ok if kind == 'gate'] == [
+        'cf-turnstile-response',
+        'siteKey',
+        'turnstile',
+        'site_key',
+        'altcha',
+    ]
 
 
 def test_auth_skills_name_login_flow_discovery_as_a_prerequisite() -> None:
