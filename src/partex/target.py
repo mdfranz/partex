@@ -101,9 +101,20 @@ MAX_BODY_BYTES = MAX_CONTENT_BYTES
 streamed and reading stops one byte past the cap: a hostile or huge response, or a decompression bomb,
 never lands in memory, storage, or a model's context whole."""
 
-# Request headers that carry credentials whatever their value (PLAN §5): marked secret on every
-# capture, as is every Set-Cookie the target issues (redacted value-only, attributes stay visible).
-_CREDENTIAL_REQUEST_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie'})
+# Request headers marked in HttpEvidence.secret_fields at capture time (and stripped on cross-origin
+# redirects). Response X-CSRF-Token / X-XSRF-Token / X-Auth-Token headers are intentionally left
+# unredacted in model-facing exchanges so interactive login flows can echo target-issued tokens (#396);
+# response Set-Cookie values are still marked value-only, and echoed engagement credentials are scrubbed.
+_CREDENTIAL_REQUEST_HEADERS = frozenset(
+    {
+        'authorization',
+        'proxy-authorization',
+        'cookie',
+        'x-auth-token',
+        'x-csrf-token',
+        'x-xsrf-token',
+    }
+)
 
 
 def _default_resolver(host: str) -> str:
@@ -687,15 +698,22 @@ class ScopedHttpClient:
                 )
             header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
             wire_url, wire_headers, wire_body = url, header_list, body
+            used_names: tuple[str, ...] = ()
             uses_credential = False
             if substitute:  # before the budget and DNS: a refused placeholder sends and spends nothing
                 if credential_revisions is not None:
                     self.credentials.check_revisions(credential_revisions)
                 wire_url, wire_headers, wire_body = self._substitute(url, header_list, body)
-                uses_credential = any(
-                    PLACEHOLDER.search(part)
-                    for part in (url.partition('?')[2], body or '', *(value for _, value in header_list))
+                used_names = tuple(
+                    sorted(
+                        {
+                            name
+                            for part in (url.partition('?')[2], body or '', *(value for _, value in header_list))
+                            for name in PLACEHOLDER.findall(part)
+                        }
+                    )
                 )
+                uses_credential = bool(used_names)
             # #381: a request that names cookies sends them together with the session's cookies for this URL.
             cookie_index = next((i for i, (name, _) in enumerate(wire_headers) if name.lower() == 'cookie'), None)
             session_cookies = self._session_cookies(wire_url) if cookie_index is not None else None
@@ -751,6 +769,7 @@ class ScopedHttpClient:
                 self._credentialed_requests += 1
                 if response.status_code in (401, 403):
                     self._credentialed_refused += 1
+                self.credentials.retire_ephemeral(used_names)
             evidence = await self._capture(
                 http_request, requested_url, response, body, content, truncated, templates=templates
             )
@@ -948,7 +967,7 @@ class ScopedHttpClient:
             excluded.add('content-type')
         source_url = evidence._wire_url or evidence.http.request.url
         if not _same_origin(source_url, destination):
-            excluded |= {'authorization', 'proxy-authorization'}
+            excluded |= _CREDENTIAL_REQUEST_HEADERS
         return [(key, value) for key, value in evidence.http.request.headers if key.lower() not in excluded]
 
     async def _pin_host(self, url: str) -> None:

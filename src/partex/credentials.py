@@ -15,6 +15,7 @@ from .errors import PartexError
 from .models import Engagement
 
 PLACEHOLDER = re.compile(r'\{\{cred:([^{}]*)\}\}')
+DEFAULT_OTP_NAME = 'PARTEX_CRED_OTP'
 MIN_VALUE_CHARS = 4
 """Shorter values are refused by :meth:`CredentialStore.set`: redacting them would blank unrelated text."""
 
@@ -25,6 +26,7 @@ class CredentialStore:
     def __init__(self, values: Mapping[str, str] | None = None) -> None:
         self._values = {name: value for name, value in (values or {}).items() if value}
         self._revisions = {name: object() for name in self._values}
+        self._ephemeral: set[str] = set()
         self._retired: set[str] = set()
 
     @classmethod
@@ -44,7 +46,7 @@ class CredentialStore:
         """``(name, number of characters)`` for the operator's listing; never a value."""
         return tuple((name, len(self._values[name])) for name in self.names())
 
-    def set(self, name: str, value: str) -> None:
+    def set(self, name: str, value: str, *, ephemeral: bool = False) -> None:
         """Add or replace one credential.  A replaced value is still redacted afterwards."""
         if not ENV_VAR_PATTERN.fullmatch(name):
             raise PartexError('credential names must match PARTEX_[A-Z0-9_]+', rule_code='credential-invalid')
@@ -55,14 +57,30 @@ class CredentialStore:
         self.clear(name)
         self._values[name] = value
         self._revisions[name] = object()
+        if ephemeral:
+            self._ephemeral.add(name)
 
     def clear(self, name: str) -> bool:
         """Remove *name* so it can no longer be sent; its value stays on the redaction list."""
+        self._ephemeral.discard(name)
         value = self._values.pop(name, None)
         if value is not None:
             del self._revisions[name]
             self._retired.add(value)
         return value is not None
+
+    def is_ephemeral(self, name: str) -> bool:
+        """Return whether *name* is marked single-use and will auto-retire after one sent request."""
+        return name in self._ephemeral
+
+    def retire_ephemeral(self, names: Iterable[str]) -> tuple[str, ...]:
+        """Clear every ephemeral credential in *names*, keeping their values on the redaction list."""
+        retired: list[str] = []
+        for name in sorted(set(names)):
+            if name in self._ephemeral:
+                self.clear(name)
+                retired.append(name)
+        return tuple(retired)
 
     def revisions(self, names: Iterable[str]) -> dict[str, object]:
         """Snapshot opaque identities for the validated names a request will use."""

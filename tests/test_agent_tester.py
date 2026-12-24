@@ -31,6 +31,7 @@ from rich.console import Console
 
 from partex import engine, target
 from partex.agent_adapter import CHAT_SETTINGS, TesterDeps, build_tester_agent, run_agent
+from partex.agent_adapter.approval import Decision, WriteGate
 from partex.agent_adapter.scope_plugin import ScopeControl, ScopePlugin, current_control
 from partex.agent_adapter.skills import skill_text
 from partex.agent_adapter.tester import (
@@ -45,7 +46,7 @@ from partex.agent_adapter.tester import (
     _requests_used,
 )
 from partex.agent_adapter.tools import REVIEWER_TOOLS, ReviewDeps
-from partex.credentials import CredentialStore
+from partex.credentials import DEFAULT_OTP_NAME, CredentialStore
 from partex.engine import LiveSession, LiveSessionRefused, live_session
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.export import export_run_data
@@ -2247,3 +2248,225 @@ def test_unknown_credential_error_says_when_nothing_is_configured() -> None:
     assert 'unknown credential PARTEX_CRED_SESSION' in message
     assert 'no credentials are configured' in message
     assert 'configured names' not in message
+
+
+# ── ephemeral OTP workflow and CSRF header boundary (#396) ───────────────────
+
+
+async def test_cred_otp_command_sets_single_use_and_never_echoes_code(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#396: /cred otp reads a hidden single-use OTP into PARTEX_CRED_OTP (or a custom name) with no echo."""
+    otp = '654321'
+    prompts: list[str] = []
+
+    async def read_secret(prompt: str) -> str | None:
+        prompts.append(prompt)
+        return otp
+
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        control = ScopeControl(session)
+        assert 'no terminal' in await control.handle_cred(['otp'])
+        control.read_secret = read_secret
+        out_default = await control.handle_cred(['otp'])
+        assert session.client.credentials.names() == (DEFAULT_OTP_NAME,)
+        assert session.client.credentials.is_ephemeral(DEFAULT_OTP_NAME)
+        listing = await control.handle_cred(['list'])
+        out_custom = await control.handle_cred(['otp', 'PARTEX_CRED_MFA'])
+        assert session.client.credentials.is_ephemeral('PARTEX_CRED_MFA')
+        refused_inline = await control.handle_cred(['otp', otp])
+        refused_extra = await control.handle_cred(['otp', DEFAULT_OTP_NAME, otp])
+
+    assert prompts == [
+        f'One-time code for {DEFAULT_OTP_NAME} (hidden): ',
+        'One-time code for PARTEX_CRED_MFA (hidden): ',
+    ]
+    assert 'single-use' in out_default and f'{{{{cred:{DEFAULT_OTP_NAME}}}}}' in out_default
+    assert f'{DEFAULT_OTP_NAME} ({len(otp)} characters, single-use)' in listing
+    assert 'PARTEX_CRED_MFA' in out_custom and 'single-use' in out_custom
+    for refused in (refused_inline, refused_extra):
+        assert 'never type the code on the command line' in refused
+        assert otp not in refused
+    for text in (out_default, listing, out_custom, refused_inline, refused_extra):
+        assert otp not in text
+
+
+async def test_live_session_otp_auto_retires_and_stays_redacted(tmp_store: RunStore, tmp_path: Path) -> None:
+    """#396: OTP sent via {{cred:PARTEX_CRED_OTP}} works once, auto-retires, and never leaks."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    otp = '739154'
+    seen_bodies: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'ok')
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get('Content-Length', '0'))
+            body = self.rfile.read(length).decode()
+            seen_bodies.append(body)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(f'accepted {otp}'.encode())
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    port = server.server_address[1]
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        server_stub = type('Server', (), {'port': port, 'base_url': f'http://127.0.0.1:{port}'})()
+        eng = engagement(
+            tmp_path, server_stub, allowed_methods=['GET', 'HEAD', 'OPTIONS', 'POST'], max_write_requests=5
+        )
+
+        async def approve_all(action: Any) -> Decision:
+            return Decision('approve', 'operator')
+
+        async with live_session(eng, tmp_store, authorized=True) as session:
+            control = ScopeControl(session)
+
+            async def read_otp(_prompt: str) -> str | None:
+                return otp
+
+            control.read_secret = read_otp
+            await control.handle_cred(['otp'])
+            calls = [
+                (
+                    'http_request',
+                    {
+                        'method': 'POST',
+                        'path': '/mfa',
+                        'headers': {'Content-Type': 'application/json'},
+                        'body': '{"otp": "{{cred:PARTEX_CRED_OTP}}"}',
+                    },
+                ),
+                (
+                    'http_request',
+                    {
+                        'method': 'POST',
+                        'path': '/mfa',
+                        'headers': {'Content-Type': 'application/json'},
+                        'body': '{"otp": "{{cred:PARTEX_CRED_OTP}}"}',
+                    },
+                ),
+            ]
+            result = await drive(session, tmp_store, calls, write_gate=WriteGate(ask=approve_all))
+            first, second = tool_returns(result.all_messages())
+            run_id = session.run_id
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert seen_bodies == [f'{{"otp": "{otp}"}}']
+    assert getattr(first, 'outcome', None) != 'failed'
+    assert otp not in str(first.content) and REDACTED in str(first.content)
+    assert getattr(second, 'outcome', None) == 'failed'
+    assert 'no credentials are configured' in str(second.content)
+    for ev in await tmp_store.evidence(run_id):
+        assert otp not in ev.model_dump_json()
+    for call in await tmp_store.tool_calls(run_id):
+        assert otp not in json.dumps(call.args) + json.dumps(call.result)
+
+
+async def test_live_session_csrf_headers_visible_in_response_and_redacted_in_export(
+    tmp_store: RunStore, tmp_path: Path
+) -> None:
+    """#396: target-issued CSRF response headers remain usable by the model; outbound request headers redact."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    csrf_value = 'csrf-from-server-1234'
+    xsrf_value = 'xsrf-from-server-5678'
+    received_headers: list[dict[str, str]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header('X-CSRF-Token', csrf_value)
+            self.send_header('X-XSRF-Token', xsrf_value)
+            self.end_headers()
+            self.wfile.write(b'ok')
+
+        def do_POST(self) -> None:
+            received_headers.append({k.lower(): v for k, v in self.headers.items()})
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'updated')
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    port = server.server_address[1]
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        server_stub = type('Server', (), {'port': port, 'base_url': f'http://127.0.0.1:{port}'})()
+        eng = engagement(
+            tmp_path, server_stub, allowed_methods=['GET', 'HEAD', 'OPTIONS', 'POST'], max_write_requests=5
+        )
+
+        async def approve_all(action: Any) -> Decision:
+            return Decision('approve', 'operator')
+
+        async with live_session(eng, tmp_store, authorized=True) as session:
+            result = await drive(
+                session,
+                tmp_store,
+                [
+                    ('http_request', {'method': 'GET', 'path': '/form'}),
+                    (
+                        'http_request',
+                        {
+                            'method': 'POST',
+                            'path': '/submit',
+                            'headers': {'X-CSRF-Token': csrf_value, 'X-XSRF-Token': xsrf_value},
+                            'body': 'a=1',
+                        },
+                    ),
+                ],
+                write_gate=WriteGate(ask=approve_all),
+            )
+            get_ret, post_ret = tool_returns(result.all_messages())
+            run_id = session.run_id
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert csrf_value in str(get_ret.content) and xsrf_value in str(get_ret.content)
+    assert getattr(post_ret, 'outcome', None) != 'failed'
+    assert received_headers[0]['x-csrf-token'] == csrf_value
+    assert received_headers[0]['x-xsrf-token'] == xsrf_value
+
+    exported = await export_run_data(tmp_store, run_id)
+    post_ev = next(e for e in exported['evidence'] if e['http']['request']['method'] == 'POST')
+    post_req_headers = {k.lower(): v for k, v in post_ev['http']['request']['headers']}
+    assert post_req_headers['x-csrf-token'] == REDACTED
+    assert post_req_headers['x-xsrf-token'] == REDACTED
+
+
+async def test_otp_instructions_cover_all_model_facing_sites(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#396: instructions, docstring, session prompt, and skill point OTPs to /cred otp and forbid literal codes."""
+    seen: dict[str, str] = {}
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        tester_deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
+        await agent.run('go', deps=tester_deps, model=_instruction_capturing_model(seen))
+
+    docstring, skill = _credential_placeholder_sites()
+    for text in (TESTER_INSTRUCTIONS, docstring, seen['instructions'], skill):
+        assert '/cred otp' in text
+        assert f'{{{{cred:{DEFAULT_OTP_NAME}}}}}' in text
+        assert '{{cred:NAME}}' not in text
+        assert 'literal' in text.lower() or 'raw code' in text.lower()

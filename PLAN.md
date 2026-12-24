@@ -471,7 +471,10 @@ state-changing request still passes the per-action approval gate below, which re
 
 **Credentials the agent can use but not see (#183).** `engagement.credentials` and `roles` values, plus
 any the operator types at `/cred set NAME`'s hidden prompt, are held in memory by `PARTEX_*` name and never
-written to disk. In `http_request` the model writes `{{cred:NAME}}` in the query, a header value or the body;
+written to disk. For time-based one-time codes (TOTP/MFA), `/cred otp [NAME]` (defaulting to
+`PARTEX_CRED_OTP`) reads at a hidden prompt and marks the value single-use (#396): it auto-retires after one
+sent request while remaining in `CredentialStore.secrets()` so captured evidence and scrubbers keep redacting
+it. In `http_request` the model writes `{{cred:NAME}}` in the query, a header value or the body;
 `target.py` substitutes the value at send time and evidence, audit rows, prompts and model-visible results keep
 the placeholder or `<redacted>`. **Every request that sends a credential, safe methods included, needs its own
 operator approval**; there is no approve-for-session, and with no terminal it is denied. Batches, downloads,
@@ -656,7 +659,12 @@ Contract rules:
 - `ReviewSummary.finding_ids` must be a subset of the saved run's finding IDs; duplicates
   rejected; empty list with a non-empty run rejected.
 - **Secrets**: at capture time the target client marks fields sourced from engagement
-  credentials (matched header names and body tokens) in `secret_fields`. Credential values are
+  credentials (matched header names and body tokens) in `secret_fields`, along with credential
+  and CSRF request headers (`Authorization`, `Proxy-Authorization`, `Cookie`, `X-Auth-Token`,
+  `X-CSRF-Token`, `X-XSRF-Token`), which are also stripped on cross-origin redirects (#396).
+  Response `X-CSRF-Token`, `X-XSRF-Token`, and `X-Auth-Token` headers stay visible to the model
+  during live sessions so interactive login flows can echo target-issued tokens (configured
+  engagement credentials echoed in responses are still scrubbed at capture). Credential values are
   replaced with `<redacted>` at capture in URLs and in response headers and bodies (#288, #183).
   Otherwise storage holds
   cleartext (single-operator machine, deterministic `verify` replay needs it), while **both

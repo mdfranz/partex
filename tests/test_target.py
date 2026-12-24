@@ -21,7 +21,7 @@ from opentelemetry.trace import StatusCode
 from plugins.target_server import FixtureServer
 
 from partex import cli
-from partex.credentials import CredentialStore
+from partex.credentials import DEFAULT_OTP_NAME, CredentialStore
 from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.models import ArtifactEvidence, Evidence, HttpEvidence, get_all, get_header, redact
@@ -31,6 +31,7 @@ from partex.target import (
     RequestBudget,
     ScopedHttpClient,
     TokenBucket,
+    preview_credentials,
     preview_request_headers,
 )
 from partex.telemetry import configure_telemetry, resolve_log_path
@@ -1438,6 +1439,162 @@ def test_credential_store_validates_names_and_keeps_replaced_values_redacted() -
     assert store.names() == () and {'first-value', 'second-value'} <= set(store.secrets())
     store.set('PARTEX_CRED_Y', 'visible-nowhere')
     assert 'visible-nowhere' not in repr(store)
+
+
+def test_credential_store_ephemeral_otp_lifecycle() -> None:
+    """#396: ephemeral credentials retire after use and stay redacted for the whole run."""
+    store = CredentialStore()
+    store.set(DEFAULT_OTP_NAME, '123456', ephemeral=True)
+    assert store.is_ephemeral(DEFAULT_OTP_NAME)
+    assert store.names() == (DEFAULT_OTP_NAME,)
+
+    # Replacing an ephemeral value keeps the previous code on the redaction list.
+    store.set(DEFAULT_OTP_NAME, '654321', ephemeral=True)
+    assert store.is_ephemeral(DEFAULT_OTP_NAME)
+    assert {'123456', '654321'} <= set(store.secrets())
+
+    # Durable credentials are unaffected by retire_ephemeral.
+    store.set('PARTEX_CRED_SESSION', 'durable-session')
+    assert not store.is_ephemeral('PARTEX_CRED_SESSION')
+    assert store.retire_ephemeral([DEFAULT_OTP_NAME, 'PARTEX_CRED_SESSION']) == (DEFAULT_OTP_NAME,)
+    assert store.names() == ('PARTEX_CRED_SESSION',)
+    assert not store.is_ephemeral(DEFAULT_OTP_NAME)
+    assert {'123456', '654321'} <= set(store.secrets())
+
+    # Re-setting as durable clears any ephemeral mark.
+    store.set(DEFAULT_OTP_NAME, '999888', ephemeral=True)
+    store.set(DEFAULT_OTP_NAME, '777666', ephemeral=False)
+    assert not store.is_ephemeral(DEFAULT_OTP_NAME)
+    assert store.retire_ephemeral([DEFAULT_OTP_NAME]) == ()
+    assert DEFAULT_OTP_NAME in store.names()
+
+
+async def test_ephemeral_otp_retires_only_after_a_sent_request_and_stays_redacted() -> None:
+    """#396: preview and refused sends do not burn an OTP; a sent request retires it and scrubs echoes."""
+    otp = '482910'
+    wire: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        wire.append(request.content.decode())
+        return httpx2.Response(200, text=f'verified {otp}')
+
+    store = CredentialStore()
+    store.set(DEFAULT_OTP_NAME, otp, ephemeral=True)
+    async with ScopedHttpClient(
+        _cred_engagement(),
+        resolver=lambda host: '127.0.0.1',
+        transport=httpx2.MockTransport(handler),
+        credentials=store,
+    ) as client:
+        # Previewing does not retire the code.
+        uses, revisions = preview_credentials(client, 'http://app.test/mfa', body='{"otp": "{{cred:PARTEX_CRED_OTP}}"}')
+        assert uses == (f'{DEFAULT_OTP_NAME} (body)',)
+        assert store.names() == (DEFAULT_OTP_NAME,)
+
+        # A refused send (out of scope) does not retire the code.
+        with pytest.raises(ScopeViolation):
+            await client.request(
+                'POST',
+                'http://evil.test/mfa',
+                headers={'Content-Type': 'application/json'},
+                body='{"otp": "{{cred:PARTEX_CRED_OTP}}"}',
+                substitute=True,
+                credential_revisions=revisions,
+            )
+        assert store.names() == (DEFAULT_OTP_NAME,)
+
+        # First real send substitutes the code, scrubs echoed OTP, and retires it.
+        evidence = await client.request(
+            'POST',
+            'http://app.test/mfa',
+            headers={'Content-Type': 'application/json'},
+            body='{"otp": "{{cred:PARTEX_CRED_OTP}}"}',
+            substitute=True,
+            credential_revisions=revisions,
+        )
+        assert wire == [f'{{"otp": "{otp}"}}']
+        assert store.names() == ()
+        assert otp not in evidence.model_dump_json()
+        assert evidence.http.response.body == 'verified <redacted>'
+
+        # Second attempt with the same placeholder fails closed as credential-missing.
+        with pytest.raises(PartexError) as refused:
+            await client.request(
+                'POST',
+                'http://app.test/mfa',
+                headers={'Content-Type': 'application/json'},
+                body='{"otp": "{{cred:PARTEX_CRED_OTP}}"}',
+                substitute=True,
+            )
+        assert refused.value.rule_code == 'credential-missing'
+        assert len(wire) == 1
+
+
+async def test_custom_auth_and_csrf_header_redaction_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#396: auth/CSRF request headers are secret_fields (and stripped cross-origin);
+    response X-CSRF-Token/X-XSRF-Token/X-Auth-Token stay visible so login flows can echo them."""
+    echoed_secret = 'fixture-echoed-cred'
+    monkeypatch.setenv('PARTEX_CRED_SESSION', echoed_secret)
+    engagement = _cred_engagement(credentials={'session': 'PARTEX_CRED_SESSION'})
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == '/csrf':
+            return httpx2.Response(
+                200,
+                headers=[
+                    ('X-CSRF-Token', 'resp-csrf-token'),
+                    ('X-XSRF-Token', 'resp-xsrf-token'),
+                    ('X-Auth-Token', 'resp-auth-token'),
+                    ('X-Echo', echoed_secret),
+                    ('Set-Cookie', 'sid=resp-cookie; HttpOnly; Secure'),
+                ],
+                text='ok',
+            )
+        return httpx2.Response(302, headers={'Location': 'http://other.test/next'})
+
+    async with ScopedHttpClient(
+        engagement,
+        resolver=lambda host: '127.0.0.1',
+        transport=httpx2.MockTransport(handler),
+    ) as client:
+        evidence = await client.request(
+            'POST',
+            'http://app.test/csrf',
+            headers={
+                'X-CSRF-Token': 'req-csrf-token',
+                'X-XSRF-Token': 'req-xsrf-token',
+                'X-Auth-Token': 'req-auth-token',
+            },
+            body='ok',
+        )
+        redacted = redact(evidence)
+        assert isinstance(redacted, HttpEvidence)
+        for header_name in ('x-csrf-token', 'x-xsrf-token', 'x-auth-token'):
+            assert get_header(redacted.http.request.headers, header_name) == '<redacted>'
+        assert get_header(redacted.http.response.headers, 'x-csrf-token') == 'resp-csrf-token'
+        assert get_header(redacted.http.response.headers, 'x-xsrf-token') == 'resp-xsrf-token'
+        assert get_header(redacted.http.response.headers, 'x-auth-token') == 'resp-auth-token'
+        # Response Set-Cookie is still value-redacted and echoed engagement credentials are scrubbed.
+        assert get_header(redacted.http.response.headers, 'set-cookie') == 'sid=<redacted>; HttpOnly; Secure'
+        assert get_header(redacted.http.response.headers, 'x-echo') == '<redacted>'
+
+        # Cross-origin redirect drops custom auth and CSRF headers too.
+        redirect = await client.request(
+            'GET',
+            'http://app.test/redir',
+            headers={
+                'X-CSRF-Token': 'req-csrf-token',
+                'X-XSRF-Token': 'req-xsrf-token',
+                'X-Auth-Token': 'req-auth-token',
+                'X-Keep': 'yes',
+            },
+        )
+        forwarded = dict(client._forwardable_headers(redirect, 'http://other.test/next'))
+        lowered = {k.lower(): v for k, v in forwarded.items()}
+        assert 'x-csrf-token' not in lowered
+        assert 'x-xsrf-token' not in lowered
+        assert 'x-auth-token' not in lowered
+        assert lowered['x-keep'] == 'yes'
 
 
 # ── Redacted and templated URLs after capture (#288 follow-up) ────────────────

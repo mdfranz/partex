@@ -255,7 +255,9 @@ async def http_request(
     To send a credential, write ``{{cred:PARTEX_CRED_<NAME>}}`` in the query, a header value or the body, using the
     full name the operator set with ``/cred set``, which takes only the name and reads the value at a hidden
     prompt (never tell the operator to put the value on the command line); you never see the value. Every
-    such request, safe methods included, waits for the operator's approval.
+    such request, safe methods included, waits for the operator's approval. For a one-time code (TOTP/MFA), ask the
+    operator to run ``/cred otp`` (hidden prompt, single-use) and write ``{{cred:PARTEX_CRED_OTP}}``; never inline
+    a literal code from chat.
     """
     verb = method.strip().upper()
     session = ctx.deps.session
@@ -917,6 +919,8 @@ def build_tester_agent(
             'on the command line. To use one, write '
             '{{cred:PARTEX_CRED_<NAME>}} in an http_request query, header value or body, with the same full name and '
             'exactly as it is listed above; each use waits for approval.'
+            ' For a one-time code (TOTP/MFA), ask them to run /cred otp (reads at a hidden prompt, single-use) and '
+            'write {{cred:PARTEX_CRED_OTP}}; never send a raw code from chat as a literal value in http_request.'
         )
 
     return agent
