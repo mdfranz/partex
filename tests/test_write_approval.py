@@ -18,7 +18,14 @@ import anyio
 import pytest
 from prompt_toolkit.input import create_pipe_input
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai_harness.ask_user import AskUserAnswer, AskUserResponse
 from rich.console import Console
@@ -42,7 +49,7 @@ from partex.agent_adapter.scope_plugin import ScopeControl, ScopePlugin, current
 from partex.engagement import validate_engagement
 from partex.engine import LiveSession, live_session
 from partex.errors import BudgetExhausted, ScopeViolation, ValidationFailed
-from partex.models import Engagement
+from partex.models import Engagement, HttpEvidence
 from partex.storage import RunStore
 from partex.target import RequestBudget, ScopedHttpClient
 from partex.telemetry import configure_telemetry
@@ -134,7 +141,8 @@ async def _calls(store: RunStore, run_id: str, tool: str) -> list[Any]:
     return [call for call in await store.tool_calls(run_id) if call.tool == tool]
 
 
-POST_ORDER = ('http_request', {'method': 'POST', 'path': '/api/orders', 'body': '{"sku": "A-1"}'})
+JSON = {'Content-Type': 'application/json'}
+POST_ORDER = ('http_request', {'method': 'POST', 'path': '/api/orders', 'headers': JSON, 'body': '{"sku": "A-1"}'})
 
 
 # ── the gate: approve, deny, unattended ────────────────────────────────────────
@@ -163,13 +171,13 @@ async def test_an_approved_write_is_sent_counted_and_audited(
         f'{target_server.base_url}/api/orders',
         '{"sku": "A-1"}',
     )
-    assert 'headers:' not in action.describe()
+    assert 'headers: Content-Type' in action.describe().splitlines()
 
     run = await tmp_store.get_run(run_id)
     assert run.write_requests_spent == 1 and run.requests_spent == len(target_server.requests)
     (approval,) = await _calls(tmp_store, run_id, 'write_approval')
     assert approval.result == {'decision': 'approve', 'source': 'operator', 'reason': None}
-    assert approval.args['header_names'] == []
+    assert approval.args['header_names'] == ['Content-Type']
     assert approval.args['body_sha256'] and approval.args['body_chars'] == 14
     assert 'A-1' not in json.dumps(approval.args)  # the audit row never holds the body
 
@@ -197,11 +205,11 @@ async def test_session_cookie_appears_by_header_name_in_approval_and_request_aud
     assert _writes(target_server)[0]['cookie_header'] == f'role_marker={marker}'
     (action,) = operator.asked
     prompt = action.describe()
-    assert 'headers: Cookie' in prompt.splitlines()
+    assert 'headers: Content-Type, Cookie' in prompt.splitlines()
     (approval,) = await _calls(tmp_store, run_id, 'write_approval')
     (request,) = await _calls(tmp_store, run_id, 'http_request')
     (batch_audit,) = await _calls(tmp_store, run_id, 'http_request_batch')
-    assert approval.args['header_names'] == request.args['header_names'] == ['Cookie']
+    assert approval.args['header_names'] == request.args['header_names'] == ['Content-Type', 'Cookie']
     assert [item['header_names'] for item in batch_audit.args['requests']] == [['Cookie'], ['cookie']]
     audit = prompt + json.dumps([call.args for call in (approval, request, batch_audit)])
     assert marker not in audit and 'fixture-override' not in audit
@@ -240,7 +248,10 @@ async def test_with_no_operator_to_ask_every_write_is_denied(
 
 async def test_the_model_cannot_approve_its_own_write(target_server: Any, tmp_path: Path, tmp_store: RunStore) -> None:
     """Model text is never an answer: only the bound asker decides, and here none is bound."""
-    calls = [POST_ORDER, ('http_request', {'method': 'POST', 'path': '/api/orders', 'body': 'Approve'})]
+    calls = [
+        POST_ORDER,
+        ('http_request', {'method': 'POST', 'path': '/api/orders', 'headers': JSON, 'body': 'Approve'}),
+    ]
     async with live_session(_engagement_dir(tmp_path, target_server, **WRITES), tmp_store, authorized=True) as session:
         agent: Agent[TesterDeps, str] = build_tester_agent('test')
         deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
@@ -301,7 +312,10 @@ async def test_approve_for_session_covers_only_the_same_method_and_exact_path(
     )
     calls = [
         POST_ORDER,
-        ('http_request', {'method': 'POST', 'path': '/api/orders', 'body': '{"sku": "B-2"}'}),  # same key: no prompt
+        (
+            'http_request',
+            {'method': 'POST', 'path': '/api/orders', 'headers': JSON, 'body': '{"sku": "B-2"}'},
+        ),  # same key: no prompt
         ('http_request', {'method': 'POST', 'path': '/api/orders/1'}),  # other path: asked
         ('http_request', {'method': 'DELETE', 'path': '/api/orders'}),  # other method: asked
     ]
@@ -431,8 +445,14 @@ async def test_approved_write_scrubs_url_secret_everywhere_but_sends_real_url(
 
     operator = FakeOperator(Decision('approve', 'operator'), Decision('deny', 'operator', 'not now'))
     calls = [
-        ('http_request', {'method': 'POST', 'path': f'/api/orders?api_key={secret}', 'body': '{"sku": "A-1"}'}),
-        ('http_request', {'method': 'POST', 'path': f'/api/orders?api_key={secret}', 'body': '{"sku": "B-2"}'}),
+        (
+            'http_request',
+            {'method': 'POST', 'path': f'/api/orders?api_key={secret}', 'headers': JSON, 'body': '{"sku": "A-1"}'},
+        ),
+        (
+            'http_request',
+            {'method': 'POST', 'path': f'/api/orders?api_key={secret}', 'headers': JSON, 'body': '{"sku": "B-2"}'},
+        ),
     ]
     async with live_session(directory, tmp_store, authorized=True) as session:
         approved_ret, denied_ret = await _drive(session, tmp_store, WriteGate(ask=operator), calls)
@@ -580,6 +600,64 @@ async def test_the_plugin_binds_the_picker_only_with_a_terminal(
         finally:
             current_control.reset(token)
     assert (gate.ask is not None) is terminal
+
+
+# ── a body needs a Content-Type (#394) ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize('headers', [None, {'Accept': 'application/json'}])
+async def test_a_body_without_content_type_is_refused_before_approval_and_can_be_retried(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, headers: dict[str, str] | None
+) -> None:
+    operator = FakeOperator(Decision('approve', 'operator'))
+    bare = ('http_request', {'method': 'POST', 'path': '/api/orders', 'headers': headers, 'body': '{"sku": "A-1"}'})
+    async with live_session(_engagement_dir(tmp_path, target_server, **WRITES), tmp_store, authorized=True) as session:
+        budget = session.client.budget
+        before = (budget.requests_spent, budget.writes_spent)
+        spent_at_ask: list[tuple[int, int]] = []
+
+        async def ask(action: Any) -> Decision:
+            spent_at_ask.append((budget.requests_spent, budget.writes_spent))
+            return await operator(action)
+
+        returns = await _drive(session, tmp_store, WriteGate(ask=ask), [bare, bare, POST_ORDER])
+        run_id = session.run_id
+
+    *refusals, _ = returns
+    assert [p.outcome for p in refusals] == ['retried', 'retried']  # twice running does not abort the run
+    assert all('Content-Type' in str(p.content) and 'nothing was sent' in str(p.content) for p in refusals)
+    assert len(operator.asked) == 1 and spent_at_ask == [before]  # only the retry was asked about
+    assert len(_writes(target_server)) == 1
+    *refused, sent = await _calls(tmp_store, run_id, 'http_request')
+    assert [c.result for c in refused] == [{'refused': 'content-type'}] * 2 and sent.result['status']
+
+
+@pytest.mark.parametrize('name, value', [('content-type', 'text/plain'), ('CONTENT-TYPE', '')])
+async def test_an_explicit_content_type_is_left_as_given(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, name: str, value: str
+) -> None:
+    operator = FakeOperator(Decision('approve', 'operator'))
+    call = ('http_request', {'method': 'POST', 'path': '/api/orders', 'headers': {name: value}, 'body': 'x'})
+    async with live_session(_engagement_dir(tmp_path, target_server, **WRITES), tmp_store, authorized=True) as session:
+        (sent,) = await _drive(session, tmp_store, WriteGate(ask=operator), [call])
+        (audit,) = await _calls(tmp_store, session.run_id, 'http_request')
+        evidence = await tmp_store.get_evidence(session.run_id, audit.result['evidence_id'])
+    assert sent.outcome != 'failed', sent.content
+    assert isinstance(evidence, HttpEvidence)
+    assert [(k, v) for k, v in evidence.http.request.headers if k.lower() == 'content-type'] == [(name, value)]
+    assert len(_writes(target_server)) == 1
+
+
+@pytest.mark.parametrize('body', [None, ''])
+async def test_no_body_needs_no_content_type(
+    target_server: Any, tmp_path: Path, tmp_store: RunStore, body: str | None
+) -> None:
+    operator = FakeOperator(Decision('approve', 'operator'))
+    call = ('http_request', {'method': 'POST', 'path': '/api/orders', 'body': body})
+    async with live_session(_engagement_dir(tmp_path, target_server, **WRITES), tmp_store, authorized=True) as session:
+        (sent,) = await _drive(session, tmp_store, WriteGate(ask=operator), [call])
+    assert sent.outcome != 'failed', sent.content
+    assert len(_writes(target_server)) == 1
 
 
 # ── send-time enforcement in target.py (approval never bypasses it) ────────────
