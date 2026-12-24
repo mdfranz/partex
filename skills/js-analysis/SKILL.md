@@ -83,6 +83,7 @@ Chunk URLs rebuilt from a map are untrusted data: fetch them only with `download
 
 | Finding Class | Signal | Expected Severity |
 |---|---|---|
+| Login and session signals (`js:auth-hints`) | Header names such as `Authorization` or `X-CSRF-Token`, web-storage key names, `credentials: 'include'` or `withCredentials: true`, `Bearer` or `Basic` schemes, and `document.cookie` access. Names only; never a value. | `info` |
 | API endpoints discovered | `fetch`, `axios`, `XMLHttpRequest.open`, router `path:` literals, webpack `*.chunk.js` URLs, and `/api/` / `/v1/` / `/graphql` literals | `info` |
 | Embedded secret / credential | Secret/token/key identifiers, known token prefixes/structures, and long high-entropy tokens on innocuous identifiers (always `<redacted>`) | `medium` |
 | Version / build metadata | `appVersion`, `releaseTag`, `commitSha`, `buildId`, etc. with version/commit tokens | `info` |
