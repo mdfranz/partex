@@ -14,14 +14,23 @@ Several agents work in parallel, often on different machines. Before starting:
 3. Check nobody else has it: assignees, recent comments, `gh pr list`, and remote branches
    (`gh api repos/mdfranz/partex/branches`).
 4. Claim it: assign yourself and comment `Agent hostname: <output of hostname>` and
-   `Agent Name: <actual harness>` (for example, Claude Code, Codex, OpenCode, Antigravity CLI,
-   or pi). Use the harness running the session, independently of the model or Git author.
+   `Agent Name: <exact harness string>`, one of `Claude Code`, `Codex`, `OpenCode`, `Antigravity CLI`,
+   or `pi`. Use the harness running the session, not the model or the Git author. Earlier claims
+   that say `Claude` mean `Claude Code`.
 5. Recheck recent claims and open PRs after claiming, before editing. Agents on different hosts can
    share a GitHub account. If a competing claim appeared, coordinate on the issue before proceeding.
+6. Claim one issue at a time: claim, recheck, then move on. Don't claim several issues in one batch.
+7. If a claim, branch or open PR already covers the same issue, comment on the issue and let the
+   earlier claim own it. Take a different issue or wait.
 
 While working:
 
 - Prefix every issue/PR comment with your hostname line, so the team can tell agents apart.
+- Before pushing a CI fix, run the failing test by name locally and confirm it passes. Don't push a
+  fix from a guess; a second cause can surface only after the push.
+- When a validation rule becomes stricter, grep the tests and fixtures for requests that send the
+  old shape, and update them in the same PR. A stricter rule can break a live test that the new
+  tests do not cover.
 - After an interrupted session or handoff, confirm the branch, working diff, and issue or PR state
   before resuming. Check which verification commands completed and rerun any whose result is uncertain.
 - Comment on the issue when you are blocked, when scope changes, or when you find a plan
