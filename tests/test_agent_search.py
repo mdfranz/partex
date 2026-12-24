@@ -1100,6 +1100,7 @@ async def test_run_agent_gives_a_google_search_model_its_safety_settings(
     eng = _engagement(tmp_path, target_app)
     google_search = resolve_search_model('google:gemini-2.5-flash', env={'GOOGLE_API_KEY': 'fake-key'})
     anth_search = resolve_search_model('anthropic:claude-haiku-4-5', env={'ANTHROPIC_API_KEY': 'fake-anth-key'})
+    tester_timeout = {'request_timeout': agent_adapter.SESSION_MODEL_REQUEST_TIMEOUT_SECONDS}
 
     # 1. Default unset env: non-Google analyst + Google search gets default 'off' preset on search only.
     await run_agent(
@@ -1114,12 +1115,13 @@ async def test_run_agent_gives_a_google_search_model_its_safety_settings(
     )
     default_off = resolve_google_safety_settings('google:gemini-2.5-flash', env={})
     assert default_off is not None
-    assert seen_tester[-1] is None and seen_search[-1] == default_off
+    assert seen_tester[-1] == tester_timeout and seen_search[-1] == default_off
 
     # 2. Explicit PARTEX_GOOGLE_SAFETY_SETTINGS in mixed sessions applies only to the Google role, without failing.
     monkeypatch.setenv('PARTEX_GOOGLE_SAFETY_SETTINGS', 'high')
     high = resolve_google_safety_settings('google:gemini-2.5-flash', env={'PARTEX_GOOGLE_SAFETY_SETTINGS': 'high'})
     assert high is not None
+    google_tester_settings = {**high, **tester_timeout}
 
     console_non_google_analyst = Console(record=True)
     await run_agent(
@@ -1132,7 +1134,7 @@ async def test_run_agent_gives_a_google_search_model_its_safety_settings(
         search_model=google_search,
         console=console_non_google_analyst,
     )
-    assert seen_tester[-1] is None and seen_search[-1] == high
+    assert seen_tester[-1] == tester_timeout and seen_search[-1] == high
     assert console_non_google_analyst.export_text().count('Gemini configurable content filters:') == 1
 
     console_google_analyst = Console(record=True)
@@ -1146,7 +1148,7 @@ async def test_run_agent_gives_a_google_search_model_its_safety_settings(
         search_model=anth_search,
         console=console_google_analyst,
     )
-    assert seen_tester[-1] == high and seen_search[-1] is None
+    assert seen_tester[-1] == google_tester_settings and seen_search[-1] is None
     assert console_google_analyst.export_text().count('Gemini configurable content filters:') == 1
 
     # 3. Dual-Google session prints the startup safety warning once, not twice.
@@ -1161,7 +1163,7 @@ async def test_run_agent_gives_a_google_search_model_its_safety_settings(
         search_model=google_search,
         console=console_both_google,
     )
-    assert seen_tester[-1] == high and seen_search[-1] == high
+    assert seen_tester[-1] == google_tester_settings and seen_search[-1] == high
     assert console_both_google.export_text().count('Gemini configurable content filters:') == 1
 
     # 4. Neither role is Google: fails closed before opening a store or socket.
