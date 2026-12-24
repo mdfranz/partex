@@ -38,8 +38,11 @@ The principal paths reviewed were:
 - value replacement in [`models.py`](../src/partex/models.py), especially `scrub_secrets()`, `scrub_url()`,
   and `redact()`;
 - live model returns in [`agent_adapter/tester.py`](../src/partex/agent_adapter/tester.py), especially
-  `_exchange_for_model()`;
+  `_exchange_for_model()` and `save_report()`, plus approval audit records in
+  [`agent_adapter/approval.py`](../src/partex/agent_adapter/approval.py);
 - redacted read tools in [`agent_adapter/tools.py`](../src/partex/agent_adapter/tools.py);
+- auxiliary model roles and egress checks in [`agent_adapter/search.py`](../src/partex/agent_adapter/search.py)
+  and [`agent_adapter/decide.py`](../src/partex/agent_adapter/decide.py);
 - default and explicit-secret exports in [`export.py`](../src/partex/export.py) and operator-only secret
   extraction in [`operator_export.py`](../src/partex/operator_export.py);
 - local and remote telemetry setup in [`telemetry.py`](../src/partex/telemetry.py);
@@ -125,13 +128,21 @@ The synthetic serial/MAC prompt appeared in both emitted agent spans:
 | `chat test` | `gen_ai.input.messages` |
 | `invoke_agent agent` | `pydantic_ai.all_messages` |
 
-The marker appeared in 2 of 2 emitted spans. Default scrubbing did not remove it because arbitrary target
-identifiers need not contain a scrubber keyword. This agrees with the earlier remote-export observation
-in #238: message history can carry target response data even when tool spans look scrubbed.
+The marker appeared in 2 of 2 emitted spans. Default scrubbing did not remove it for two compounding
+reasons: arbitrary target identifiers need not contain a scrubber keyword, and Logfire 6.3.0 places
+`gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, and
+`pydantic_ai.all_messages` in `BaseScrubber.KEY_ONLY_KEYS`—parsing nested JSON (up to depth 4) to match
+dictionary *keys* while skipping regex pattern-matching on string *values* altogether. As a result, even
+strings that do contain scrubber keywords (such as `password=hunter2` in a prompt or tool return) are
+blanked on `execute_tool`'s `gen_ai.tool.call.result` yet survive verbatim in subsequent `chat` and
+`invoke_agent` message-history attributes under `content=False`. This agrees with and sharpens the
+earlier remote-export observation in #238: message history carries both target data and keyword-bearing
+text even when tool spans look scrubbed.
 
-`CONTENT_ATTRIBUTES` does not include `pydantic_ai.all_messages`, and the default callback is not a
-message-history denylist. The startup text is therefore accurate when it says model message history is
-exported either way. It is not a remote content boundary.
+Conversely, `CONTENT_ATTRIBUTES` does not include `pydantic_ai.all_messages`, so nested JSON *keys*
+matching scrubber patterns inside `pydantic_ai.all_messages` remain subject to key scrubbing even when
+`content=True` (`--logfire-content`). Neither mode provides a clean remote content boundary, and the
+startup text is accurate when it says model message history is exported either way.
 
 ### 2.3 Target-path transformation
 
@@ -157,7 +168,9 @@ would need to apply that transformation independently of keyword matches.
 ### 2.4 Local and remote configuration are coupled
 
 `configure_telemetry()` passes one Logfire `ScrubbingOptions(callback=...)` into the shared configuration
-and attaches the local `JsonlSpanExporter` as an additional processor. Consequently:
+and attaches the local `JsonlSpanExporter` via `additional_span_processors`. In Logfire 6.3.0, every
+processor in `additional_span_processors` sits downstream of `ScrubbingSpanProcessor` (and `logfire.span()`
+formats `logfire.msg` eagerly through the configured scrubber). Consequently:
 
 - default keyword scrubbing affects local JSONL as well as remote export;
 - `--logfire-content` / `PARTEX_LOGFIRE_CONTENT=1` changes local output too, including when remote export
@@ -172,11 +185,13 @@ policies.
 
 | Destination | Current behavior at the reviewed revision | Assessment |
 |---|---|---|
-| **SQLite evidence** | Target-issued values are generally retained for deterministic replay. Configured and retired engagement credentials are scrubbed from captured URLs, response headers, and response bodies. Request credential templates can remain as templates. | Correct foundation for replay; the database is sensitive local state, not a sanitized export. |
+| **SQLite evidence** | Target-issued values are generally retained for deterministic replay. Configured and retired engagement credentials are scrubbed from captured URLs, `Cookie` request headers, response headers, and response bodies. Request credential templates remain as templates; non-template secrets in other request headers or bodies stay stored for replay and are marked in `secret_fields`. | Correct foundation for replay; the database is sensitive local state, not a sanitized export. |
+| **SQLite `tool_calls` and `save_report`** | Audit rows record header names and request-body sizes/hashes rather than raw header values or bodies; `save_report` runs deterministic credential scrubbing before writing mode-`0600` Markdown files. | Good structural-preservation pattern that avoids generic keyword loss. |
 | **Live `http_request` result** | `secret_fields` are redacted. Response bodies are available up to `MODEL_BODY_CHARS` (8,000). `X-Auth-Token`, `X-CSRF-Token`, and `X-XSRF-Token` response values are selectively visible; `Set-Cookie` values stay redacted. | A useful, deliberate exception for interactive login and CSRF flows. Those values can now enter model history. |
 | **`list_evidence` / `lookup_evidence`** | Marked fields are redacted, including the custom response headers exposed by the live view. | Safe and consistent for read tools, but the live-versus-lookup difference needs to remain explicit. |
 | **Default JSON/bundle/report export** | Marked values become `<redacted>`; cookie names and attributes survive. `--include-secrets` is an explicit operator choice with a warning. | Good default boundary. |
 | **Operator `/secrets` export** | Writes captured secret values to a mode-`0600` local file without returning them to the model. | Good controlled operator escape hatch. |
+| **Auxiliary model roles (`web_search`, `decide`)** | `partex_search_agent` (#334) and `partex_decision_agent` (#256) set per-agent `InstrumentationSettings(include_content=False, ...)` by default, omitting prompt/response content from both local and remote SDK spans while `WebSearcher` emits a curated `partex.web_search` span. Note that `decide.scrub_text()` and `search._contains_secret()` currently match literal substrings rather than sharing `models.scrub_secrets()` / `models.carries_secret()`. | Good default remote hygiene for auxiliary providers, though string matching should be unified with `models.py` and local diagnostic expectations kept explicit. |
 | **Local JSONL diagnostic log** | Mode `0600`, but subject to the shared Logfire keyword scrubber and content flag. | Too destructive for offline debugging; also sensitive because message history can retain target data. |
 | **Remote Logfire** | Opt-in transport, but the same scrubbing callback is used. Message-history attributes can contain arbitrary target data under default scrubbing. | Needs a stricter, explicit default policy. |
 | **Cookie values** | Every `Set-Cookie` value is marked, including benign preference cookies; attributes remain readable. The cookie jar replays values automatically. | A defensible safe default that nevertheless blocks pure double-submit cookie-to-header CSRF flows. |
@@ -216,9 +231,10 @@ This section is a recommendation for review, not current behavior.
 | **Remote Logfire, default** | Export a metadata allowlist: timing, span names, `run_id`, model/provider names, token usage, status, error classes, evidence IDs, and sanitized target-request metadata. Drop or replace raw message history, instructions, final results, and tool arguments/results. |
 | **Remote Logfire with content opt-in** | Target content may be included deliberately, but known engagement credentials should still receive deterministic value redaction. Content opt-in should not disable every secret safeguard. |
 
-A remote-specific filtering exporter or processor is likely required. The implementation should not strip
-content globally from Pydantic AI instrumentation, because doing so would also remove it from the local
-log.
+A remote-specific filtering exporter or processor is required, paired with disabling or replacing
+Logfire's global keyword scrubber (for example via deterministic credential scrubbing) so processors in
+the local path receive intact security context. The implementation should not strip content globally from
+analyst/reviewer Pydantic AI instrumentation, because doing so would also remove it from the local log.
 
 ## 5. Boundaries that should not be relaxed
 
@@ -290,8 +306,9 @@ present at each destination."
    single-shot or whether a same-session redacted readback mechanism is needed.
 6. **Retention and rotation.** Local logs are less exposed than remote traces but remain sensitive.
    Retention, rotation, and independent local-content controls remain part of #100.
-7. **Search queries in remote metadata.** Queries have intentionally left for the search provider, but
-   Logfire may be a different third party. Keeping `search_query` should remain a conscious choice.
+7. **Search queries in remote metadata.** Queries have intentionally left the machine for the search
+   provider, but Logfire may be a different third party. Keeping `search_query` should remain a conscious
+   choice.
 
 ## 9. References
 
