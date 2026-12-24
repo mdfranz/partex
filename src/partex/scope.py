@@ -352,6 +352,11 @@ def validate_scope(scope: Scope) -> list[str]:
             normalize_host(host)
         except ScopeViolation as exc:
             problems.append(f'host {host!r}: {exc}')
+    for host in scope.callback_hosts:
+        try:
+            normalize_host(host)
+        except ScopeViolation as exc:
+            problems.append(f'callback host {host!r}: {exc}')
     for field_name in ('path_prefixes', 'exclusions'):
         for entry in getattr(scope, field_name):
             if not entry or not entry.startswith('/'):

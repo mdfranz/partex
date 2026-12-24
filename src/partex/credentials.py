@@ -88,8 +88,15 @@ class CredentialStore:
             name = match.group(1)
             if name not in self._values:
                 # The name comes from the caller; never echo anything that is not shaped like a credential name.
-                shown = name if ENV_VAR_PATTERN.fullmatch(name) else '(not a PARTEX_ name)'
-                raise PartexError(f'unknown credential {shown}; nothing was sent', rule_code='credential-missing')
+                if ENV_VAR_PATTERN.fullmatch(name):
+                    problem = f'unknown credential {name}; the name must be one partex holds'
+                else:
+                    problem = (
+                        'unknown credential; a placeholder must give the full name, like {{cred:PARTEX_CRED_NAME}}'
+                    )
+                configured = ', '.join(self.names())
+                known = f'configured names: {configured}' if configured else 'no credentials are configured'
+                raise PartexError(f'{problem} ({known}); nothing was sent', rule_code='credential-missing')
             return encode(self._values[name])
 
         return PLACEHOLDER.sub(replace, template)

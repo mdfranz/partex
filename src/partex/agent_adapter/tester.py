@@ -206,8 +206,9 @@ async def http_request(
         headers: Optional extra request headers (set ``Content-Type`` when sending a body).
         body: Optional request body text, at most 64 KiB.
 
-    To send a credential, write ``{{cred:NAME}}`` in the query, a header value or the body; you never see the value.
-    Every such request, safe methods included, waits for the operator's approval.
+    To send a credential, write ``{{cred:PARTEX_CRED_<NAME>}}`` in the query, a header value or the body, using the
+    full name the operator set with ``/cred set``; you never see the value. Every such request, safe methods included,
+    waits for the operator's approval.
     """
     verb = method.strip().upper()
     session = ctx.deps.session
@@ -667,6 +668,14 @@ def _requests_used(spent: int, ceiling: int) -> str:
     return f'{spent} of {ceiling or "unlimited"}{lowered}'
 
 
+def _method_policy(scope: Scope, writes_spent: int) -> str:
+    """The methods this engagement authorizes and, when writes are among them, the write budget (#374)."""
+    methods = ', '.join(scope.allowed_methods)
+    if not scope.max_write_requests:
+        return f'methods {methods} (no write requests authorized)'
+    return f'methods {methods}; write requests used {writes_spent} of {scope.max_write_requests}'
+
+
 def _authorized_urls(scope: Scope, shown: int = 20) -> str:
     """The operator's authorized URL list for the session context, or '' when the scope has none (#268).
 
@@ -874,6 +883,16 @@ def build_tester_agent(
         session = ctx.deps.session
         scope = session.engagement.scope
         previous = f'; continues from {ctx.deps.previous_run_id}' if ctx.deps.previous_run_id else ''
+        if session.client.credentials.names() or session.engagement.credentials or session.engagement.roles:
+            posture = ''
+        else:
+            # #372: with nothing to log in with, authenticated surfaces cannot be tested; the agent should say so
+            # to the operator instead of trying to authenticate.
+            posture = (
+                'No credentials are configured for this engagement, so authenticated surfaces cannot be tested; '
+                'if the target requires a login, tell the operator to supply a credential (/cred set '
+                'PARTEX_CRED_<NAME>) rather than attempting to authenticate. '
+            )
         seed = ''
         if ctx.deps.seed_surface:
             shown = 50
@@ -886,12 +905,16 @@ def build_tester_agent(
             )
         return (
             f'Session run {session.run_id}{previous}. Target {session.engagement.target.base_url}; '
+            f'{posture}'
             f'scope hosts {", ".join(scope.hosts)}, ports {", ".join(map(str, scope.ports)) or "80/443"}, '
             f'paths {", ".join(scope.path_prefixes) or "/"}, excluded {", ".join(scope.exclusions) or "none"}; '
+            f'{_method_policy(scope, session.client.budget.writes_spent)}. A request with any other method is '
+            'refused until the operator changes the method policy (/method); '
             f'requests used {_requests_used(session.requests_spent, scope.max_requests)}.{_authorized_urls(scope)}{seed}'
-            f'\nCredentials you may use (names only): {", ".join(session.client.credentials.names()) or "none"}. Write '
-            '{{cred:NAME}} in an http_request query, header value or body; each use waits for approval. Never ask the '
-            'operator to type a secret into chat: ask them to run /cred set PARTEX_CRED_<NAME>.'
+            f'\nCredentials you may use (names only): {", ".join(session.client.credentials.names()) or "none"}. Never ask the '
+            'operator to type a secret into chat: ask them to run /cred set PARTEX_CRED_<NAME>. To use one, write '
+            '{{cred:PARTEX_CRED_<NAME>}} in an http_request query, header value or body, with the same full name and '
+            'exactly as it is listed above; each use waits for approval.'
         )
 
     return agent
