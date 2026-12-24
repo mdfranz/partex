@@ -40,7 +40,8 @@ Every probe records a `ConfigEvidence(format='ssrf-lead')` record and a `needs_f
 carrying the fresh correlation token (stored intentionally so the operator can grep backend/egress logs).
 Use `partex confirm-ssrf <token> --evidence <log-line-or-file>` to store log evidence and promote a
 matching lead to a finding. Automatic external callback observers belong to #369; response-only open
-redirect belongs to #366.
+redirect belongs to [open-redirect](../open-redirect/SKILL.md): a `Location` response can confirm redirect
+behavior without a callback, and no server-side fetch is claimed.
 
 ## Route the lead before testing it
 
