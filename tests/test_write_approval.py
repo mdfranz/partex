@@ -1,22 +1,27 @@
 """Operator approval for state-changing requests (#65, PLAN §4.2 / #119).
 
-Hermetic: a scripted model drives the real tester tools against the loopback fixture server (which logs every
-request it receives, so "nothing was sent" is asserted at the socket), and approvals come from a fake asker
-standing in for the operator's terminal picker.
+Hermetic: a scripted model drives the real tester tools against a loopback fixture or send stub. Most tests
+use a fake asker. The terminal smoke test feeds keys to the real Pax picker.
 """
 
 import inspect
 import json
 from collections.abc import AsyncIterator
+from contextlib import nullcontext
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
+from prompt_toolkit.input import create_pipe_input
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai_harness.ask_user import AskUserAnswer, AskUserResponse
+from rich.console import Console
 
 from partex.agent_adapter import TesterDeps, build_tester_agent
 from partex.agent_adapter.approval import (
@@ -507,6 +512,46 @@ async def test_terminal_asker_reopens_a_picker_closed_unanswered(monkeypatch: py
     action = WriteAction.build('POST', 'https://app.test/api/orders', [], None, [])
     assert await ask(action) == Decision('deny', 'operator', None)
     assert not responses
+
+
+@pytest.mark.parametrize(
+    ('key', 'reason'),
+    [
+        pytest.param('\x1b', 'the operator dismissed the approval question', id='escape'),
+        pytest.param('3', None, id='deny'),
+    ],
+)
+async def test_terminal_picker_blocks_a_write_when_cancelled_or_denied(
+    tmp_path: Path, tmp_store: RunStore, monkeypatch: pytest.MonkeyPatch, key: str, reason: str | None
+) -> None:
+    output = StringIO()
+    host = SimpleNamespace(
+        console=Console(file=output, force_terminal=True, width=120, height=32), full_screen=nullcontext
+    )
+    target = SimpleNamespace(base_url='http://127.0.0.1:8765', port=8765)
+    send = AsyncMock(side_effect=AssertionError('a refused write reached the send boundary'))
+    monkeypatch.setattr(LiveSession, 'request', send)
+
+    with create_pipe_input() as keyboard:
+        monkeypatch.setattr('pydantic_ai_pax.ui.prompt.question_input.create_input', lambda: keyboard)
+        keyboard.send_text(key)
+        gate = WriteGate(ask=terminal_asker(host))
+        async with live_session(
+            _engagement_dir(tmp_path, target, **WRITES), tmp_store, authorized=True, initial_pass=False
+        ) as session:
+            with anyio.fail_after(5):
+                (failed,) = await _drive(session, tmp_store, gate, [POST_ORDER])
+            (approval,) = await _calls(tmp_store, session.run_id, 'write_approval')
+
+    assert 'Approve write?' in output.getvalue()
+    assert '3. Deny' in output.getvalue()
+    assert failed.outcome == 'failed'
+    expected = f'POST {target.base_url}/api/orders was not approved, so nothing was sent.'
+    if reason is not None:
+        expected += f" The operator's reason: {reason}"
+    assert failed.content == expected
+    assert approval.result == {'decision': 'deny', 'source': 'operator', 'reason': reason}
+    send.assert_not_called()
 
 
 # ── the /scope plugin binds the terminal picker only when there is a terminal ──
