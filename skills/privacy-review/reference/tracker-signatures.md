@@ -25,8 +25,9 @@ Data for the `privacy-signals` check (`src/partex/checks/privacy_signals.py` car
 | TikTok Pixel | advertising | `analytics.tiktok.com`, `ttq.load(` | | |
 | HubSpot | advertising | `js.hs-scripts.com`, `js.hs-analytics.net` | `_hsq` queue | |
 | Intercom | support-chat | `widget.intercom.io`, `js.intercomcdn.com`, `window.intercomSettings`, `Intercom('boot'` | | **"Intercom" as a hardware product name** |
-| Google reCAPTCHA | captcha | `google.com/recaptcha/api.js` (or `enterprise.js`), `recaptcha.net/recaptcha` | `grecaptcha.execute(` | |
-| hCaptcha / Turnstile | captcha | `hcaptcha.com/1/api.js`, `challenges.cloudflare.com/turnstile` | | |
+| Google reCAPTCHA | captcha | `google.com/recaptcha` / `recaptcha.net/recaptcha` (loader or CSP), `g-recaptcha-response`, `recaptcha_site_key` | `grecaptcha.execute(` / `render(` / `ready(` | generic `"captcha"` label |
+| hCaptcha | captcha | `hcaptcha.com` / `js.hcaptcha.com` (loader or CSP), `h-captcha-response`, `hcaptcha_site_key` | `hcaptcha.execute(` / `render(` / `reset(` | generic `"captcha"` label |
+| Cloudflare Turnstile | captcha | `challenges.cloudflare.com` (loader or CSP), `/turnstile/v0/api.js`, `cf-turnstile-response`, `turnstile_site_key` | `turnstile.render(` / `execute(` / `reset(` | the word `"turnstile"` in prose |
 
 ## Consent-management signals
 
