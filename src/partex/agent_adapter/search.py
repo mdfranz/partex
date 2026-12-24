@@ -29,7 +29,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
 
 from ..errors import PartexError
-from ..models import REDACTED
+from ..models import REDACTED, carries_secret
 from ..models_config import SearchModelConfig, SearchProvider
 from ..telemetry import suppress_unconfigured_warning
 from .tools import frame_untrusted
@@ -144,7 +144,7 @@ class QueryRefused(ValueError):
 
 
 def _contains_secret(text: str, secrets: Iterable[str]) -> bool:
-    return any(secret in text for secret in secrets if secret)
+    return carries_secret(text, secrets)
 
 
 def validate_search_query(query: str, *, secrets: Iterable[str] = ()) -> str:
@@ -157,9 +157,10 @@ def validate_search_query(query: str, *, secrets: Iterable[str] = ()) -> str:
     cleaned = ' '.join(query.split())
     if not cleaned:
         raise QueryRefused('empty', 'search query is empty')
-    # Check secrets before length so a long query containing a secret is still refused as 'secret'
-    # and never echoed into an audit row.
-    if _contains_secret(cleaned, secrets):
+    # Check secrets before length on both raw and whitespace-collapsed text so multi-space or multiline
+    # secrets cannot slip past whitespace collapsing and a long secret query is never echoed into an audit row.
+    secret_tuple = tuple(s for s in secrets if s)
+    if _contains_secret(query, secret_tuple) or (cleaned != query and _contains_secret(cleaned, secret_tuple)):
         raise QueryRefused('secret', 'search query contains a registered engagement secret and was not sent')
     if len(cleaned) > SEARCH_QUERY_MAX_CHARS:
         raise QueryRefused(

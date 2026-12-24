@@ -5,8 +5,9 @@ for field-level bounds, and express discriminated unions via `TypeAdapter`.
 Python 3.14 syntax throughout: PEP 695 `type` aliases, no `from __future__ import annotations`.
 """
 
+import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from functools import lru_cache
 from typing import Annotated, Any, Literal, Self, cast
 
@@ -434,53 +435,73 @@ class Engagement(BaseModel):
 REDACTED = '<redacted>'
 
 
+def _json_forms(value: str) -> tuple[str, str]:
+    return json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]
+
+
+def expand_secrets(secrets: Iterable[str]) -> tuple[str, ...]:
+    """Return every non-empty value in *secrets* in raw and JSON-escaped (1x and nested 2x) forms, longest first."""
+    forms: set[str] = set()
+    for value in secrets:
+        if not value:
+            continue
+        forms.add(value)
+        for once in _json_forms(value):
+            forms.add(once)
+            forms.update(_json_forms(once))
+    return tuple(sorted(forms, key=lambda s: (-len(s), s)))
+
+
 def _char_pattern(char: str) -> str:
     """Regex matching *char* written raw or percent-encoded (either hex case), or ``+`` for a space."""
-    encoded = ''.join('%' + ''.join(f'[{d}{d.lower()}]' for d in f'{byte:02X}') for byte in char.encode())
+    encoded = ''.join(
+        '%' + ''.join(d if d.isdigit() else f'[{d}{d.lower()}]' for d in f'{byte:02X}') for byte in char.encode()
+    )
     alternatives = [re.escape(char), encoded, *([r'\+'] if char == ' ' else [])]
     return f'(?:{"|".join(alternatives)})'
 
 
 @lru_cache(maxsize=32)
 def _secrets_pattern(secrets: tuple[str, ...]) -> re.Pattern[str] | None:
-    """One pattern for every secret, longest first, each character raw or encoded independently."""
-    unique = sorted({s for s in secrets if s}, key=len, reverse=True)
+    """One pattern for every secret (raw and JSON-escaped), longest first, each character raw or encoded."""
+    unique = expand_secrets(secrets)
     if not unique:
         return None
     return re.compile('|'.join(''.join(_char_pattern(c) for c in secret) for secret in unique))
 
 
-def scrub_secrets_counted(text: str, secrets: Sequence[str]) -> tuple[str, int]:
+def scrub_secrets_counted(text: str, secrets: Iterable[str]) -> tuple[str, int]:
     """:func:`scrub_secrets`, also returning how many occurrences were replaced."""
-    pattern = _secrets_pattern(tuple(secrets))
+    pattern = _secrets_pattern(tuple(s for s in secrets if s))
     if pattern is None:
         return text, 0
     return pattern.subn(REDACTED, text)
 
 
-def scrub_secrets(text: str, secrets: Sequence[str]) -> str:
+def scrub_secrets(text: str, secrets: Iterable[str]) -> str:
     """Replace every non-empty secret in *secrets* with ``<redacted>``, longest first.
 
-    A secret matches however its characters are written: raw, percent-encoded in either hex case, ``+`` for a
+    A secret matches however it is written: raw, JSON-escaped, percent-encoded in either hex case, ``+`` for a
     space, or any mix of them (httpx keeps ``/`` raw in a query while ``quote`` encodes it, for example).
     """
     return scrub_secrets_counted(text, secrets)[0]
 
 
-def carries_secret(text: str, secrets: Sequence[str]) -> bool:
+def carries_secret(text: str, secrets: Iterable[str]) -> bool:
     """Return whether the credential matcher finds a secret in the text."""
-    pattern = _secrets_pattern(tuple(secrets))
+    pattern = _secrets_pattern(tuple(s for s in secrets if s))
     return pattern is not None and pattern.search(text) is not None
 
 
-def scrub_url(url: str, secrets: Sequence[str]) -> str:
+def scrub_url(url: str, secrets: Iterable[str]) -> str:
     """:func:`scrub_secrets` on a URL's userinfo, path, query and fragment; scheme, host and port stay as written."""
+    secret_tuple = tuple(s for s in secrets if s)
     scheme, mark, rest = url.partition('://')
     if not mark:
-        return scrub_secrets(url, secrets)
+        return scrub_secrets(url, secret_tuple)
     end = next((index for index, char in enumerate(rest) if char in '/?#'), len(rest))
     userinfo, at, hostport = rest[:end].rpartition('@')
-    return f'{scheme}://{scrub_secrets(userinfo, secrets)}{at}{hostport}{scrub_secrets(rest[end:], secrets)}'
+    return f'{scheme}://{scrub_secrets(userinfo, secret_tuple)}{at}{hostport}{scrub_secrets(rest[end:], secret_tuple)}'
 
 
 _PATH_TOKEN = re.compile(r'\.([A-Za-z_][A-Za-z0-9_]*)|\[(\d+)\]')
