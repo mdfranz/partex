@@ -2169,6 +2169,25 @@ def _credential_placeholder_sites() -> list[str]:
     return [http_request.__doc__ or '', skill_text(skill)]
 
 
+async def test_session_prompt_says_how_cred_set_takes_the_value(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#384: the agent must not tell the operator to type a secret on the /cred set command line."""
+    from partex.agent_adapter.tester import http_request
+
+    seen: dict[str, str] = {}
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        tester_deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
+        await agent.run('go', deps=tester_deps, model=_instruction_capturing_model(seen))
+    rule = 'takes only the name and then reads the value at a hidden prompt'
+    assert rule in seen['instructions']
+    assert 'never tell the operator to put the value on the command line' in seen['instructions']
+    assert 'takes only the name and reads the value at a hidden prompt' in ' '.join(
+        (http_request.__doc__ or '').split()
+    )
+
+
 async def test_session_prompt_shows_the_full_credential_placeholder_name(
     tmp_store: RunStore, tmp_path: Path, target_app: Any
 ) -> None:
