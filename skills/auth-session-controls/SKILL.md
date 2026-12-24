@@ -30,6 +30,12 @@ RFC 6749 §5.1 (OAuth 2.0 `Cache-Control: no-store` on token responses),
 (`WSTG-SESS-02`, `WSTG-SESS-03`, `WSTG-SESS-04`, `WSTG-SESS-06`, `WSTG-SESS-10`), CWE-347,
 CWE-327, CWE-613, CWE-598 (full citations and URLs in `docs/skills/auth-session-controls.md`).
 
+## Prerequisite: Know How the Target Establishes a Session
+
+These checks start from a token or session the engagement already holds. Derive how the target issues
+and accepts that credential first with the `login-flow-discovery` playbook; a session you guessed at
+tests nothing.
+
 ## Mode Split and Check Mapping
 
 ### 1. `session-cookie-config` (`passive`)

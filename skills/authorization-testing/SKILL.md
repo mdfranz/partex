@@ -28,6 +28,12 @@ API5:2023 (BFLA), OWASP WSTG v4.2 (`WSTG-ATHZ-02`, `WSTG-ATHZ-03`, `WSTG-ATHZ-04
 `WSTG-CONF-06`, `WSTG-INPV-04`), CWE-639, CWE-285, CWE-862, CWE-863, CWE-915 (full citations
 and URLs in `docs/skills/authorization-testing.md`).
 
+## Prerequisite: Know How the Target Logs In
+
+This playbook compares two `engagement.roles` handles and assumes both work. If you do not yet know
+how the target establishes a session, trace that first with the `login-flow-discovery` playbook and never
+guess a login while setting up roles.
+
 ## Mandatory Two-Role Rule
 
 - **Never claim an access-control finding from a single response.** A boundary crossing

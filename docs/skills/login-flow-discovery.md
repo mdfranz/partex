@@ -1,7 +1,8 @@
 # Research: Login Flow Discovery (`login-flow-discovery`)
 
 - **Priority / Slice:** data-only playbook (`#321`), extended for human-required login and
-  session-transport handoff (`#371`, `#375`).
+  session-transport handoff (`#371`, `#375`), and for corroboration and evidence guardrails
+  (`#184`, delivered here rather than in a second skill).
 - **Skill / check:** `skills/login-flow-discovery/SKILL.md` (no paired check; `checks: []`).
 - **Modes:** `passive` + `active`.
 - **Related issues:** `#184` (passive auth-discovery / auth profile), `#261` (auth-gate
@@ -56,3 +57,55 @@ Multi-step SPA logins frequently stall autonomous agents in two ways:
   operator.
 - **No credential guessing or secret echoing:** Only operator-supplied test credentials or
   captured sessions are used, and values are never repeated in chat or saved reports.
+
+## 4. Corroborate the login before trusting it (`#184`)
+
+The first version of this playbook traced the login from client code alone. That left two ways to be
+wrong: a path that looks like a login but is never called, and a login that is real but whose request
+shape was guessed. The playbook now asks for a second source for every fact it relies on.
+
+**Sources that corroborate each other**
+
+- **The OpenAPI specification**, when one was captured, against the client's calls: a matching path and
+  method confirms the request shape and the fields, and `components.securitySchemes` (`apiKey`
+  `in: cookie`, `http` `bearer`, `oauth2`, `openIdConnect`) plus operation-level `security` show what
+  auth schemes the declared API expects (which may differ from an SPA's internal UI session flow).
+- **OAuth / OIDC discovery metadata**: `/.well-known/openid-configuration`,
+  `/.well-known/oauth-authorization-server`, and `/.well-known/oauth-protected-resource` confirm
+  authorization/token endpoints, PKCE support, and trusted authorization servers.
+- **Captured traffic**: a request the client actually made, with its content type and status.
+- **Where authentication is enforced**: an unauthenticated request to a protected endpoint that is
+  refused (`401` with `WWW-Authenticate` when present, or `403`) or redirected to a sign-in page.
+
+**Standards:**
+
+- [OWASP WSTG v4.2 Authentication Testing (`WSTG-ATHN`)](https://owasp.org/www-project-web-security-testing-guide/v42/4-Web_Application_Security_Testing/04-Authentication_Testing/README)
+  and `WSTG-INFO-02` / `WSTG-INFO-04` for passive endpoint/IdP discovery and login-flow mapping.
+- [OWASP API2:2023 (Broken Authentication)](https://owasp.org/API-Security/editions/2023/en/0xa2-broken-authentication/)
+  for authentication-mechanism weaknesses, token handling, and brute-force/lockout controls.
+- [OpenAPI 3.1 `securitySchemes`](https://spec.openapis.org/oas/v3.1.0.html#security-scheme-object)
+  for declared cookie, Bearer, OAuth 2.0, and OpenID Connect schemes.
+- [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110) (`401 Unauthorized` and `WWW-Authenticate`
+  challenges), [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749) and
+  [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) (OAuth 2.0 flows and Bearer token challenges),
+  and [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414),
+  [OpenID Connect Discovery 1.0](https://openid.net/specs/openid-connect-discovery-1_0.html), and
+  [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) (`.well-known` authorization-server and
+  protected-resource metadata).
+- [RFC 6265bis (`draft-ietf-httpbis-rfc6265bis`)](https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html)
+  for host-only vs. `Domain` cookie scoping, Public Suffix List checks, and `__Host-`/`__Secure-`
+  prefixes (currently in the RFC Editor Queue).
+
+These frame what the trace should confirm; none of them makes a path name proof of anything.
+
+**Why a second skill was not added**
+
+Issue `#184` proposed a separate `auth-discovery` skill covering the same step. Two playbooks about one
+step would leave the agent choosing between them, so the new material was added here. The pointers
+`#184` asked for were added in the reverse direction: the `authorization-testing` and
+`auth-session-controls` playbooks now name this one as a prerequisite.
+
+**Not delivered under `#184`**
+
+Lockout and rate-limit hints read before the first attempt, and a named profile that records a
+confidence for each field, are still open questions on that issue.
