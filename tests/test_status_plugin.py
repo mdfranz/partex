@@ -458,47 +458,63 @@ def test_status_and_journey_rollup_diffs_checks_skills_and_collapses_bursts(tmp_
         assert secret not in journey_all
     assert '\x1b' not in status_text and '\x07' not in journey_text
 
-    # /status diffs ran vs unrun checks, loaded vs unloaded skills, coverage, and actionable next items.
-    assert 'https://app.example.test' in status_text
-    assert '5m 02s' in status_text
+    # /status diffs ran vs unrun checks, loaded vs unloaded skills, coverage, and actionable next items in Markdown.
+    assert '### Status · `run_11111111111111111111111111111111`' in status_text
+    assert '`https://app.example.test`' in status_text
+    assert '11-22 00:00:00 UTC · 5m 02s' in status_text
     assert (
-        '12 / unlimited requests · 0 / 10 writes · creds: PARTEX_CRED_PASSWORD · reports: 1 (assessment-summary.md)'
-        in status_text
+        '- **Budget:** `12 / unlimited` requests · `0 / 10` writes · '
+        '**Creds:** `PARTEX_CRED_PASSWORD` · **Reports:** `1` (`assessment-summary.md`)' in status_text
     )
-    assert '1 HTTP, 2 artifact(s) (2 JS), 1 OpenAPI · 1 web search' in status_text
-    assert '3 total (1 low, 2 info · 0 verified)' in status_text
-    assert 'Checks (3/7 ran):' in status_text
-    assert 'js-analysis (x2 -> 1 finding, initial unknown)' in status_text
-    assert 'privacy-signals (x1 -> 1 finding)' in status_text
-    assert 'version-disclosure (x1 -> 1 finding)' in status_text
-    assert 'header-security' in status_text and 'server-error' in status_text
-    assert 'openapi-spec-review (not applicable yet)' in status_text
-    assert 'Skills (2/9 loaded):' in status_text
-    assert 'loaded:   api-inventory, privacy-review' in status_text
+    assert '- **Captured:** `1` HTTP, `2` artifact(s) (`2` JS), `1` OpenAPI · `1` web search' in status_text
+    assert '- **Findings:** **3 total** (1 low, 2 info · 0 verified)' in status_text
+    assert '#### Checks (3/7 ran)' in status_text
+    assert '`js-analysis` (x2 -> 1 finding, initial unknown)' in status_text
+    assert '`privacy-signals` (x1 -> 1 finding)' in status_text
+    assert '`version-disclosure` (x1 -> 1 finding)' in status_text
+    assert '`header-security`' in status_text and '`server-error`' in status_text
+    assert '`openapi-spec-review` (not applicable yet)' in status_text
+    assert '#### Skills (2/9 loaded)' in status_text
+    assert '- **Loaded:** `api-inventory`, `privacy-review`' in status_text
     assert '/status --all' in status_text
     assert '/status --all' not in render_status(rollup, show_all=True)
     assert (
-        'Passive checks ready on captured evidence: header-security (header-review), server-error (server-error)'
+        '- Passive checks ready on captured evidence: header-security (header-review), server-error (server-error)'
         in status_text
     )
-    assert 'Active checks not yet run: authz-boundary (authorization-testing)' in status_text
-    assert 'Coverage follow-ups (1): authz-boundary' in status_text
+    assert '- Active checks not yet run: authz-boundary (authorization-testing)' in status_text
+    assert '- Coverage follow-ups (1): authz-boundary' in status_text
 
-    # /journey shows chronological steps, collapses download & skill bursts, and hides minor 0-finding auto-discovery by default.
-    assert 'initial pass' in journey_text
-    assert 'download_asset x2' in journey_text
-    assert 'load_skill x2' in journey_text and 'api-inventory, privacy-review' in journey_text
-    assert 'http_request_batch' in journey_text and '200, 401, 404' in journey_text
+    # /journey leads with short-date UTC timestamps + offsets (no step numbers) and expands findings, batches, and downloads.
+    assert '### Journey · `run_11111111111111111111111111111111`' in journey_text
+    assert '  1. ' not in journey_text
+    assert '- **11-22 00:00:00** (`+0:00`) — **Initial pass**' in journey_text
+    assert '  - Startup capture: `GET /` → `200`' in journey_text
+    assert '- **11-22 00:00:45** (`+0:45`) — **Asset download:** `GET /static/main.js` → `200`' in journey_text
+    assert '`application/javascript`, 322.3 KB' in journey_text
+    assert '- **11-22 00:00:47** (`+0:47`) — **Asset download:** `GET /static/chunk.js` → `200`' in journey_text
+    assert '- **11-22 00:00:52** (`+0:52`) — **Check:** `js-analysis` → **1 finding** *(refresh)*' in journey_text
+    assert f'  - `[info]` API routes — js:endpoints (`{f_js.id}`, `{ev_js_main.id}`)' in journey_text
+    assert '- **11-22 00:01:30** (`+1:30`) — **HTTP batch:** **3** requests → `200`, `401`, `404`' in journey_text
+    assert '  - `GET /api/v1/status` → `200` (`ev_1`)' in journey_text
+    assert '  - `GET /api/v1/config` → `401` (`ev_2`)' in journey_text
+    assert '  - `GET /api/v1/missing` → `404` (`ev_3`)' in journey_text
+    assert '- **11-22 00:02:00** (`+2:00`) — **Skill loaded:** `api-inventory` *(passive)*' in journey_text
     assert (
-        'write_approval' in journey_text
-        and 'denied by operator for POST /api/v1/items [PARTEX_CRED_PASSWORD (body)]' in journey_text
+        '- **11-22 00:02:05** (`+2:05`) — **Skill loaded:** `privacy-review` *(passive → `privacy-signals`)*'
+        in journey_text
     )
-    assert 'scope_amend' in journey_text and 'max_requests 250' in journey_text
-    assert 'web_search' in journey_text and 'wr_123456' in journey_text
-    assert 'refused (unknown_ids)' in journey_text and 'saved assessment-summary.md' in journey_text
-    assert 'auto_discovery' not in journey_text
+    assert (
+        '- **11-22 00:03:00** (`+3:00`) — **Write approval:** `denied` by `operator` for `POST /api/v1/items` '
+        '[`PARTEX_CRED_PASSWORD (body)`]' in journey_text
+    )
+    assert '  - Reason: stay read-only' in journey_text
+    assert '**Scope amended:** request budget → `max_requests` `250` (was `unlimited`)' in journey_text
+    assert '**Web search:**' in journey_text and '`wr_123456`' in journey_text
+    assert 'refused (`unknown_ids`)' in journey_text and '**Report saved:** `assessment-summary.md`' in journey_text
+    assert '**Auto-discovery:**' not in journey_text
     assert '1 zero-change auto-discovery pass(es) hidden' in journey_text
-    assert 'auto_discovery' in journey_all
+    assert '**Auto-discovery:**' in journey_all
 
 
 def test_extract_loaded_skills_ignores_failed_calls_and_handles_json_strings() -> None:
@@ -687,10 +703,10 @@ def test_saved_run_does_not_credit_later_check_to_initial_pass_and_marks_unknown
 
     status_out = render_status(saved_interactive)
     journey_out = render_journey(saved_interactive)
-    assert 'openapi-spec-review (x1 -> 1 finding, initial unknown)' in status_out
-    assert 'header-security (initial unknown)' in status_out
-    assert 'ran version-disclosure' in journey_out
-    assert 'initial unknown: openapi-spec-review, header-security' in journey_out
+    assert '`openapi-spec-review` (x1 -> 1 finding, initial unknown)' in status_out
+    assert '`header-security` (initial unknown)' in status_out
+    assert 'Checks ran: `version-disclosure`' in journey_out
+    assert 'Initial state unknown: `openapi-spec-review`, `header-security`' in journey_out
 
     # Contrast with a non-interactive batch run (no interactive tool_calls): startup applicability is exact.
     batch_rollup = build_status_rollup(
@@ -706,6 +722,61 @@ def test_saved_run_does_not_credit_later_check_to_initial_pass_and_marks_unknown
     batch_by_id = {c.check_id: c for c in batch_rollup.checks}
     assert batch_by_id['header-security'].initial_runs == 1
     assert batch_by_id['header-security'].initial_unknown is False
+
+
+def test_long_paths_preserve_basenames_and_markdown_escapes_untrusted_text(tmp_path: Path) -> None:
+    registry = _synthetic_registry(tmp_path)
+    ev_root = _http_ev('https://app.example.test/')
+    f_spoof = _finding(
+        ev_root,
+        check_id='header-security',
+        severity='medium',
+        subject='hdr:[spoof](https://evil.test)',
+        title='Missing `CSP` [click](https://evil.test) *bold*',
+    )
+    uuid_asset = '/_ds/industry-88917e46-c2c3-4e87-99bc-bbfeec0e05b9/_ds_bundle.js'
+    deep_asset = '/_ds/' + ('segment/' * 16) + 'styles.css'
+    tool_calls = [
+        ToolCallRecord(
+            'p1',
+            'download_asset',
+            {'method': 'GET', 'url': f'https://app.example.test{uuid_asset}'},
+            {'evidence_id': 'ev_uuid', 'status': 200, 'size_bytes': 300},
+            '2026-11-22T00:00:10+00:00',
+        ),
+        ToolCallRecord(
+            'p2',
+            'download_asset',
+            {'method': 'GET', 'url': f'https://app.example.test{deep_asset}'},
+            {'evidence_id': 'ev_deep', 'status': 200, 'size_bytes': 12_158},
+            '2026-11-22T00:00:12+00:00',
+        ),
+        ToolCallRecord(
+            'p3',
+            'run_check',
+            {'check_id': 'header-security'},
+            {'finding_ids': [f_spoof.id]},
+            '2026-11-22T00:00:15+00:00',
+        ),
+    ]
+    rollup = build_status_rollup(
+        RunStatusInput(
+            run=_run_record(selected_checks=()),
+            evidence=[ev_root],
+            findings=[f_spoof],
+            coverage=[],
+            tool_calls=tool_calls,
+            registry=registry,
+        )
+    )
+    journey_out = render_journey(rollup)
+    # 64-char UUID asset path is kept intact; >130-char path middle-elides while keeping trailing filename.
+    assert f'`GET {uuid_asset}`' in journey_out
+    assert '…/styles.css`' in journey_out
+    # Untrusted finding title/subject Markdown tokens are escaped so links/emphasis cannot be injected.
+    assert r'\[click\](https://evil.test)' in journey_out
+    assert r'\[spoof\](https://evil.test)' in journey_out
+    assert r'\`CSP\`' in journey_out
 
 
 # ── StatusPlugin & StatusControl across live, chat, and standalone modes ──────
@@ -736,10 +807,10 @@ async def test_live_session_status_and_journey_update_across_actions(
             assert '--all' in comps and session.run_id in comps and 'run_prev0000000000000000000000000000' in comps
 
             initial_status = await _invoke(status_cmd, [])
-            assert f'Run {session.run_id} (live · http://127.0.0.1:{target_app.port}' in initial_status
-            assert 'version-disclosure (x1 ->' in initial_status
-            assert 'openapi-spec-review (not applicable yet)' in initial_status
-            assert 'header-security' in initial_status
+            assert f'### Status · `{session.run_id}` (`live` · `http://127.0.0.1:{target_app.port}`' in initial_status
+            assert '`version-disclosure` (x1 ->' in initial_status
+            assert '`openapi-spec-review` (not applicable yet)' in initial_status
+            assert '`header-security`' in initial_status
 
             # Live credential entry and budget amendment show immediately in /status and /journey.
             session.client.credentials.set('PARTEX_CRED_ADMIN', 'super-secret-value')
@@ -749,20 +820,21 @@ async def test_live_session_status_and_journey_update_across_actions(
             await tmp_store.record_tool_call(session.run_id, 'load_skill', {'skill': 'header-review'}, {'loaded': True})
 
             updated_status = await _invoke(status_cmd, [])
-            assert 'PARTEX_CRED_ADMIN' in updated_status
+            assert '`PARTEX_CRED_ADMIN`' in updated_status
             assert 'super-secret-value' not in updated_status
-            assert '/ 200 requests' in updated_status
-            assert 'loaded:   header-review' in updated_status
+            assert '/ 200` requests' in updated_status
+            assert '- **Loaded:** `header-review`' in updated_status
 
             journey_out = await _invoke(journey_cmd, [])
-            assert 'initial pass' in journey_out
-            assert 'ran version-disclosure; skipped openapi-spec-review' in journey_out
-            assert 'scope_amend' in journey_out and 'max_requests 200' in journey_out
-            assert 'load_skill' in journey_out and 'header-review' in journey_out
+            assert '**Initial pass**' in journey_out
+            assert 'Checks ran: `version-disclosure`' in journey_out
+            assert 'Checks skipped (not applicable): `openapi-spec-review`' in journey_out
+            assert '**Scope amended:**' in journey_out and '`200`' in journey_out
+            assert '**Skill loaded:** `header-review`' in journey_out
 
             # Clearing the credential updates live /status immediately.
             session.client.credentials.clear('PARTEX_CRED_ADMIN')
-            assert 'creds: none' in await _invoke(status_cmd, [])
+            assert '**Creds:** none' in await _invoke(status_cmd, [])
 
             # Help and invalid args return usage cleanly.
             assert 'Usage: /status' in await _invoke(status_cmd, ['--help'])
@@ -801,9 +873,31 @@ async def test_chat_reader_status_plugin_is_read_only_and_reads_live_chat_skills
             status_out = await _invoke(status_cmd, [])
             journey_out = await _invoke(journey_cmd, [])
             # Reflects both the persisted run skill and the active review-chat skill without touching SQLite.
-            assert 'loaded:   version-disclosure, header-review' in status_out
-            assert 'header-review (active chat)' in journey_out
+            assert '- **Loaded:** `version-disclosure`, `header-review`' in status_out
+            assert '**Skill loaded:** `header-review` *(active chat)*' in journey_out
             assert await gather_run_status(reader, run_id)
+
+            # With a Rich Console attached on host, StatusPlugin renders Markdown to console and returns the 1-line tip.
+            from io import StringIO
+
+            from rich.console import Console
+
+            buf = StringIO()
+            rich_host = _FakeHost(
+                console=Console(file=buf, force_terminal=False, width=120),
+                conversation=_FakeConversation(messages=chat_messages),
+            )
+            rich_plugin = StatusPlugin.from_host(rich_host)  # ty: ignore[invalid-argument-type]
+            rich_status_cmd, rich_journey_cmd = rich_plugin.get_commands()
+            status_ret = await _invoke(rich_status_cmd, [])
+            journey_ret = await _invoke(rich_journey_cmd, [])
+            rendered_console = buf.getvalue()
+            assert status_ret.startswith('Tip: ')
+            assert journey_ret.startswith('Tip: ')
+            assert run_id in rendered_console
+            assert 'Initial pass' in rendered_console
+            # Usage/help strings bypass Markdown console printing and return directly.
+            assert 'Usage: /journey' in await _invoke(rich_journey_cmd, ['--help'])
         finally:
             current_status.reset(token)
 
