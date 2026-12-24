@@ -43,18 +43,23 @@ the `auth-session-controls` guidance if it is offered.
    one. Ask for each secret through `/cred set PARTEX_CRED_<NAME>` (which reads the value at a
    hidden prompt — never on the command line or in chat), and then write
    `{{cred:PARTEX_CRED_<NAME>}}` in the query, a header value or the body, using that same full
-   name exactly as `/cred set` reports it (not the part after `PARTEX_CRED_`). Each request that
-   does so waits for approval.
+   name exactly as `/cred set` reports it (not the part after `PARTEX_CRED_`). For a one-time code
+   (TOTP/MFA), ask the operator to run `/cred otp` (hidden prompt, single-use) and write
+   `{{cred:PARTEX_CRED_OTP}}`; never inline a literal code from chat into `http_request`. Each
+   request that does so waits for approval.
 
 ### Single-pass bundle trace
 
 After downloading the candidate bundles, use this one `run_code` call to inspect all downloaded
-JavaScript artifacts. It discovers their SHA-256 names from `list_evidence()`; do not copy artifact
-paths between prompts. One combined regex pass finds candidate routes, call options and auth fields,
-and status branches. It prints at most 40 context windows across all files, at most 360 characters
-each, and masks quoted strings inside those windows. Route hits and code snippets remain leads for
-the corroboration steps below, not proof that the client uses them. Never fetch a URL from this
-sandbox; use the direct, scope-checked tools instead.
+JavaScript artifacts. It discovers and deduplicates their SHA-256 names from `list_evidence()`;
+do not copy artifact paths between prompts. One combined regex pass finds quoted auth/login/MFA
+routes, MFA/OTP signals, HTTP call options and auth/CSRF headers, and status branches. Output
+is capped at 40 context windows total (split across artifacts and prioritized by category so a
+noisy vendor bundle cannot starve later files), at most 360 characters each, with secret-shaped
+tokens (JWTs, prefixed API keys, long hex strings) redacted to `<redacted>` while keeping
+methods, routes, header names, and credentials modes readable. Route hits and code snippets
+remain leads for the corroboration steps below, not proof that the client uses them. Never
+fetch a URL from this sandbox; use the direct, scope-checked tools instead.
 
 ```python
 import json
@@ -69,32 +74,50 @@ except ValueError:
     print('could not decode list_evidence output')
     rows = []
 
-ROUTE = r'/(?:api|auth|login|oauth|sso|mfa|2fa|token|session)(?:/[A-Za-z0-9_./{}:-]{0,120})?'
+ROUTE = (
+    r"""["'`](/(?:api|v\d+|auth|authorize|login|sign[-_]?in|logout|oauth2?|sso|mfa|2fa|"""
+    r"""otp|totp|verify|token|session|csrf|graphql)(?=[/?#"'`\s]|$)"""
+    r"""(?:/[A-Za-z0-9_./{}:$-]{0,120})?)(?=[?"'`#\s]|$)"""
+)
+MFA = r'\b(?:mfa|2fa|otp|totp|one[-_ ]?time|challenge|resubmit)\b'
 SIGNAL = (
-    r'\b(?:fetch|axios|XMLHttpRequest|credentials|withCredentials|headers?|Authorization|'
-    r'X-(?:CSRF|XSRF)(?:-Token)?|X-Auth-Token|X-API-Key|X-Requested-With|csrf|xsrf|'
-    r'mfa|2fa|otp|totp|one[-_ ]?time|challenge|resubmit|codeVerifier|codeChallenge|'
-    r'id_token|access_token|refresh_token|localStorage|sessionStorage|document\.cookie|Bearer|Basic)\b'
+    r'\b(?:fetch\s*\(|headers\s*:|credentials\s*:)'
+    r'|\b(?:axios|XMLHttpRequest|withCredentials|Authorization|'
+    r'X-(?:CSRF|XSRF)(?:-Token)?|X-Auth-Token|X-API-Key|X-Requested-With|'
+    r'csrf|xsrf|codeVerifier|codeChallenge|id_token|access_token|refresh_token|'
+    r'localStorage|sessionStorage|document\.cookie|Bearer|Basic)\b'
 )
 STATUS = r'\b(?:status|statusCode)\s*(?::|={1,3})\s*(?:200|201|202|204|400|401|403|409|412|422|428|429)\b'
-PATTERN = re.compile(f'{ROUTE}|{SIGNAL}|{STATUS}', re.IGNORECASE)
+SECRET_RE = re.compile(
+    r'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*'
+    r'|\b(?:sk|pk|ghp|gho|glpat|xox[baprs]|AKIA|AIza)[A-Za-z0-9_-]{12,}\b'
+    r'|\b[0-9a-fA-F]{32,}\b'
+)
+PATTERN = re.compile(f'{ROUTE}|{MFA}|{SIGNAL}|{STATUS}', re.IGNORECASE)
 ROUTE_RE = re.compile(ROUTE, re.IGNORECASE)
+MFA_RE = re.compile(MFA, re.IGNORECASE)
 STATUS_RE = re.compile(STATUS, re.IGNORECASE)
 
 artifacts = []
+seen_sha = set()
 for row in rows:
+    sha = row.get('sha256')
     content_type = (row.get('content_type') or '').lower()
     url = row.get('url') or ''
     is_js = (
         'javascript' in content_type
         or 'ecmascript' in content_type
-        or re.search(r'\.[cm]?js(?:$|[?#])', url) is not None
+        or re.search(r'\.[cm]?js(?:$|[?#])', url, re.IGNORECASE) is not None
     )
-    if row.get('kind') == 'artifact' and row.get('sha256') and is_js:
+    if row.get('kind') == 'artifact' and sha and sha not in seen_sha and is_js:
+        seen_sha.add(sha)
         artifacts.append(row)
 
 print('downloaded JavaScript artifacts:', len(artifacts))
-remaining = 40
+max_total = 40
+per_file = max(1, max_total // max(len(artifacts), 1))
+caps = {'mfa': 10, 'route': 12, 'signal': 8, 'status': 6}
+printed = 0
 for row in artifacts:
     evidence_id = row.get('id') or 'unknown-evidence'
     url = (row.get('url') or '')[:180]
@@ -105,12 +128,17 @@ for row in artifacts:
         continue
 
     print('ARTIFACT', evidence_id, url)
-    counts = {'route': 0, 'signal': 0, 'status': 0}
+    counts = {'route': 0, 'mfa': 0, 'signal': 0, 'status': 0}
     routes = set()
+    picked = {'mfa': [], 'route': [], 'signal': [], 'status': []}
+    last_pos = {'mfa': -999, 'route': -999, 'signal': -999, 'status': -999}
     for match in PATTERN.finditer(src):
         token = match.group(0)
         if ROUTE_RE.fullmatch(token):
             kind = 'route'
+            token = token[1:]
+        elif MFA_RE.fullmatch(token):
+            kind = 'mfa'
         elif STATUS_RE.fullmatch(token):
             kind = 'status'
         else:
@@ -119,13 +147,21 @@ for row in artifacts:
         hit = re.sub(r'\s+', ' ', token)[:100]
         if kind == 'route':
             routes.add(hit)
-        if remaining > 0:
-            context = src[max(0, match.start() - 220) : min(len(src), match.end() + 220)]
-            for quoted in (r'"(?:\\.|[^"\\])*"', r"'(?:\\.|[^'\\])*'", r'`(?:\\.|[^`\\])*`'):
-                context = re.sub(quoted, '<string>', context)
+        if len(picked[kind]) < caps[kind] and match.start() - last_pos[kind] >= 160:
+            context = src[max(0, match.start() - 180) : min(len(src), match.end() + 180)]
+            context = SECRET_RE.sub('<redacted>', context)
             context = re.sub(r'\s+', ' ', context).strip()
-            print(f'{kind} {hit!r}: {context[:360]}')
-            remaining -= 1
+            picked[kind].append(f'{kind} {hit!r}: {context[:360]}')
+            last_pos[kind] = match.start()
+
+    shown = 0
+    for kind in ('mfa', 'route', 'signal', 'status'):
+        for line in picked[kind]:
+            if shown >= per_file or printed >= max_total:
+                break
+            print(line)
+            shown += 1
+            printed += 1
     print('SUMMARY', evidence_id, 'routes:', sorted(routes)[:30], 'unique_routes:', len(routes), 'counts:', counts)
 ```
 
@@ -230,15 +266,17 @@ When a flow is human-required:
   requests, without a prompt. Take any anonymous baseline before logging in.
 - **Interactive 2FA/MFA means immediate handoff.** If a login `POST` returns an interactive
   challenge that needs an operator-supplied TOTP or one-time code, **stop immediately and ask the
-  operator** for the fresh code via `/cred set PARTEX_CRED_OTP`. Do not re-grep bundles or start
-  another client-code analysis while the code's validity window is ticking. After the operator
-  supplies it, resume at the already traced resubmit request; do not restart discovery.
+  operator** for the fresh code via `/cred otp` (hidden prompt, single-use, referenced as
+  `{{cred:PARTEX_CRED_OTP}}`; never inline a literal code from chat). Do not re-grep bundles or
+  start another client-code analysis while the code's validity window is ticking. After the
+  operator supplies it, resume at the already traced resubmit request; do not restart discovery.
 - **The traced client resubmit call site is authoritative for body tokens.** Attach a visible
   response-body token to the next request only when that call site actually reads and sends it, in
   the exact location and scheme it uses. Ignore auxiliary timeout or challenge fields the client
   does not attach; never invent a header or cookie for them or hunt through bundles to justify one.
-  Prefer `Authorization` or `Cookie`: partex redacts those request headers in stored evidence, while
-  a token in a custom header is stored as sent unless it is an engagement credential.
+  Prefer `Authorization`, `Cookie`, `X-Auth-Token`, `X-CSRF-Token`, or `X-XSRF-Token`: partex
+  marks those request headers in `secret_fields` at capture time, while a token in another custom
+  header is stored as sent unless it is an engagement credential.
 - Send the CSRF and custom headers on each step that the client code sends them on.
 - A redirect is not followed for you; request the `Location` yourself if it is in scope.
 

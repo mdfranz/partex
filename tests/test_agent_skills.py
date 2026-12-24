@@ -254,24 +254,34 @@ def test_login_flow_discovery_single_pass_recipe_and_immediate_mfa_handoff() -> 
     snippet = section.split('```python\n', 1)[1].split('```', 1)[0]
 
     # The recipe is self-contained, discovers mounted artifacts instead of copying SHA-256 paths,
-    # makes one combined regex pass, strips the read-tool envelope, and bounds/sanitizes its output.
+    # deduplicates by SHA-256, makes one combined regex pass, strips the read-tool envelope, and
+    # bounds output per artifact while redacting secret-shaped tokens instead of all quoted strings.
     assert 'await list_evidence()' in snippet
-    assert "Path('/artifacts')" in snippet and "row['sha256']" in snippet
+    assert "Path('/artifacts')" in snippet and "row['sha256']" in snippet and 'seen_sha' in snippet
     assert "re.sub(r'</?partex_untrusted_data[^>]*>', '', raw)" in snippet
     assert 'PATTERN.finditer(src)' in snippet and snippet.count('PATTERN.finditer(src)') == 1
-    assert "f'{ROUTE}|{SIGNAL}|{STATUS}'" in snippet
-    assert 'ROUTE_RE.fullmatch(token)' in snippet and 'STATUS_RE.fullmatch(token)' in snippet
-    assert 'remaining = 40' in snippet and 'context[:360]' in snippet
-    assert "re.sub(quoted, '<string>', context)" in snippet
+    assert "f'{ROUTE}|{MFA}|{SIGNAL}|{STATUS}'" in snippet
+    assert 'ROUTE_RE.fullmatch(token)' in snippet
+    assert 'MFA_RE.fullmatch(token)' in snippet
+    assert 'STATUS_RE.fullmatch(token)' in snippet
+    assert 'max_total = 40' in snippet and 'per_file =' in snippet and 'context[:360]' in snippet
+    assert "SECRET_RE.sub('<redacted>', context)" in snippet
+    assert "'<string>'" not in snippet
     assert 'lambda' not in snippet
+    assert r"re.search(r'\.[cm]?js(?:$|[?#])', url, re.IGNORECASE)" in snippet
 
+    carry = text.split('## 2. Carry the session explicitly', 1)[1].split('## 3. Verify once, then stop', 1)[0]
     lower = text.lower()
     assert 'interactive 2fa/mfa means immediate handoff' in lower
     assert 'stop immediately and ask the' in lower
+    assert '/cred otp' in carry and '{{cred:PARTEX_CRED_OTP}}' in carry
+    assert '/cred set PARTEX_CRED_OTP' not in text
     assert 'do not re-grep bundles' in lower
     assert 'traced client resubmit call site is authoritative' in lower
     assert 'only when that call site actually reads and sends it' in lower
     assert 'never invent a header or cookie' in lower
+    for header in ('X-Auth-Token', 'X-CSRF-Token', 'X-XSRF-Token'):
+        assert header in carry
 
 
 def test_auth_skills_name_login_flow_discovery_as_a_prerequisite() -> None:
