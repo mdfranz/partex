@@ -2710,6 +2710,44 @@ async def test_bundle_session_reviews_the_capture_offline_and_exposes_it(
     assert not [request for request in target_app.requests if 'from-capture' in str(request)]
 
 
+async def test_bundle_read_scrubs_credentials_before_json_framing(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A credential matching a JSON integer (e.g. ``200``) is redacted in strings without corrupting JSON."""
+    monkeypatch.setenv('PARTEX_CRED_PIN', '200')
+    bundle = _write_bundle(tmp_path / 'bundle', 'pin=200')
+    evidence_id = load_bundle(bundle).evidence[0].id
+    seen: dict[str, Any] = {}
+    snippet = f"""
+import json
+raw = await lookup_evidence(evidence_id={evidence_id!r}, run='bundle')
+parsed = json.loads(raw[raw.index('{{') : raw.rindex('}}') + 1])
+assert parsed['http']['response']['status_code'] == 200
+assert parsed['http']['response']['body'] == 'pin=<redacted>'
+print('bundle credential scrubbed')
+"""
+
+    async def fake_chat(agent: Agent[TesterDeps, str], **kwargs: Any) -> None:
+        script = scripted([('run_code', {'code': snippet})])
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return cast(ModelResponse, script.function(messages, info))  # ty: ignore[not-callable]
+
+        result = await agent.run('go', deps=kwargs['deps'], model=streaming(respond))
+        seen['returns'] = tool_returns(result.all_messages())
+
+    monkeypatch.setattr(partex.agent_adapter, 'chat', fake_chat)
+    directory = engagement(tmp_path, target_app)
+    settings = json.loads((directory / 'engagement.json').read_text())
+    settings['credentials'] = {'pin': 'PARTEX_CRED_PIN'}
+    (directory / 'engagement.json').write_text(json.dumps(settings))
+    await run_agent(
+        directory, tmp_path / 'agent.db', TestModel(), authorized=True, checks=(), bundle=bundle, briefing=False
+    )
+
+    assert 'bundle credential scrubbed' in str(seen['returns'][0].content)
+
+
 async def test_unauthorized_bundle_session_writes_no_passive_run(tmp_path: Path, target_app: Any) -> None:
     db = tmp_path / 'agent.db'
     with pytest.raises(LiveSessionRefused):

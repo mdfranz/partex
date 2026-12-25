@@ -99,10 +99,24 @@ def frame_untrusted(kind: str, payload: Any) -> str:
 
 def _frame_run(deps: ReviewDeps, run_id: str, kind: str, payload: Any) -> str:
     """:func:`frame_untrusted`, also scrubbing engagement credentials from the imported bundle's run."""
-    framed = frame_untrusted(kind, payload)
     if run_id != deps.bundle_run_id or deps.bundle_secrets is None:
-        return framed
-    return scrub_secrets(framed, deps.bundle_secrets())
+        return frame_untrusted(kind, payload)
+    secrets = tuple(deps.bundle_secrets())
+    if not secrets:
+        return frame_untrusted(kind, payload)
+
+    def _scrub(value: Any) -> Any:
+        if isinstance(value, str):
+            return scrub_secrets(value, secrets)
+        if isinstance(value, list):
+            return [_scrub(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(_scrub(item) for item in value)
+        if isinstance(value, dict):
+            return {k: _scrub(v) for k, v in value.items()}
+        return value
+
+    return frame_untrusted(kind, _scrub(payload))
 
 
 async def bundle_run_note(deps: ReviewDeps) -> str:
