@@ -12,7 +12,7 @@ from pydantic_ai.framing import wrap
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 
-from .tools import BRIEFING_TAG, REVIEWER_TOOLS, ReviewDeps
+from .tools import BRIEFING_TAG, REVIEWER_TOOLS, ReviewDeps, bundle_run_note
 
 REVIEWER_INSTRUCTIONS = """\
 You help a security operator review one completed partex run: findings that deterministic checks
@@ -97,6 +97,7 @@ def build_reviewer_agent(
         return (
             f'Run under review: {run.id} ({run.state}); input {run.input_kind}; '
             f'checks {", ".join(run.selected_checks) or "none"}; {run.findings_count} findings.'
+            f'{await bundle_run_note(ctx.deps)}'
         )
 
     return agent
