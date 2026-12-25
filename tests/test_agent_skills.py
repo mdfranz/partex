@@ -1,6 +1,7 @@
 """Skills as deferred capabilities (issue #59): a compact catalog, load on demand, data only."""
 
 import json
+import re
 from pathlib import Path
 
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
@@ -288,7 +289,9 @@ def test_login_flow_discovery_single_pass_recipe_and_immediate_mfa_handoff() -> 
         assert header in carry
 
 
-def _run_bundle_trace(tmp_path: Path, bundles: list[str], url: str = 'https://app.example.test/a.js') -> str:
+def _run_bundle_trace(
+    tmp_path: Path, bundles: list[str], url: str = 'https://app.example.test/a.js', *, long_ids: bool = False
+) -> str:
     """Run the playbook's recipe in Monty over synthetic bundles, as ``run_code`` would."""
     from pydantic_monty import CollectString, Monty, MountDir
 
@@ -302,7 +305,8 @@ def _run_bundle_trace(tmp_path: Path, bundles: list[str], url: str = 'https://ap
                 'kind': 'artifact',
                 'sha256': f'sha{index}',
                 'url': url,
-                'id': f'ev_{index}',
+                # Real IDs are ``ev_`` plus a SHA-256, which matters for the size of the closing notices.
+                'id': f'ev_{index:064d}' if long_ids else f'ev_{index}',
                 'content_type': 'application/javascript',
             }
         )
@@ -351,6 +355,38 @@ def test_login_flow_recipe_bounds_total_output(tmp_path: Path) -> None:
     out = _run_bundle_trace(tmp_path, [f'{routes}//{number}' for number in range(60)])
     assert len(out) <= 24_000
     assert 'OUTPUT TRUNCATED:' in out.splitlines()[-1]
+
+
+def test_login_flow_recipe_last_bundle_route_survives_the_limit(tmp_path: Path) -> None:
+    """#459: a per-bundle share of the limit keeps a route found only in the last artifact visible."""
+    bundles = [f'fetch("/api/route-{index}");' for index in range(29)]
+    bundles.append('fetch("/api/last-bundle-login");')
+    out = _run_bundle_trace(tmp_path, bundles)
+    assert len(out) <= 24_000
+    assert 'OUTPUT TRUNCATED:' not in out
+    assert '/api/last-bundle-login' in out
+
+
+def test_login_flow_recipe_keeps_the_limit_and_names_untraced_bundles(tmp_path: Path) -> None:
+    """#459: the per-bundle shares still add up to one limit, and bundles left out are named."""
+    noisy = ''.join(f'fetch("/api/route-{index}-{"y" * 60}");' for index in range(12))
+    last = f'{noisy} fetch("/api/last-bundle-login");'
+    # 60 bundles each use their whole share: the total stays within the limit and the last one is traced.
+    out = _run_bundle_trace(tmp_path, [noisy] * 59 + [last], long_ids=True)
+    assert len(out) <= 24_000
+    assert '/api/last-bundle-login' in out
+    assert 'NOT TRACED' not in out
+    # 200 bundles cannot all fit: the limit holds and the closing line says which ones were left out.
+    out = _run_bundle_trace(tmp_path, [noisy] * 199 + [last], long_ids=True)
+    lines = out.splitlines()
+    assert len(out) <= 24_000
+    assert '/api/last-bundle-login' not in out
+    assert lines[-2].startswith('OUTPUT TRUNCATED: ')
+    named = re.fullmatch(
+        r'NOT TRACED: (\d+) of 200 artifacts had no room left \(first (ev_\d+), last (ev_\d+)\).*', lines[-1]
+    )
+    assert named and 100 <= int(named.group(1)) <= 150
+    assert named.group(3) == f'ev_{199:064d}'
 
 
 def test_login_flow_discovery_classifies_captcha_gates_from_passive_signals() -> None:
