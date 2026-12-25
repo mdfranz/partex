@@ -938,17 +938,18 @@ emits a passive-reviewable bundle from a live run's captures (redacted by defaul
 | `partex review <bundle>` | passive review of an offline bundle (model-free) | `--checks a,b` / `--all`, `--workers N`, `--db`, `--out` |
 | `partex test <engagement>` | live run: capture, passive + active checks, verify (model-free) | `--authorized` (required), `--checks`, `--workers`, `--no-verify`, `--insecure`, `--user-agent`, `--allow-method`, `--max-writes` (#223), `--db` |
 | `partex verify <run-id> <finding-id>` | (re)run verification for one finding in one run | `--authorized`, `--insecure`, `--user-agent`, `--db` |
+| `partex confirm-ssrf` | record operator confirmation of a saved lead | `--evidence`, `--run`, `--json`, `--db` |
 | `partex export-bundle <run-id>` | write a passive bundle from a live run's captures | `--out DIR`, `--include-secrets`, `--db` |
-| `partex import-har <file.har>` | build a passive-reviewable bundle from an operator-exported HAR (M3; the MITM-free capture path) | `--out DIR`, `--target` |
+| `partex import-har <file.har>` | build a passive-reviewable bundle from an operator-exported HAR | `--out DIR`, `--target`, `--keep-static` |
 | `partex nmap <scan.xml>…` | convert nmap `-oX` output into authorized-URL-list entries (pure conversion, review before use; #215) | `--out PATH`, `--use-hostnames`, `--json` |
 | `partex runs` | list runs (id, state, input, findings count) | `--db`, `--json` |
 | `partex report` | cross-run rollup of findings, model spend, and tool calls | `--db`, `--json` |
 | `partex show <run-id>` | export a run | `--format json\|text`, `--include-secrets`, `--out`, `--db` |
-| `partex summarize <run-id>` | (re)generate the summary (M4) | `--model`, `--summary-timeout`, `--db` |
+| `partex summarize <run-id>` | planned summary generation (M4) | `--model`, `--summary-timeout`, `--db` |
 | `partex checks` | list registered checks (kind, scope needs) and their skills | `--json`, `--skill-dir` |
 | `partex sandboxes` | detect which sandboxes (`monty`, `docker`, `podman`, `bubblewrap`) this host can run | `--json` |
-| `partex agent <engagement>` | deterministic `test` pipeline, then interactive agent or autonomous `--auto` loop | `--authorized` (required), `--model`, `--gateway-route`, `--checks`, `--from`, `--plan` (#441), `--insecure`, `--user-agent`, `--allow-method`, `--max-writes` (#223), `--db` |
-| `partex browse <engagement>` | browser capture harness (M7): record and actively probe authenticated SPA flows as evidence | `--authorized` (required), `--attach <cdp-port>`, `--db` |
+| `partex agent <engagement>` | interactive Pax session with optional imported evidence and an initial pass | `--authorized` (required), `--model`, `--gateway-route`, `--checks`, `--from`, `--bundle`, `--plan` (#441), `--insecure`, `--user-agent`, `--allow-method`, `--max-writes` (#223), `--db` |
+| `partex browse <engagement>` | planned browser capture harness (M7): record and actively probe authenticated SPA flows as evidence | `--authorized` (required), `--attach <cdp-port>`, `--db` |
 | `partex chat <run-id>` | read-only review chat over a saved run | `--model`, `--gateway-route`, `--db`, `--no-briefing` |
 | `partex reports <run-id> [name]` | list or print Markdown saved with `save_report` | `--db`, `--json` |
 
@@ -966,36 +967,41 @@ observability for the process (§11.1).
 
 Two model surfaces, both built on the locked pydantic-ai agent stack. Interactive mode embeds
 the agent in the Pax `chat()` terminal client (`pydantic_ai_pax.chat`)
-(`chat()` is a TUI conversation API that returns `None`); `--auto` drives the agent directly
+(`chat()` is a TUI conversation API that returns `None`). The planned `--auto` mode would drive the agent directly
 via `agent.run()`/`agent.iter()` with `UsageLimits` inside `async with agent:`, never through
-the terminal:
+the terminal.
 
 **Live-session Code Mode (#83):** `partex agent` attaches Monty `CodeMode` to the tester over the read tools only, with a read-only `/artifacts` mount and no network, shell, or env; the scoped HTTP, download and `run_check` tools stay direct calls outside the sandbox (RUNTIME.md).
 
-**`chat <run-id>` — read-only reviewer** (unchanged in scope from the earlier design): three
-run-scoped read tools (`list_findings`, `get_finding`, `lookup_evidence`), `load_plugins=False`,
-skill playbooks registered as on-demand deferred capabilities (`defer_loading=True`),
-evidence redacted and framed as attacker-controlled data, no write tools, and cross-run IDs
-rejected via `ToolFailed`.
+**Saved-run review.** `chat <run-id>` opens a read-only store and uses the ten
+[`REVIEWER_TOOLS`](src/partex/agent_adapter/tools.py) directly. Skills load on demand.
+The reviewer treats evidence as untrusted data. Both sessions register operator-only
+`/targets`, `/status` and `/journey` commands. The [runtime guide](RUNTIME.md#interactive-terminal-sessions-pax)
+lists the additional controls available in live sessions.
 
 Both agents expose `list_reports(run='current')` and `read_report(name, run='current')` for
 Markdown saved with `save_report`. A report handle consists of its run ID and name. Report tools
-accept the current run and, when supplied, the explicit `--from` run. Results are framed as
-untrusted data and file reads are capped at 256 KiB. Live-session audit rows contain the report
-name and run for reads, along with the outcome. Standalone chat uses a read-only store.
+accept the current run and any attached `--from` and passive bundle runs. Results are framed as
+untrusted data and file reads are capped at 256 KiB. Standalone chat uses a read-only store.
 `save_report` refuses a report citing an `ev_`/`fn_`/`wr_` ID that does not exist in the current
-or `--from` run (nothing is written; the audit row lists the IDs), and appends an engine-written
+run, the `--from` run or the attached bundle run (the audit row lists unknown IDs), and appends an engine-written
 run record (requests and write budget spent, finding counts by severity, authorized URLs or
 host:port, exclusions) so budget and scope figures never rest on the model's estimate (#268).
 
-**Code Mode settings.** For `partex chat <run-id>`, attach `CodeMode(tools=['list_findings', 'get_finding', 'lookup_evidence'], eager=True, speculate=['list_findings', 'get_finding', 'lookup_evidence'] if speculate else None, mount=None, os_access=None)` directly on `partex_reviewer_agent` and keep Pax's `run.code_mode` and `run.speculative_code_mode` off (so Pax's `WorkspaceCodeMode` does not mount the host working directory and its `SpeculativeExecution` allowlist does not filter out `partex`'s tools). Keep speculation off by default and evaluate it as a reviewer opt-in. Headless `agent.run()` and `agent.iter()` use the capabilities supplied to the agent. See [RUNTIME.md](RUNTIME.md).
+**Planned reviewer Code Mode.** For `partex chat <run-id>`, attach `CodeMode(tools=['list_findings', 'get_finding', 'lookup_evidence'], eager=True, speculate=['list_findings', 'get_finding', 'lookup_evidence'] if speculate else None, mount=None, os_access=None)` directly on `partex_reviewer_agent` and keep Pax's `run.code_mode` and `run.speculative_code_mode` off (so Pax's `WorkspaceCodeMode` does not mount the host working directory and its `SpeculativeExecution` allowlist does not filter out `partex`'s tools). Keep speculation off by default and evaluate it as a reviewer opt-in. Headless `agent.run()` and `agent.iter()` use the capabilities supplied to the agent. See [RUNTIME.md](RUNTIME.md).
 
-**`agent <engagement>` — operator in the loop or `--auto`**: an agent with tools over the live
-engagement. `agent` runs the **same deterministic pipeline as `test`** first — baseline capture
-+ passive checks + active checks + verification — producing a `checks_complete` run with
-model-free findings, and *then* hands control to the model for the operator or `--auto` loop on
-top of that evidence baseline. The model augments the run via tools; it never replaces the
-deterministic pass:
+**Live sessions.** A fresh `agent <engagement>` opens an authorized run, captures the baseline,
+processes URL-list entries and runs selected checks before the chat. With `--from`, the session
+skips that initial pass unless the operator supplies `--checks`. The run stays in `created`
+while the operator works. The engine finalizes it when the session ends (#159).
+
+With `--bundle`, a separate passive review precedes the live run (#433). Its results are available
+as `run='bundle'`. The live run is `current` and the optional `--from` run is `previous`.
+The scope-filtered inventory in `list_seed_surface` distinguishes imported routes from live
+observations (#434). The interactive session does not automatically replay the imported routes.
+
+The following sketch describes the intended agent interface. See
+[`TesterDeps`](src/partex/agent_adapter/tester.py) for the running implementation.
 
 ```python
 @dataclass
@@ -1075,8 +1081,8 @@ Design rules:
 - **Role-based model routing & provider resilience (`models_config.py`)**: `--model` (and optional role overrides `--search-model`, `--decision-model` / `-D`, plus future `--planner-model`, `--verifier-model`, `--summarizer-model`, `--judge-model` and Pax-style `PROVIDER[@PROFILE]:MODEL` or comma-separated fallback chains) resolve in `models_config.py`. Per-call metrics (tokens, cache hits, latency) are recorded on spans; `runs` keeps aggregate totals (`model_calls`, `input_tokens`, `output_tokens`; §7) across roles while auxiliary roles (`search`, `decision`, `judge`) never set or overwrite `runs.model`.
 - **Optional native-only web search (`search` role, `#111`)**: `partex agent --search-model MODEL` enables a `web_search(query)` tool on `partex_tester_agent` backed by an isolated one-shot `partex_search_agent` with `WebSearch(local=None)` and zero function tools, deps, DB, target-client, or file access. Only direct native-search providers (`anthropic:`, `google:`, `google-cloud:` via ADC, and `openai:` / `openai-responses:` on the Responses API, `#144`) are accepted — never `gateway/...`, bare gateway-route names, or local search fallbacks (preserving the `target.py`-only host-socket boundary). Queries are whitespace-collapsed, capped at 200 chars, limited to 20 per session (with Anthropic also passing `max_uses`; Google and OpenAI take no `max_uses`, so the session cap is their only bound), and rejected if they contain a registered capture secret, an `ev_`/`fn_` ID, or a URL with credentials or query strings. Refusals are audited without echoing secrets; successful calls audit query, provider/auth mode, source URLs, and `truncated` flag (never result bodies), count search tokens toward the run's token totals, emit a `partex.web_search` span (the search agent itself uses `InstrumentationSettings(include_content=False, include_binary_content=False, include_model_request_parameters=False)`, so provider bodies and results stay out of telemetry while keeping usage, latency, finish reasons, and `operation.cost` on its `chat` spans, #334, #346; `partex.web_search` carries the validated query as `search_query`, readable despite keyword scrubbing, #345, plus token counts, `status_code` on HTTP failures, and the kept ratio), cap each model request's output at 4,096 tokens with low thinking on Google (#271), and return length-capped results (answer at most 4,000 chars; at most 20 sources in first-seen order, with `sources_total` recorded when more were found, `#146`) framed in `<partex_untrusted_data kind="web_search">`. Successful results are also persisted in `web_research` (§7, #113) and readable later through `list_research` / `lookup_research`. Off unless `--search-model` is set. When it is set, the session first runs one fixed, target-free test search (recording its usage in run totals once the session opens) and stops with `search-unavailable` before any run row or target socket if it fails.
 - **Optional single-pass decision model (`decision` role, `#256`)**: `partex agent --decision-model MODEL` (`-D` / `PARTEX_DECISION_MODEL`, off by default) configures an isolated `DecisionRunner` (`agent_adapter/decide.py`) backed by a calibrated single-pass `DecisionModel` (`google-decisions:` via `GOOGLE_API_KEY`/`GEMINI_API_KEY` or `openai-decisions:` via `OPENAI_API_KEY`; extensible for local System One backends) or degraded uncalibrated `anthropic:` (`ANTHROPIC_API_KEY`, `NativeOutput`, `calibrated=False`, `top_p=None`). Turning `-D` on enables no feature by itself (each consumer has its own switch). Gateway routes and bare names are rejected at startup because Pydantic AI Gateway proxies generative endpoints rather than dedicated `/decisions` endpoints; `google-cloud-decisions:` (no Vertex ADC backend) and `PARTEX_GOOGLE_SAFETY_SETTINGS` (no `safetySettings` on Decisions) are likewise excluded. Calls run in a zero-tool, zero-deps one-shot `Agent` with per-call timeouts, a session call cap, positive-predicate validation (`assert_positive_predicate`), metadata-only spans (`InstrumentationSettings(include_content=False)` by default, `#238`), and one shared redaction + `<partex_untrusted_data>` excerpt helper (`frame_decision_excerpt`). `DecisionResult` preserves the full `probs` distribution, `calibrated` flag, latency, and typed `outcome` (`answered | handoff | refused | timeout | error`), maps `DecisionHandOff` / `ContentFilterError` / timeouts / API errors to non-raising "no answer", requires explicit `allow_uncalibrated=True` opt-in for uncalibrated providers, and never fakes `p=1.0` for uncalibrated fallbacks. **Egress:** sends bounded, secret-redacted evidence excerpts (the same data class the analyst already sees) to one additional configured provider. Usage records under `LlmRole` `'decision'` and never overwrites `runs.model` (even before the analyst's first turn); post-run/passive callers do not write usage onto finalized passive `runs`.
-- **No plugins**: `load_plugins=False`; no coding tools, no filesystem access, no network
-  except the scoped `http_request` tool.
+- **Embedded plugins.** Each session uses isolated Pax settings and registers the built-ins
+  listed in [RUNTIME.md](RUNTIME.md#interactive-terminal-sessions-pax). Pax workspace tools stay disabled.
 - **Explicit agent metadata, caching, and lifecycle**: every `Agent` (`partex_tester_agent`,
   `partex_reviewer_agent`, `partex_summarizer_agent`) sets an explicit `name=`, uses
   `instructions=`, enables `defer_model_check=True` (so importing or constructing agents never
@@ -1091,17 +1097,17 @@ Design rules:
   tool retry budget so the model adapts). Recoverable parameter mistakes (such as an unknown
   `check_id` passed to `run_check`) raise `ModelRetry` from an `args_validator` so the model
   can self-correct within its retry budget.
-- **The model never writes findings and never sees cleartext secrets.** It can only invoke
-  `run_check` / `request_verification`; the engine validates drafts and evidence and commits.
+- **The engine owns findings.** The model can request a check. The engine validates and
+  commits its findings and evidence. Operator credentials are referenced by name.
   In a live session the engine also re-runs the passive discovery checks (`js-analysis`,
   `api-contract-conformance`, `openapi-spec-review`) by itself when a downloaded asset or captured
   OpenAPI spec arrives (#185): a read-only pass over captured evidence (no traffic, no budget),
   idempotent, announced to the model in its next `http_request` / `http_request_batch` /
   `discover_js_assets` result and audited as a `discovery_refresh` tool call. `partex agent`
   runs those checks by default alongside `version-disclosure`.
-  `http_request` and `lookup_evidence` always redact `secret_fields` before returning `Evidence`
-  to the model, and wrap attacker-controlled payloads in per-run random-nonce XML tags
-  (`<partex_evidence_<nonce>>`) to isolate untrusted data from instructions.
+  Evidence readback redacts `secret_fields`. The live response has the narrow target-issued
+  header exception described in §5. Response bodies and raw downloaded files visible in
+  Monty can contain sensitive values. Treat the content as untrusted.
 - **Harness safety, loop guards, and context controls**: `RepairToolArguments()` (from
   `pydantic_ai_harness.repair_tool_arguments`) repairs minor JSON syntax glitches from
   smaller/local models; `ToolOutputLimits(bands=[Band(over=10_000, action=Truncate())])` prevents
@@ -1126,7 +1132,19 @@ Design rules:
   `Capability(id=skill.name, description=skill.description, instructions=skill.body, defer_loading=True)`.
   The model sees only the compact capability catalog initially and calls the framework-managed
   `load_capability` tool when a playbook is relevant. No tool reads arbitrary files from disk.
-- **Live-session Plan Mode (#441):** `partex agent` marks target-reaching (`http_request`, `http_request_batch`, `download_asset`), check (`run_check`), report-write (`save_report`), and external `web_search` tools with Harness's `DENIED_IN_PLAN_MODE_METADATA_KEY` so Plan Mode is strictly zero-egress (inspect and plan only) until the operator approves the plan or runs `/plan off` (read tools, `discover_js_assets`, `list_seed_surface`, Monty `run_code`, skills, and `Planning` tools stay usable). Pax's `SessionPlanMode` keeps owning Harness's `PlanModeGuard`, `/plan`, `Shift+Tab`, and the footer indicator; `PlanModePlugin` composes an always-bound `PartexPlanModeGuard` (enforcing marked-tool denials immediately even after a mid-turn `/plan on` or `Shift+Tab`, failing closed if `--plan` startup activation fails, and hiding `ask_user_question` outside Plan Mode), append-only `PartexPlanModeGuidance` (`InstructionPart(..., dynamic=True, name='partex_plan_mode', on_change='append')` matching the bound `Planning` toolset; the first `/plan on` in a session started without `--plan` adds the planning and `exit_plan_mode` tools, while subsequent toggles keep the static instruction cache prefix intact), `Planning(enable_subtasks=True)` backed by `SqlitePlanStore` + `PlanPanels` when started with opt-in `--plan` (automatically re-entered on `/new`), and TTY-only `AskUser` plus an auditing `ApprovalHandler` that records secret-scrubbed `plan_approval` rows in `tool_calls` (including `decision='skipped'` when exited via `/plan off` or `Shift+Tab`, rendered in `/journey`). Non-TTY/headless sessions omit `AskUser` and the approval handler so Pax's `DenyUnansweredInSession` fails closed without hanging. Plan approval never pre-approves state-changing HTTP writes (`WriteGate` still approves every non-safe or `{{cred:...}}` request individually).
+- **Live-session Plan Mode (#441).** The initial pass and optional search-provider check precede
+  interactive planning. Pax owns `/plan`, Shift+Tab and the footer. The tester marks
+  `http_request`, `http_request_batch`, `download_asset`, `run_check`, `save_report` and `web_search`
+  with `DENIED_IN_PLAN_MODE_METADATA_KEY`. An always-bound `PartexPlanModeGuard` blocks these
+  tools even when Plan Mode starts mid-turn or `--plan` activation fails. Read tools, local
+  analysis, skills and planning remain available.
+  - `--plan` enables subtasks, stores plans in the session's temporary directory and re-enters
+    Plan Mode on `/new`. The first manual activation adds planning tools. Guidance uses
+    append-only dynamic instructions matching the available tools.
+  - Interactive operators can approve or revise a plan. Headless sessions fail closed.
+    Plan approval leaves `WriteGate` in force. The plugin records scrubbed `plan_approval` rows
+    for `/journey`. A manual `/plan off` records a skipped approval. Detecting Shift+Tab on the
+    next turn can [miss an immediate exit](https://github.com/mdfranz/partex/issues/426#issuecomment-8073263739).
 - **Terminal behavior**: Esc cancels the current turn; failed/cancelled turns retain history
   (Pax semantics); committed findings are unaffected by construction.
 - The agent adapter module is the only file that imports `pydantic_ai_pax`. Tests drive both
@@ -1265,7 +1283,7 @@ async def summarize_run(run_id: str, store: RunStore, model: Model | str) -> Rev
 
 ### 11.1 Logfire observability and secret safety
 
-- **Database vs. log/Logfire split (§7, #238)**: SQLite is the engagement record (what was authorized, sent, captured, or concluded, plus run-level token totals and action `tool_calls` that partex reads back); the local JSONL log and opt-in Logfire hold diagnostic span data (model turns, prompts/completions under `--logfire-content` #238, per-call tokens and latency, and read-only tool lookups).
+- **Database vs. log/Logfire split (§7, #238)**: SQLite is the engagement record (what was authorized, sent, captured, or concluded, plus run-level token totals and action `tool_calls` that partex reads back); the local JSONL log and opt-in Logfire hold diagnostic span data (model turns, per-call tokens and latency, and read-only tool lookups).
 - **Opt-in CLI setup and strict ordering**: when `--logfire` is passed (or `PARTEX_LOGFIRE=1`
   is set), `cli.py` calls `logfire.configure(service_name='partex', service_version=__version__)`
   **once at process startup before** `logfire.instrument_pydantic_ai()`. Without `--logfire`,
@@ -1284,6 +1302,10 @@ async def summarize_run(run_id: str, store: RunStore, model: Model | str) -> Rev
   does not change the no-network rule above. `--log-file PATH` overrides the path, `--log-file off`
   (or `PARTEX_LOG_FILE=off`, which the test suite sets) disables it, and listing/export commands
   (`runs`, `show`, `report`, `checks`) never log.
+- **Trace content (#415).** Local JSONL uses deterministic redaction of registered active and retired
+  credentials before Logfire keyword filtering. It can retain prompts, tool arguments and results,
+  so treat it as sensitive. Remote export uses Logfire scrubbing. `--logfire-content` exempts
+  selected remote fields from keyword filtering without changing local redaction.
 - **No `logfire.instrument_httpx()` on the target client**: global HTTPX instrumentation is
   explicitly forbidden because `target.py` sends real engagement credentials (`PARTEX_CRED_*`)
   that must not bypass `secret_fields` redaction into OpenTelemetry spans. Instead, `target.py`
@@ -1488,7 +1510,7 @@ verified. The snapshot below reflects `main` and GitHub issue state on
 | M2 | Skill documents, registry, entry-point discovery, skills-as-data and frontmatter lint landed (#25). |
 | M3 | Engagement/scope, scoped client (`--insecure` TLS #71), role handles, live engine (with passive checks on live runs #51), fixture target, `version-disclosure` (with prefix anchoring & dedup #80), verification runner, and HAR/bundle round-trip (`import-har`/`export-bundle` #28), catch-all route detection (#53), HAR→active probe seeding (`probes.py`, `--bundle`, #76), an engagement User-Agent (`http.user_agent` / `--user-agent`, default `partex/<version>`, #135), and recorded TLS state for hosts added with `/scope add` under `-k` (#101) landed. |
 | M4 | Not delivered: `summarize.py` and `partex summarize`; retry, validation and timeout gates (§13.5) remain open. |
-| M5 | Read-only `partex chat` (#49), interactive `partex agent` with operator-confirmed live scope extension (#54, #64, #72), full JS download + `js-analysis` (#69), `partex report` (#61), and `partex sandboxes` (#84) landed, plus skills-as-deferred-capabilities (#59), live-session Monty Code Mode (#83), and operator `/report` & `/secrets` (#88), and optional native web search on a separate `--search-model` (`anthropic:`, `google:`, `google-cloud:`, `openai:`; #111, #144) with results persisted in `web_research` (#113) and sources capped (#146). Also landed: multi-replay verification (`verify_match_all`, #176), automatic passive discovery re-runs in live sessions (#185), nmap `-oX` import and the initial URL-list probe pass with a `/targets` plugin (#215), opt-in Gemini safety-filter settings (#218), and CLI write-policy flags `--allow-method` / `--max-writes` plus an explicit session model-turn limit (#223). Open: `--auto` mode, speculation gates, headless/cancellation tests, and the tmux checklist. The state-changing/multi-protocol policy (#119) is settled in §4.1/§4.2. Operator-approved `POST`/`PUT`/`PATCH`/`DELETE` through `http_request` landed (#65: `allowed_methods`, `max_write_requests`, `write_requests_spent`, schema v4); websocket frame sends (#116), gRPC invocation (#117) and write-bearing verify recipes still need to adopt the same gate. |
+| M5 | Read-only `partex chat` (#49), interactive `partex agent` with operator-confirmed live scope extension (#54, #64, #72), full JS download + `js-analysis` (#69), `partex report` (#61), and `partex sandboxes` (#84) landed, plus skills-as-deferred-capabilities (#59), live-session Monty Code Mode (#83), and operator `/report` & `/secrets` (#88), and optional native web search on a separate `--search-model` (`anthropic:`, `google:`, `google-cloud:`, `openai:`; #111, #144) with results persisted in `web_research` (#113) and sources capped (#146). Also landed: multi-replay verification (`verify_match_all`, #176), automatic passive discovery re-runs in live sessions (#185), nmap `-oX` import and the initial URL-list probe pass with a `/targets` plugin (#215), opt-in Gemini safety-filter settings (#218), and CLI write-policy flags `--allow-method` / `--max-writes` plus an explicit session model-turn limit (#223). Live sessions gained status and journey views (#423, #425), imported evidence (#433, #434) and Plan Mode (#441). Open: `--auto` mode, speculation gates, headless/cancellation tests, and the tmux checklist. The state-changing/multi-protocol policy (#119) is settled in §4.1/§4.2. Operator-approved `POST`/`PUT`/`PATCH`/`DELETE` through `http_request` landed (#65: `allowed_methods`, `max_write_requests`, `write_requests_spent`, schema v4); websocket frame sends (#116), gRPC invocation (#117) and write-bearing verify recipes still need to adopt the same gate. |
 | M6 | Not delivered: coverage target, authoring docs, and recorded experiment results. Target-request Logfire spans landed (#58). S1 `api-inventory` / `api-contract-conformance` landed (#24), extended by the `referencing`-based `$ref` resolver (#153), live-captured OpenAPI specs as `ConfigEvidence` (#155), and the `openapi-spec-review` passive check (#156); S2 `authorization-testing` / `authz-boundary` landed (#27). The remaining staged slice is S3 `auth-session-controls` (#26, #195). |
 | M7 | Not delivered: browser capture harness (`browser.py`, `partex browse`). |
 
