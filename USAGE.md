@@ -88,7 +88,7 @@ The interactive agent can inspect the scope-filtered inventory with `list_seed_s
 
 **A fresh `--plan` session can contact the target before the first prompt.** The engine still performs its initial capture, URL-list seeding and selected checks. A configured search model also receives a startup test query. For analysis without target traffic, use `review` or open a saved run with `chat`.
 
-Once Pax opens, `--plan` starts the agent in Plan Mode and restores it on `/new`. You can also toggle it during a turn. The guard blocks new calls to `http_request`, `http_request_batch`, `download_asset`, `run_check`, `save_report` and `web_search`. Evidence reads, local analysis, skills and planning remain available. The guard keeps those six tools blocked if activation fails.
+Once Pax opens, `--plan` starts the agent in Plan Mode and restores it on `/new`. While Plan Mode is active, the guard blocks `http_request`, `http_request_batch`, `download_asset`, `run_check`, `save_report` and `web_search`. When you toggle Plan Mode on mid-turn before it is bound for the conversation, those six tools ask for your approval for the rest of that turn and full Plan Mode starts on the next prompt. Evidence reads, local analysis, skills and planning remain available. The guard keeps those six tools blocked if activation fails.
 
 On an interactive terminal, `exit_plan_mode` lets you approve the plan or request revisions. Approval restores the ordinary permission checks. Writes still pass through the write gate. Credentialed requests require approval every time. Headless sessions cannot approve a plan. Use `/plan off` for an immediate record of a skipped approval in `/journey`. The plugin detects Shift+Tab changes on the next turn, so [quitting immediately can leave a gap](https://github.com/mdfranz/partex/issues/426#issuecomment-8073263739).
 
@@ -264,7 +264,7 @@ Slash commands are intercepted by the Pax terminal host and never exposed to the
 | `/cred [set NAME \| list \| clear NAME]` | `agent` | Holds a credential in memory, typed at a hidden prompt. The agent uses it as `{{cred:NAME}}`; every such request waits for approval. `partex.sh` also loads exported `PARTEX_CRED_*` variables. |
 | `/cred otp [NAME]` | `agent` | Enter a single-use code at the hidden prompt. The default name is `PARTEX_CRED_OTP`. Keep the value out of chat and the command line. |
 | `/budget [N \| +N \| unlimited]` | `agent` | Shows the request budget, or stages a new `max_requests`; takes effect only after `/budget confirm`. Requests already used still count. The last confirmed ceiling also limits later `partex verify` replays of the run. |
-| `/plan [on\|off\|status]` or Shift+Tab | `agent` | Inspect or toggle [Plan Mode](#plan-mode-and-startup-traffic). The guard applies to new tool calls immediately. |
+| `/plan [on\|off\|status]` or Shift+Tab | `agent` | Inspect or toggle [Plan Mode](#plan-mode-and-startup-traffic). Mid-turn, target, check, report-write and search calls ask you first; full Plan Mode starts on the next prompt. |
 | `/report [path]` | `agent` | Writes a secret-redacted Markdown report of the active run to disk. |
 | `/secrets [path]` | `agent` | Writes captured secret values to a mode-`0600` file on disk without echoing them to chat. |
 

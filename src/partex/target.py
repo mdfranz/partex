@@ -34,6 +34,7 @@ import hashlib
 import importlib.metadata
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -42,6 +43,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import parse_qsl, quote, quote_plus, unquote, urljoin, urlsplit
@@ -80,6 +82,7 @@ from partex.scope import check_url, normalize_host, parse_scoped_url, validate_s
 from partex.telemetry import suppress_unconfigured_warning
 
 type Resolver = Callable[[str], str]
+type BudgetPool = Literal['subagent', 'verification_reserve']
 
 CaptureCallback = Callable[[HttpEvidence], Awaitable[None]]
 ArtifactCallback = Callable[[ArtifactEvidence], Awaitable[None]]
@@ -190,6 +193,84 @@ class TokenBucket:
             await self._sleep(wait)
 
 
+def _validate_reserve_ratio(reserve_ratio: float) -> Decimal:
+    """Validate ``reserve_ratio`` in ``[0.0, 1.0)`` and convert via string for exact decimal floor math."""
+    if isinstance(reserve_ratio, bool) or not math.isfinite(reserve_ratio) or not (0.0 <= reserve_ratio < 1.0):
+        raise ValueError(f'reserve_ratio must be in [0.0, 1.0), got {reserve_ratio!r}')
+    return Decimal(str(reserve_ratio))
+
+
+def subagent_pool_ceiling(max_requests: int, reserve_ratio: float = 0.10) -> int:
+    """Return ``floor(max_requests * (1 - reserve_ratio))`` without float rounding drift (#443)."""
+    if max_requests <= 0:
+        return 0
+    ratio = _validate_reserve_ratio(reserve_ratio)
+    return int((Decimal(max_requests) * (Decimal(1) - ratio)).to_integral_value(rounding=ROUND_FLOOR))
+
+
+class SubBudget:
+    """Per-task sub-budget slice bound to a parent :class:`RequestBudget` and one of the two pools (#443).
+
+    Reservations against a :class:`SubBudget` are checked and recorded under the parent budget's single lock
+    together with the assigned pool (``'subagent'`` 90% ceiling vs. ``'verification_reserve'`` 10% reserve)
+    and the overall engagement ``max_requests`` ceiling.
+    """
+
+    def __init__(
+        self,
+        parent: RequestBudget,
+        *,
+        max_requests: int,
+        pool: BudgetPool = 'subagent',
+        reserve_ratio: float = 0.10,
+        task_id: str | None = None,
+        subagent: str | None = None,
+    ) -> None:
+        if isinstance(max_requests, bool) or max_requests < 0:
+            raise ValueError('sub-budget max_requests must be 0 or more')
+        if pool not in ('subagent', 'verification_reserve'):
+            raise ValueError(f'unknown budget pool {pool!r}')
+        _validate_reserve_ratio(reserve_ratio)
+        self._parent = parent
+        self.max_requests = max_requests
+        self.pool: BudgetPool = pool
+        self.reserve_ratio = reserve_ratio
+        self.task_id = task_id
+        self.subagent = subagent
+        self._reserved = 0
+        self._sent = 0
+
+    @property
+    def requests_reserved(self) -> int:
+        """Request slots currently reserved under this task slice."""
+        return self._reserved
+
+    @property
+    def requests_spent(self) -> int:
+        """Requests successfully sent under this task slice."""
+        return self._sent
+
+    @property
+    def requests_remaining(self) -> int:
+        """Request slots remaining in this task's own ``max_requests`` slice."""
+        return max(0, self.max_requests - self._reserved)
+
+    @property
+    def pool_ceiling(self) -> int | None:
+        """Current effective ceiling of this slice's assigned pool, or ``None`` when unlimited."""
+        return self._parent.pool_ceiling(self.pool, reserve_ratio=self.reserve_ratio)
+
+    @property
+    def pool_remaining(self) -> int | None:
+        """Current remaining slots in this slice's assigned pool, or ``None`` when unlimited."""
+        return self._parent.pool_remaining(self.pool, reserve_ratio=self.reserve_ratio)
+
+    def _label(self) -> str:
+        if self.subagent and self.task_id:
+            return f'{self.subagent}/{self.task_id}'
+        return self.subagent or self.task_id or 'subtask'
+
+
 class RequestBudget:
     """Engagement-wide request budget: run counter + rate bucket (§4.2 rule 5).
 
@@ -207,7 +288,13 @@ class RequestBudget:
         self._remaining: int | None = max_requests or None  # None: unlimited (``max_requests == 0``)
         self._writes_remaining = max_write_requests
         self._writes_sent = 0
+        self._writes_passed_bucket = 0
         self._reserved = 0
+        self._passed_bucket = 0
+        self._subagent_reserved = 0
+        self._subagent_passed_bucket = 0
+        self._verification_reserve_reserved = 0
+        self._verification_reserve_passed_bucket = 0
         self._sent = 0
         self._lock = anyio.Lock()
         self._bucket = TokenBucket(float(max_rps))
@@ -228,6 +315,16 @@ class RequestBudget:
         return self._remaining
 
     @property
+    def subagent_requests_reserved(self) -> int:
+        """Request slots reserved across all ``pool='subagent'`` task slices (#443)."""
+        return self._subagent_reserved
+
+    @property
+    def verification_reserve_requests_reserved(self) -> int:
+        """Request slots reserved across all ``pool='verification_reserve'`` task slices (#443)."""
+        return self._verification_reserve_reserved
+
+    @property
     def writes_remaining(self) -> int:
         """State-changing request slots not yet reserved (``max_write_requests``, #65)."""
         return self._writes_remaining
@@ -236,6 +333,50 @@ class RequestBudget:
     def writes_spent(self) -> int:
         """State-changing request slots already reserved (#306): a ceiling change never rewrites history."""
         return self._writes_sent
+
+    def subbudget(
+        self,
+        *,
+        max_requests: int,
+        pool: BudgetPool = 'subagent',
+        reserve_ratio: float = 0.10,
+        task_id: str | None = None,
+        subagent: str | None = None,
+    ) -> SubBudget:
+        """Create a task-scoped :class:`SubBudget` bound to *pool* on this budget (#443)."""
+        return SubBudget(
+            self,
+            max_requests=max_requests,
+            pool=pool,
+            reserve_ratio=reserve_ratio,
+            task_id=task_id,
+            subagent=subagent,
+        )
+
+    def pool_ceiling(self, pool: BudgetPool, *, reserve_ratio: float = 0.10) -> int | None:
+        """Return the effective ceiling for *pool* at the current ``max_requests``, or ``None`` when unlimited."""
+        if pool not in ('subagent', 'verification_reserve'):
+            raise ValueError(f'unknown budget pool {pool!r}')
+        _validate_reserve_ratio(reserve_ratio)
+        if self.max_requests == 0:
+            return None
+        sub_cap = subagent_pool_ceiling(self.max_requests, reserve_ratio)
+        return sub_cap if pool == 'subagent' else self.max_requests - sub_cap
+
+    def pool_remaining(self, pool: BudgetPool, *, reserve_ratio: float = 0.10) -> int | None:
+        """Return remaining slots available to *pool* at the current ``max_requests``, or ``None`` when unlimited."""
+        if pool not in ('subagent', 'verification_reserve'):
+            raise ValueError(f'unknown budget pool {pool!r}')
+        _validate_reserve_ratio(reserve_ratio)
+        if self.max_requests == 0:
+            return None
+        sub_cap = subagent_pool_ceiling(self.max_requests, reserve_ratio)
+        overall_rem = max(0, self.max_requests - self._reserved)
+        if pool == 'subagent':
+            non_reserve_used = self._reserved - self._verification_reserve_reserved
+            return min(overall_rem, max(0, sub_cap - non_reserve_used))
+        res_cap = self.max_requests - sub_cap
+        return min(overall_rem, max(0, res_cap - self._verification_reserve_reserved))
 
     def set_write_ceiling(self, ceiling: int) -> None:
         """Set a new ``max_write_requests`` ceiling (#306); spent slots are kept, not refunded.
@@ -260,33 +401,167 @@ class RequestBudget:
         self.max_requests = ceiling
         self._remaining = max(0, ceiling - self._reserved) if ceiling else None
 
-    def record_send(self) -> None:
+    def record_send(self, *, subbudget: SubBudget | None = None) -> None:
         """Record one completed send (called by the client after the response lands)."""
         self._sent += 1
+        if subbudget is not None:
+            subbudget._sent += 1
 
-    async def acquire(self, *, write: bool = False) -> None:
-        """Reserve one request slot (and, for a *write*, one write slot) and pace it, or raise :class:`BudgetExhausted`.
+    def _release_locked(
+        self,
+        *,
+        write: bool = False,
+        subbudget: SubBudget | None = None,
+        passed_bucket: bool = False,
+    ) -> None:
+        self._reserved -= 1
+        if passed_bucket:
+            self._passed_bucket -= 1
+        self._remaining = max(0, self.max_requests - self._reserved) if self.max_requests else None
+        if write:
+            self._writes_sent -= 1
+            if passed_bucket:
+                self._writes_passed_bucket -= 1
+            self._writes_remaining = max(0, self.max_write_requests - self._writes_sent)
+        if subbudget is not None:
+            subbudget._reserved -= 1
+            if subbudget.pool == 'subagent':
+                self._subagent_reserved -= 1
+                if passed_bucket:
+                    self._subagent_passed_bucket -= 1
+            else:
+                self._verification_reserve_reserved -= 1
+                if passed_bucket:
+                    self._verification_reserve_passed_bucket -= 1
 
-        Both counters are checked and taken under one lock, so concurrent calls cannot overrun either budget.
+    async def release(self, *, write: bool = False, subbudget: SubBudget | None = None) -> None:
+        """Release a completed reservation when a post-wait scope check refuses before touching DNS or the wire."""
+        async with self._lock:
+            if subbudget is not None and subbudget._parent is not self:
+                raise ValueError('sub-budget belongs to a different RequestBudget')
+            self._release_locked(write=write, subbudget=subbudget, passed_bucket=True)
+
+    def _raise_pool_or_budget_exhausted(self, subbudget: SubBudget | None, *, kind: str) -> BudgetExhausted:
+        if subbudget is not None and kind == 'task':
+            return BudgetExhausted(
+                f'task max_requests slice ({subbudget.max_requests}) exhausted for {subbudget._label()}; '
+                f'{subbudget._sent} requests were sent',
+                rule_code='budget-exhausted',
+            )
+        if subbudget is not None and kind == 'subagent':
+            sub_cap = subagent_pool_ceiling(self.max_requests, subbudget.reserve_ratio)
+            res_cap = self.max_requests - sub_cap
+            pct = round((1.0 - subbudget.reserve_ratio) * 100)
+            return BudgetExhausted(
+                f'subagent pool ({pct}% ceiling: {sub_cap} of {self.max_requests} max_requests) exhausted; '
+                f'{res_cap} reserved for verification_reserve',
+                rule_code='budget-exhausted',
+            )
+        if subbudget is not None and kind == 'verification_reserve':
+            sub_cap = subagent_pool_ceiling(self.max_requests, subbudget.reserve_ratio)
+            res_cap = self.max_requests - sub_cap
+            pct = round(subbudget.reserve_ratio * 100)
+            return BudgetExhausted(
+                f'verification_reserve pool ({pct}% reserve: {res_cap} of {self.max_requests} max_requests) '
+                f'exhausted; {self._verification_reserve_reserved} reserve slots used',
+                rule_code='budget-exhausted',
+            )
+        if subbudget is not None and subbudget.pool == 'verification_reserve':
+            return BudgetExhausted(
+                f'verification_reserve pool unavailable because max_requests budget ({self.max_requests}) '
+                f'is exhausted; {self._sent} requests were sent',
+                rule_code='budget-exhausted',
+            )
+        return BudgetExhausted(
+            f'max_requests budget ({self.max_requests}) exhausted; {self._sent} requests were sent',
+            rule_code='budget-exhausted',
+        )
+
+    def _check_can_acquire_locked(self, *, write: bool, subbudget: SubBudget | None) -> None:
+        if subbudget is not None:
+            if subbudget._parent is not self:
+                raise ValueError('sub-budget belongs to a different RequestBudget')
+            if subbudget._reserved >= subbudget.max_requests:
+                raise self._raise_pool_or_budget_exhausted(subbudget, kind='task')
+            if self.max_requests > 0:
+                sub_cap = subagent_pool_ceiling(self.max_requests, subbudget.reserve_ratio)
+                res_cap = self.max_requests - sub_cap
+                if subbudget.pool == 'subagent':
+                    non_reserve_used = self._reserved - self._verification_reserve_reserved
+                    if non_reserve_used >= sub_cap:
+                        raise self._raise_pool_or_budget_exhausted(subbudget, kind='subagent')
+                elif self._verification_reserve_reserved >= res_cap:
+                    raise self._raise_pool_or_budget_exhausted(subbudget, kind='verification_reserve')
+        if self._remaining is not None and self._remaining <= 0:
+            raise self._raise_pool_or_budget_exhausted(subbudget, kind='overall')
+        if write and self._writes_remaining <= 0:
+            raise BudgetExhausted(
+                f'max_write_requests budget ({self.max_write_requests}) exhausted; {self._writes_sent} were sent',
+                rule_code='write-budget-exhausted',
+            )
+
+    def _check_post_bucket_ceiling_locked(self, *, write: bool, subbudget: SubBudget | None) -> None:
+        """Re-check ceilings after rate-limiter sleep in case live ``/budget`` or ``/method`` lowered them."""
+        if self.max_requests > 0:
+            if subbudget is not None:
+                sub_cap = subagent_pool_ceiling(self.max_requests, subbudget.reserve_ratio)
+                res_cap = self.max_requests - sub_cap
+                if subbudget.pool == 'subagent':
+                    non_reserve_passed = self._passed_bucket - self._verification_reserve_passed_bucket
+                    if non_reserve_passed >= sub_cap:
+                        raise self._raise_pool_or_budget_exhausted(subbudget, kind='subagent')
+                elif self._verification_reserve_passed_bucket >= res_cap:
+                    raise self._raise_pool_or_budget_exhausted(subbudget, kind='verification_reserve')
+            if self._passed_bucket >= self.max_requests:
+                raise self._raise_pool_or_budget_exhausted(subbudget, kind='overall')
+        if write and self._writes_passed_bucket >= self.max_write_requests:
+            raise BudgetExhausted(
+                f'max_write_requests budget ({self.max_write_requests}) exhausted; {self._writes_sent} were sent',
+                rule_code='write-budget-exhausted',
+            )
+
+    async def acquire(self, *, write: bool = False, subbudget: SubBudget | None = None) -> None:
+        """Reserve one request slot (plus optional *write* and *subbudget*/*pool* slots) and pace it.
+
+        All counters are checked and taken atomically under one lock, so concurrent calls cannot overrun the
+        per-task slice, the 90% ``'subagent'`` ceiling, the 10% ``'verification_reserve'`` pool, or overall
+        ``max_requests`` / ``max_write_requests``.
         """
         async with self._lock:
-            if self._remaining is not None and self._remaining <= 0:
-                raise BudgetExhausted(
-                    f'max_requests budget ({self.max_requests}) exhausted; {self._sent} requests were sent',
-                    rule_code='budget-exhausted',
-                )
-            if write and self._writes_remaining <= 0:
-                raise BudgetExhausted(
-                    f'max_write_requests budget ({self.max_write_requests}) exhausted; {self._writes_sent} were sent',
-                    rule_code='write-budget-exhausted',
-                )
+            self._check_can_acquire_locked(write=write, subbudget=subbudget)
             self._reserved += 1
             if self._remaining is not None:
                 self._remaining -= 1
             if write:
                 self._writes_remaining -= 1
                 self._writes_sent += 1
-        await self._bucket.acquire()
+            if subbudget is not None:
+                subbudget._reserved += 1
+                if subbudget.pool == 'subagent':
+                    self._subagent_reserved += 1
+                else:
+                    self._verification_reserve_reserved += 1
+        try:
+            await self._bucket.acquire()
+        except BaseException:
+            with anyio.CancelScope(shield=True):
+                async with self._lock:
+                    self._release_locked(write=write, subbudget=subbudget, passed_bucket=False)
+            raise
+        async with self._lock:
+            try:
+                self._check_post_bucket_ceiling_locked(write=write, subbudget=subbudget)
+            except BudgetExhausted:
+                self._release_locked(write=write, subbudget=subbudget, passed_bucket=False)
+                raise
+            self._passed_bucket += 1
+            if write:
+                self._writes_passed_bucket += 1
+            if subbudget is not None:
+                if subbudget.pool == 'subagent':
+                    self._subagent_passed_bucket += 1
+                else:
+                    self._verification_reserve_passed_bucket += 1
 
 
 class _PinnedTransport(httpx2.AsyncHTTPTransport):
@@ -669,6 +944,7 @@ class ScopedHttpClient:
         body: str | None = None,
         substitute: bool = False,
         credential_revisions: Mapping[str, object] | None = None,
+        subbudget: SubBudget | None = None,
     ) -> HttpEvidence:
         """Send one request through the scope gate and return captured evidence.
 
@@ -720,7 +996,23 @@ class ScopedHttpClient:
                     ('Cookie', merged or ''),
                     *wire_headers[cookie_index + 1 :],
                 ]
-            await self._budget.acquire(write=verb not in SAFE_METHODS)  # rule 5, plus the write budget
+            scope_before = self._engagement.scope
+            is_write = verb not in SAFE_METHODS
+            await self._budget.acquire(write=is_write, subbudget=subbudget)  # rule 5, plus write & sub-budget pools
+            if self._engagement.scope is not scope_before:
+                try:
+                    check_url(self._engagement.scope, url)
+                    if verb not in self._engagement.scope.allowed_methods:
+                        raise ScopeViolation(
+                            f'method {verb} is not in the engagement allowed_methods '
+                            f'({", ".join(self._engagement.scope.allowed_methods)})',
+                            rule_code='scope-invalid',
+                            kind='method',
+                        )
+                except BaseException:
+                    with anyio.CancelScope(shield=True):
+                        await self._budget.release(write=is_write, subbudget=subbudget)
+                    raise
             await self._pin_host(url)  # rule 2: resolve once per run
             # build_request (not a bare httpx2.Request) so the client cookie jar and
             # default headers merge into the outbound request — `send()` transmits a
@@ -764,7 +1056,7 @@ class ScopedHttpClient:
                 # ``from None``: the exception holds the substituted request.
                 raise PartexError(f'request to {url} failed: {scrub_secrets(str(exc), self._secrets)}') from None
             event.stage = 'capture'
-            self._budget.record_send()
+            self._budget.record_send(subbudget=subbudget)
             if uses_credential:  # #372: count what was sent; the status says whether the target accepted the credential
                 self._credentialed_requests += 1
                 if response.status_code in (401, 403):
@@ -813,6 +1105,7 @@ class ScopedHttpClient:
         dest_dir: Path,
         headers: HeaderInput | None = None,
         max_bytes: int = DEFAULT_MAX_ASSET_BYTES,
+        subbudget: SubBudget | None = None,
     ) -> ArtifactEvidence:
         """Stream a scoped GET-only asset (e.g. full JS bundle) to *dest_dir* up to *max_bytes*.
 
@@ -824,7 +1117,15 @@ class ScopedHttpClient:
             check_url(self._engagement.scope, url)
             if max_bytes <= 0:
                 raise PartexError(f'max_bytes must be positive, got {max_bytes}')
-            await self._budget.acquire()
+            scope_before = self._engagement.scope
+            await self._budget.acquire(subbudget=subbudget)
+            if self._engagement.scope is not scope_before:
+                try:
+                    check_url(self._engagement.scope, url)
+                except BaseException:
+                    with anyio.CancelScope(shield=True):
+                        await self._budget.release(subbudget=subbudget)
+                    raise
             await self._pin_host(url)
             header_list = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
             http_request = self._client.build_request('GET', url, headers=header_list or None)
@@ -837,7 +1138,7 @@ class ScopedHttpClient:
                 response = await self._client.send(http_request, follow_redirects=False, stream=True)
                 event.stage = 'capture'
                 event.span.set_attribute('status_code', response.status_code)
-                self._budget.record_send()
+                self._budget.record_send(subbudget=subbudget)
                 sent = True
                 try:
                     if not 200 <= response.status_code < 300:

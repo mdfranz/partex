@@ -6,9 +6,12 @@ Minimal rules for every agent (human-run or autonomous) working in this repo. It
 
 Several agents work in parallel, often on different machines. Before starting:
 
-1. Check `git status --short --branch` and `git worktree list`. Update `main` with
-   `git pull --ff-only` in a clean checkout, or fetch `origin/main` and branch from it in a
-   separate worktree if the current checkout has other work.
+1. Check `git status --short --branch` and `git worktree list`. Fetch `origin/main` and prune
+   stale local worktrees before creating a new one: remove clean worktrees whose branch or PR is
+   already merged or closed (`git worktree remove <path>` and `git worktree prune`), leaving
+   dirty, unmerged, or actively used worktrees untouched. Update `main` with `git pull --ff-only`
+   in a clean checkout, or branch from `origin/main` in a separate worktree if the current checkout
+   has other work.
 2. Read the issue, its comments, and its **blocked by** links
    (`gh api repos/mdfranz/partex/issues/<n>/dependencies/blocked_by`). Don't start a blocked issue.
 3. Check assignees, recent issue comments, open PRs and their bodies, and remote branches
@@ -30,8 +33,14 @@ While working:
   tests do not cover.
 - After an interrupted session or handoff, confirm the branch, working diff, and issue or PR state
   before resuming. Check which verification commands completed and rerun any whose result is uncertain.
-- Comment on the issue when you are blocked, when scope changes, or when you find a plan
-  contradiction. Ask there instead of guessing; don't silently redesign.
+- Comment on the issue (and on the PR, once one is open) when you are blocked, when scope
+  changes, or when you find a plan contradiction. Ask there instead of guessing; don't silently
+  redesign.
+- Keep both the PR and the linked issue updated so monitoring agents can track development and
+  review guidance: comment on the issue when you open a PR (linking it), and post a brief
+  cross-linked update on **both** the PR and the linked issue when posting or addressing review
+  guidance, pushing follow-up fixes, or handing off work (always with the agent identity header
+  below).
 - One issue = one branch `issue-<n>-<slug>` (a git worktree is fine) = one PR whose body says
   `Closes #<n>`. Never commit directly to `main`.
 - Exception: small, unrelated issues may share one branch (`issue-<n>-<m>-<slug>`) and one PR. Claim
@@ -39,7 +48,7 @@ While working:
   risky issues stay in their own PR.
 - Touch only the files the issue lists under **Owns**. If you must edit a shared file
   (`pyproject.toml`, `tests/conftest.py`, `cli.py`), keep the hunk minimal and say so in the PR.
-- Unassign yourself and comment if you stop before finishing.
+- Unassign yourself and comment on both the issue and any open PR if you stop before finishing.
 
 ## Agent identification on GitHub
 
@@ -57,7 +66,8 @@ Put the opening agent's header at the top of the PR body, above `Closes #<n>` wh
 This applies to draft PRs and PRs without linked issues. For each claimed issue, link to its claim
 comment in the PR body. After opening a PR or editing its body, use
 `gh pr view <n> --json body --jq .body` to verify the published header and claim links.
-For a handoff, post a PR comment with your own header and keep the opening agent's header in the body.
+For a handoff, post a comment with your own header on both the PR and the linked issue, and keep
+the opening agent's header in the PR body.
 If it is missing, ask the opening agent to add it.
 
 ## Environment
@@ -84,6 +94,8 @@ If it is missing, ask the opening agent to add it.
 
 - `uv run ruff check`, `uv run ruff format --check`, `uv run ty check`, `uv run pytest` all green.
 - Issue acceptance checklist ticked; PR description lists anything skipped.
+- Linked issue has a comment pointing to the PR, and review guidance or final status updates are
+  reflected on both the PR and the issue.
 
 ## Non-negotiables
 
@@ -103,3 +115,7 @@ If it is missing, ask the opening agent to add it.
 - If SSH push/fetch fails, use the gh credential helper over HTTPS:
   `git -c credential.helper= -c credential.helper='!gh auth git-credential' push https://github.com/mdfranz/partex.git <branch>`
 - When creating issues do not include sensitive data including infrastructure details or other findings that could be used to infer what was being tested
+- Prune finished worktrees when taking on a new task or after a PR merges (`git worktree remove <path> && git worktree prune`).
+  Each worktree carries its own `.venv` (~430 MB), and `/tmp` is often RAM-backed `tmpfs` on Linux
+  hosts; check `git -C <path> status --short`, merge/PR status, and running processes first so you
+  never remove dirty, unmerged, or in-use worktrees.
