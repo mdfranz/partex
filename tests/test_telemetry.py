@@ -746,3 +746,156 @@ async def test_dual_sink_live_session_redacts_credentials_preserves_run_code_obj
     assert 'DECISION_BODY_SENTINEL_882' not in raw_local
     assert 'SEARCH_BODY_SENTINEL_991' not in raw_local
     assert not any('httpx' in s['name'].lower() for s in local_spans)
+
+
+async def test_run_test_and_run_verification_bind_and_reset_session_secrets_for_local_jsonl(
+    target_server: Any,
+    tmp_path: Path,
+    tmp_store: RunStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #461 review: run_test and run_verification bind engagement + role secrets for local JSONL and reset cleanly."""
+    from collections.abc import Sequence
+    from urllib.parse import quote_plus
+
+    from partex.engine import run_test
+    from partex.models import Evidence, Finding, FindingDraft, HttpEvidence, VerificationRecipe, VerificationRequest
+    from partex.telemetry import session_secrets
+    from partex.verify import run_verification
+
+    cred_secret = 'test-cred-secret/alpha 1'
+    role_secret = 'role-admin-secret "beta"'
+    monkeypatch.setenv('PARTEX_CRED_MAIN', cred_secret)
+    monkeypatch.setenv('PARTEX_CRED_ADMIN', role_secret)
+
+    eng_dir = tmp_path / 'engagement'
+    eng_dir.mkdir()
+    (eng_dir / 'engagement.json').write_text(
+        json.dumps(
+            {
+                'schema_version': 1,
+                'target': {'name': 'fixture', 'base_url': target_server.base_url + '/'},
+                'scope': {
+                    'hosts': ['127.0.0.1'],
+                    'path_prefixes': ['/'],
+                    'ports': [target_server.port],
+                    'max_rps': 64,
+                    'max_requests': 50,
+                },
+                'authorization': {'attestation': 'loopback fixture', 'operator': 'test'},
+                'credentials': {'main': 'PARTEX_CRED_MAIN'},
+                'roles': {'admin': 'PARTEX_CRED_ADMIN'},
+            }
+        ),
+        encoding='utf-8',
+    )
+
+    class _ActiveSpanCheck:
+        check_id = 'fixture-active-span'
+        version = '0.1'
+
+        def applies_to(self, evidence: Sequence[Evidence]) -> bool:
+            return bool(evidence)
+
+        async def probe(self, evidence: Sequence[Evidence], client: Any) -> list[FindingDraft]:
+            with logfire.span(
+                'active.probe {note}',
+                note=f'Authorization: Bearer {quote_plus(cred_secret)}',
+            ):
+                pass
+            ev = await client.request('GET', f'{target_server.base_url}/status')
+            return [
+                FindingDraft(
+                    check_id=self.check_id,
+                    check_version=self.version,
+                    severity='low',
+                    subject='route:/status',
+                    title='Fixture status finding',
+                    description='Observed /status',
+                    evidence_ids=[ev.id],
+                    remediation='None',
+                )
+            ]
+
+        def verify_recipe(self, finding: Finding, evidence: Sequence[HttpEvidence]) -> VerificationRecipe:
+            return VerificationRecipe(
+                description='Replay /status',
+                requests=[VerificationRequest(method='GET', path='/status')],
+            )
+
+        def verify_match(self, finding: Finding, original: HttpEvidence, replay: HttpEvidence) -> bool:
+            with logfire.span(
+                'verify.match {note}',
+                note=f'Cookie: sid=<redacted>; role={json.dumps(role_secret)[1:-1]}',
+            ):
+                pass
+            return replay.http.response.status_code == original.http.response.status_code
+
+    class _PassiveSpanCheck:
+        check_id = 'fixture-passive-span'
+        version = '0.1'
+
+        def applies_to(self, evidence: Sequence[Evidence]) -> bool:
+            return bool(evidence)
+
+        def review(self, evidence: Sequence[Evidence]) -> list[FindingDraft]:
+            # Runs on an AnyIO worker thread: verify ContextVar propagation scrubs role_secret there too.
+            with logfire.span('passive.review', detail=f'password={role_secret}; SameSite=Lax'):
+                pass
+            return []
+
+    registry = {
+        _ActiveSpanCheck.check_id: _ActiveSpanCheck(),
+        _PassiveSpanCheck.check_id: _PassiveSpanCheck(),
+    }
+
+    local_path = tmp_path / 'non-session.jsonl'
+    configure_telemetry(log_path=local_path, remote=False, service_version='test')
+    try:
+        assert session_secrets() == ()
+        test_res = await run_test(
+            eng_dir,
+            tmp_store,
+            (_ActiveSpanCheck.check_id, _PassiveSpanCheck.check_id),
+            authorized=True,
+            registry=registry,
+        )
+        assert test_res.state == 'checks_complete'
+        assert session_secrets() == ()
+        assert len(test_res.findings) == 1
+
+        verify_res = await run_verification(
+            test_res.run_id,
+            test_res.findings[0].id,
+            tmp_store,
+            authorized=True,
+            registry=registry,
+        )
+        assert verify_res.verdict == 'confirmed'
+        assert session_secrets() == ()
+    finally:
+        logfire.configure(send_to_logfire=False, console=False)
+
+    raw_local = local_path.read_text(encoding='utf-8')
+    spans = [json.loads(line) for line in raw_local.splitlines()]
+
+    for forbidden in (
+        cred_secret,
+        quote_plus(cred_secret),
+        role_secret,
+        json.dumps(role_secret)[1:-1],
+        'test-cred-secret',
+        'role-admin-secret',
+    ):
+        assert forbidden not in raw_local
+
+    active_span = next(s for s in spans if s['name'] == 'active.probe {note}')
+    assert active_span['attributes']['note'] == f'Authorization: Bearer {REDACTED}'
+    assert active_span['attributes']['logfire.msg'] == f'active.probe Authorization: Bearer {REDACTED}'
+
+    passive_span = next(s for s in spans if s['name'] == 'passive.review')
+    assert passive_span['attributes']['detail'] == f'password={REDACTED}; SameSite=Lax'
+
+    verify_span = next(s for s in spans if s['name'] == 'verify.match {note}')
+    assert verify_span['attributes']['note'] == f'Cookie: sid=<redacted>; role={REDACTED}'
+    assert verify_span['attributes']['logfire.msg'] == f'verify.match Cookie: sid=<redacted>; role={REDACTED}'

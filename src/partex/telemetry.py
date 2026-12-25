@@ -389,11 +389,11 @@ def bind_session_secrets(supplier: SecretSupplier) -> Generator[None]:
 
 
 def session_secrets() -> tuple[str, ...]:
-    """Active and retired engagement secrets for the current live session, or ``()`` outside one (#413).
+    """Active and retired engagement secrets for the current live run, or ``()`` outside one (#413, #415).
 
-    Must be called synchronously on the session's context (for example in ``SpanProcessor.on_start`` /
-    ``on_end`` or a scrubbing callback), never from a background exporter/worker thread. Spans ending outside
-    ``live_session`` (including ``run_test``) also receive ``()``.
+    Bound during ``live_session``, ``run_test``, and ``run_verification``. Must be called synchronously on the
+    active execution context (for example in ``SpanProcessor.on_start`` / ``on_end`` or a scrubbing callback),
+    never from a background exporter/worker thread. Spans ending outside a bound live command receive ``()``.
     """
     supplier = _SESSION_SECRETS.get()
     if supplier is None:
