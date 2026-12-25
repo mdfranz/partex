@@ -12,6 +12,8 @@ Read-only lookups are recorded as trace spans (local JSONL log and opt-in Logfir
 """
 
 import json
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, cast
 
@@ -21,7 +23,7 @@ from pydantic_ai.framing import register_tag, wrap
 
 from .. import storage
 from ..ids import canonical_json
-from ..models import ArtifactEvidence, ConfigEvidence, Evidence, Finding, HttpEvidence, redact
+from ..models import ArtifactEvidence, ConfigEvidence, Evidence, Finding, HttpEvidence, redact, scrub_secrets
 from ..storage import RunReader, RunRecord, RunStore, StoreError, WebResearchRecord
 
 UNTRUSTED_TAG = register_tag('partex_untrusted_data')
@@ -33,7 +35,8 @@ type RunReads = RunReader | RunStore
 """Read access to the store: a ``mode=ro`` reader for ``chat``; the session's engine store for ``agent``."""
 
 type RunChoice = str
-"""``current``, ``previous`` (the ``--from`` run), or the ID (``run_…``) of an earlier run against the same target."""
+"""``current``, ``previous`` (the ``--from`` run), ``bundle`` (the imported capture's passive review), or the ID
+(``run_…``) of an earlier run against the same target."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +47,11 @@ class ReviewDeps:
     reader: RunReads
     previous_run_id: str | None = None
     """The run an ``agent`` session continues from (``--from``); ``None`` for ``chat``."""
+    bundle_run_id: str | None = None
+    """The passive review of the ``--bundle`` capture this session opened with (#433)."""
+    bundle_secrets: Callable[[], Sequence[str]] | None = None
+    """Engagement credential values to scrub from ``bundle`` reads: that run was captured outside partex, so
+    nothing scrubbed them on the way in. A callable, because ``/cred set`` adds values mid-session."""
 
 
 def _target_key(run: RunRecord) -> str | tuple[frozenset[str], frozenset[int]] | None:
@@ -69,6 +77,12 @@ async def _same_target_runs(deps: ReviewDeps) -> list[RunRecord]:
 async def _run_id(deps: ReviewDeps, run: RunChoice) -> str:
     if run == 'current':
         return deps.run_id
+    if run == 'bundle':
+        if deps.bundle_run_id is None:
+            raise ToolFailed("there is no imported bundle run in this session; use run='current' or call list_runs")
+        return deps.bundle_run_id
+    if run == deps.bundle_run_id:
+        return run
     if run == 'previous':
         if deps.previous_run_id is None:
             raise ToolFailed("there is no previous run in this session; use run='current' or call list_runs")
@@ -81,6 +95,48 @@ async def _run_id(deps: ReviewDeps, run: RunChoice) -> str:
 def frame_untrusted(kind: str, payload: Any) -> str:
     """Serialize *payload* and frame it as untrusted target-derived data."""
     return wrap(UNTRUSTED_TAG, json.dumps(payload, indent=2, sort_keys=True), kind=kind)
+
+
+def _frame_run(deps: ReviewDeps, run_id: str, kind: str, payload: Any) -> str:
+    """:func:`frame_untrusted`, also scrubbing engagement credentials from the imported bundle's run."""
+    if run_id != deps.bundle_run_id or deps.bundle_secrets is None:
+        return frame_untrusted(kind, payload)
+    secrets = tuple(deps.bundle_secrets())
+    if not secrets:
+        return frame_untrusted(kind, payload)
+
+    def _scrub(value: Any) -> Any:
+        if isinstance(value, str):
+            return scrub_secrets(value, secrets)
+        if isinstance(value, list):
+            return [_scrub(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(_scrub(item) for item in value)
+        if isinstance(value, dict):
+            return {k: _scrub(v) for k, v in value.items()}
+        return value
+
+    return frame_untrusted(kind, _scrub(payload))
+
+
+async def bundle_run_note(deps: ReviewDeps) -> str:
+    """Instruction text for a session with an imported bundle, or ``''``. Counts only: no target-derived text."""
+    run_id = deps.bundle_run_id
+    if run_id is None:
+        return ''
+    findings = Counter[str](finding.severity for finding in await deps.reader.findings(run_id))
+    coverage = Counter[str](entry.outcome for entry in await deps.reader.coverage(run_id))
+    evidence = len(await deps.reader.evidence(run_id))
+
+    def tally(counts: Counter[str]) -> str:
+        return ', '.join(f'{number} {name}' for name, number in sorted(counts.items())) or 'none'
+
+    return (
+        f"\nThe operator's imported capture was reviewed offline as run {run_id} (run='bundle' in the read tools): "
+        f'{evidence} captured exchanges; findings: {tally(findings)}; coverage entries: {tally(coverage)}. Include its '
+        'findings and coverage gaps when you summarize, and read what it already captured before fetching it again. '
+        'These observations come from the capture, not from live requests in this session.'
+    )
 
 
 def _finding_summary(finding: Finding) -> dict[str, Any]:
@@ -102,6 +158,10 @@ async def list_runs(ctx: RunContext[ReviewDeps]) -> str:
     findings and evidence. Runs against other targets are not listed.
     """
     runs = await _same_target_runs(ctx.deps)
+    bundle_id = ctx.deps.bundle_run_id
+    if bundle_id is not None:
+        # A passive run records no scope, so it never matches by target.
+        runs = [await ctx.deps.reader.get_run(bundle_id), *(run for run in runs if run.id != bundle_id)]
     return frame_untrusted(
         'runs',
         [
@@ -114,6 +174,7 @@ async def list_runs(ctx: RunContext[ReviewDeps]) -> str:
                 'findings': run.findings_count,
                 'requests_spent': run.requests_spent,
                 'current': run.id == ctx.deps.run_id,
+                **({'imported_bundle': True} if run.id == bundle_id else {}),
             }
             for run in runs
         ],
@@ -124,11 +185,12 @@ async def list_findings(ctx: RunContext[ReviewDeps], run: RunChoice = 'current')
     """List a run's findings: id, check, severity, subject, title, status, and evidence IDs.
 
     Args:
-        run: ``current`` (default), ``previous`` (the run an agent session continues from), or a run ID from
+        run: ``current`` (default), ``previous`` (the run an agent session continues from), ``bundle``, or a run ID from
             ``list_runs``.
     """
-    findings = await ctx.deps.reader.findings(await _run_id(ctx.deps, run))
-    return frame_untrusted('findings', [_finding_summary(finding) for finding in findings])
+    run_id = await _run_id(ctx.deps, run)
+    findings = await ctx.deps.reader.findings(run_id)
+    return _frame_run(ctx.deps, run_id, 'findings', [_finding_summary(finding) for finding in findings])
 
 
 def _evidence_summary(item: Evidence) -> dict[str, Any]:
@@ -164,10 +226,11 @@ async def list_coverage(ctx: RunContext[ReviewDeps], run: RunChoice = 'current')
     that area was not meaningfully tested (for example a catch-all route that never reached the error handler).
 
     Args:
-        run: ``current`` (default), ``previous``, or a run ID from ``list_runs``.
+        run: ``current`` (default), ``previous``, ``bundle``, or a run ID from ``list_runs``.
     """
-    entries = await ctx.deps.reader.coverage(await _run_id(ctx.deps, run))
-    return frame_untrusted('coverage', [entry.model_dump(mode='json') for entry in entries])
+    run_id = await _run_id(ctx.deps, run)
+    entries = await ctx.deps.reader.coverage(run_id)
+    return _frame_run(ctx.deps, run_id, 'coverage', [entry.model_dump(mode='json') for entry in entries])
 
 
 async def list_evidence(ctx: RunContext[ReviewDeps], run: RunChoice = 'current') -> str:
@@ -177,11 +240,12 @@ async def list_evidence(ctx: RunContext[ReviewDeps], run: RunChoice = 'current')
     lookup_evidence for one exchange in full.
 
     Args:
-        run: ``current`` (default), ``previous`` (the run an agent session continues from), or a run ID from
+        run: ``current`` (default), ``previous`` (the run an agent session continues from), ``bundle``, or a run ID from
             ``list_runs``.
     """
-    evidence = await ctx.deps.reader.evidence(await _run_id(ctx.deps, run))
-    return frame_untrusted('evidence_list', [_evidence_summary(item) for item in evidence])
+    run_id = await _run_id(ctx.deps, run)
+    evidence = await ctx.deps.reader.evidence(run_id)
+    return _frame_run(ctx.deps, run_id, 'evidence_list', [_evidence_summary(item) for item in evidence])
 
 
 async def get_finding(ctx: RunContext[ReviewDeps], finding_id: str, run: RunChoice = 'current') -> str:
@@ -189,13 +253,14 @@ async def get_finding(ctx: RunContext[ReviewDeps], finding_id: str, run: RunChoi
 
     Args:
         finding_id: A finding ID from ``list_findings`` (``fn_…``).
-        run: ``current`` (default), ``previous`` (the run an agent session continues from), or a run ID from
+        run: ``current`` (default), ``previous`` (the run an agent session continues from), ``bundle``, or a run ID from
             ``list_runs``.
     """
-    finding = await ctx.deps.reader.get_finding(await _run_id(ctx.deps, run), finding_id)
+    run_id = await _run_id(ctx.deps, run)
+    finding = await ctx.deps.reader.get_finding(run_id, finding_id)
     if finding is None:
         raise ToolFailed(f'no finding {finding_id!r} in this run; call list_findings for valid IDs')
-    return frame_untrusted('finding', finding.model_dump(mode='json'))
+    return _frame_run(ctx.deps, run_id, 'finding', finding.model_dump(mode='json'))
 
 
 async def lookup_evidence(ctx: RunContext[ReviewDeps], evidence_id: str, run: RunChoice = 'current') -> str:
@@ -203,13 +268,15 @@ async def lookup_evidence(ctx: RunContext[ReviewDeps], evidence_id: str, run: Ru
 
     Args:
         evidence_id: An evidence ID from ``list_evidence`` or a finding (``ev_…``).
-        run: ``current`` (default), ``previous`` (the run an agent session continues from), or a run ID from
+        run: ``current`` (default), ``previous`` (the run an agent session continues from), ``bundle``, or a run ID from
             ``list_runs``.
     """
-    evidence = await ctx.deps.reader.get_evidence(await _run_id(ctx.deps, run), evidence_id)
+    run_id = await _run_id(ctx.deps, run)
+    evidence = await ctx.deps.reader.get_evidence(run_id, evidence_id)
     if evidence is None:
         raise ToolFailed(f'no evidence {evidence_id!r} in this run; use evidence_ids from list_findings')
-    return frame_untrusted('evidence', json.loads(canonical_json(redact(evidence).model_dump(mode='json'))))
+    payload = json.loads(canonical_json(redact(evidence).model_dump(mode='json')))
+    return _frame_run(ctx.deps, run_id, 'evidence', payload)
 
 
 def _research_summary(entry: WebResearchRecord) -> dict[str, Any]:
@@ -231,7 +298,7 @@ async def list_research(ctx: RunContext[ReviewDeps], run: RunChoice = 'current')
     content from the public web, not evidence from the target: it never backs a finding.
 
     Args:
-        run: ``current`` (default), ``previous`` (the run an agent session continues from), or a run ID from
+        run: ``current`` (default), ``previous`` (the run an agent session continues from), ``bundle``, or a run ID from
             ``list_runs``.
     """
     entries = await ctx.deps.reader.web_research(await _run_id(ctx.deps, run))
@@ -245,7 +312,7 @@ async def lookup_research(ctx: RunContext[ReviewDeps], research_id: str, run: Ru
 
     Args:
         research_id: A research ID from ``list_research`` or a web_search result (``wr_…``).
-        run: ``current`` (default), ``previous`` (the run an agent session continues from), or a run ID from
+        run: ``current`` (default), ``previous`` (the run an agent session continues from), ``bundle``, or a run ID from
             ``list_runs``.
     """
     entry = await ctx.deps.reader.get_web_research(await _run_id(ctx.deps, run), research_id)
@@ -264,6 +331,8 @@ async def lookup_research(ctx: RunContext[ReviewDeps], research_id: str, run: Ru
 def _report_run_id(deps: ReviewDeps, run: str) -> str:
     if run in ('current', deps.run_id):
         return deps.run_id
+    if deps.bundle_run_id is not None and run in ('bundle', deps.bundle_run_id):
+        return deps.bundle_run_id
     if deps.previous_run_id is not None and run in ('previous', deps.previous_run_id):
         return deps.previous_run_id
     raise StoreError('use the current run or the run selected with --from', rule_code='report-run-refused')

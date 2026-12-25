@@ -29,6 +29,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai_harness.detect_loops import LoopNudgePart
 from rich.console import Console
 
+import partex.agent_adapter
 from partex import engine, target
 from partex.agent_adapter import CHAT_SETTINGS, TesterDeps, build_tester_agent, run_agent
 from partex.agent_adapter.approval import Decision, WriteGate
@@ -48,6 +49,7 @@ from partex.agent_adapter.tester import (
     _surface_context,
 )
 from partex.agent_adapter.tools import REVIEWER_TOOLS, ReviewDeps
+from partex.bundle import load_bundle
 from partex.credentials import DEFAULT_OTP_NAME, CredentialStore
 from partex.engine import LiveSession, LiveSessionRefused, live_session
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
@@ -2653,3 +2655,129 @@ async def test_run_code_can_query_the_seed_surface(tmp_store: RunStore, tmp_path
     out, sent = await run_snippets(tmp_store, tmp_path, target_app, ['print(await list_seed_surface())'])
     assert 'seed_surface' in out[0]
     assert sent == 0
+
+
+async def test_bundle_session_reviews_the_capture_offline_and_exposes_it(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#433: the capture gets its own passive run, readable as ``run='bundle'``, with credentials scrubbed."""
+    monkeypatch.setenv('PARTEX_CRED_TEST', 'bundle-echoed-password')
+    bundle = _write_bundle(tmp_path / 'bundle', 'seen bundle-echoed-password in the page')
+    seen: dict[str, Any] = {}
+
+    async def fake_chat(agent: Agent[TesterDeps, str], **kwargs: Any) -> None:
+        deps = kwargs['deps']
+        instructions: list[str] = []
+        script = scripted(
+            [
+                ('run_code', {'code': "print(await list_findings(run='bundle'))\nprint(await list_runs())"}),
+                ('run_code', {'code': "print(await list_evidence(run='bundle'))"}),
+                (
+                    'run_code',
+                    {'code': f"print(await lookup_evidence(evidence_id={seen['evidence_id']!r}, run='bundle'))"},
+                ),
+            ]
+        )
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            instructions.append(info.instructions or '')
+            return cast(ModelResponse, script.function(messages, info))  # ty: ignore[not-callable]
+
+        result = await agent.run('go', deps=deps, model=streaming(respond))
+        seen.update(deps=deps, instructions=instructions[0], returns=tool_returns(result.all_messages()))
+
+    seen['evidence_id'] = load_bundle(bundle).evidence[0].id
+    monkeypatch.setattr(partex.agent_adapter, 'chat', fake_chat)
+    db = tmp_path / 'agent.db'
+    directory = engagement(tmp_path, target_app)
+    settings = json.loads((directory / 'engagement.json').read_text())
+    settings['credentials'] = {'test': 'PARTEX_CRED_TEST'}
+    (directory / 'engagement.json').write_text(json.dumps(settings))
+    run_id = await run_agent(directory, db, TestModel(), authorized=True, checks=(), bundle=bundle, briefing=False)
+
+    bundle_run_id = seen['deps'].bundle_run_id
+    assert bundle_run_id and bundle_run_id != run_id
+    findings, evidence, exchange = (str(part.content) for part in seen['returns'])
+    assert '"imported_bundle": true' in findings
+    assert 'header-security' in findings
+    assert '/from-capture' in evidence and '/from-capture' in exchange
+    assert 'bundle-echoed-password' not in exchange and '<redacted>' in exchange
+    assert f"reviewed offline as run {bundle_run_id} (run='bundle'" in seen['instructions']
+    async with await RunStore.open(db) as store:
+        runs = await store.list_runs()
+        assert [run.id for run in runs] == [bundle_run_id, run_id]
+        assert runs[0].input_kind == 'bundle' and runs[0].requests_spent == 0
+    assert not [request for request in target_app.requests if 'from-capture' in str(request)]
+
+
+async def test_bundle_read_scrubs_credentials_before_json_framing(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A credential matching a JSON integer (e.g. ``200``) is redacted in strings without corrupting JSON."""
+    monkeypatch.setenv('PARTEX_CRED_PIN', '200')
+    bundle = _write_bundle(tmp_path / 'bundle', 'pin=200')
+    evidence_id = load_bundle(bundle).evidence[0].id
+    seen: dict[str, Any] = {}
+    snippet = f"""
+import json
+raw = await lookup_evidence(evidence_id={evidence_id!r}, run='bundle')
+parsed = json.loads(raw[raw.index('{{') : raw.rindex('}}') + 1])
+assert parsed['http']['response']['status_code'] == 200
+assert parsed['http']['response']['body'] == 'pin=<redacted>'
+print('bundle credential scrubbed')
+"""
+
+    async def fake_chat(agent: Agent[TesterDeps, str], **kwargs: Any) -> None:
+        script = scripted([('run_code', {'code': snippet})])
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return cast(ModelResponse, script.function(messages, info))  # ty: ignore[not-callable]
+
+        result = await agent.run('go', deps=kwargs['deps'], model=streaming(respond))
+        seen['returns'] = tool_returns(result.all_messages())
+
+    monkeypatch.setattr(partex.agent_adapter, 'chat', fake_chat)
+    directory = engagement(tmp_path, target_app)
+    settings = json.loads((directory / 'engagement.json').read_text())
+    settings['credentials'] = {'pin': 'PARTEX_CRED_PIN'}
+    (directory / 'engagement.json').write_text(json.dumps(settings))
+    await run_agent(
+        directory, tmp_path / 'agent.db', TestModel(), authorized=True, checks=(), bundle=bundle, briefing=False
+    )
+
+    assert 'bundle credential scrubbed' in str(seen['returns'][0].content)
+
+
+async def test_unauthorized_bundle_session_writes_no_passive_run(tmp_path: Path, target_app: Any) -> None:
+    db = tmp_path / 'agent.db'
+    with pytest.raises(LiveSessionRefused):
+        await run_agent(
+            engagement(tmp_path, target_app),
+            db,
+            TestModel(),
+            authorized=False,
+            bundle=_write_bundle(tmp_path / 'bundle', 'ok'),
+            briefing=False,
+        )
+    async with await RunStore.open(db) as store:
+        assert [run for run in await store.list_runs() if run.input_kind == 'bundle'] == []
+
+
+def _write_bundle(root: Path, body: str) -> Path:
+    """A one-exchange bundle whose HTML response lacks security headers."""
+    (root / 'evidence').mkdir(parents=True)
+    record = {
+        'kind': 'http_exchange',
+        'http': {
+            'request': {'method': 'GET', 'url': 'https://app.example.test/from-capture', 'headers': []},
+            'response': {'status_code': 200, 'headers': [['Content-Type', 'text/html']], 'body': body},
+        },
+    }
+    (root / 'evidence' / '0001.json').write_text(json.dumps(record))
+    manifest = {
+        'schema_version': 1,
+        'target': {'name': 'target', 'base_url': 'https://app.example.test'},
+        'evidence_files': ['evidence/0001.json'],
+    }
+    (root / 'bundle.json').write_text(json.dumps(manifest))
+    return root
