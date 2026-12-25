@@ -495,6 +495,16 @@ def test_bundle_recognises_an_uppercase_har_suffix(tmp_path: Path) -> None:
     assert f'import-har {har} --out ' in log
 
 
+def test_bundle_keep_static_is_forwarded_to_har_import(tmp_path: Path) -> None:
+    har = tmp_path / 'capture.har'
+    har.write_text('{}')
+    result, log = _seed_session(tmp_path, '-b', str(har), '--keep-static')
+    assert result.returncode == 0, result.stderr
+    imports = [line for line in log.splitlines() if ' import-har ' in line]
+    assert len(imports) == 1 and imports[0].endswith(' --keep-static')
+    assert all('--keep-static' not in line for line in log.splitlines() if ' agent ' in line)
+
+
 def test_bundle_limit_flag_overrides_environment_for_import_and_session(tmp_path: Path) -> None:
     har = tmp_path / 'capture.har'
     har.write_text('{}')
@@ -632,6 +642,7 @@ def test_partex_sh_help_mentions_the_bundle_flag() -> None:
     assert '-b, --bundle PATH' in proc.stdout
     assert 'PARTEX_BUNDLE' in proc.stdout
     assert '--max-evidence-files N' in proc.stdout
+    assert '--keep-static' in proc.stdout
 
 
 def test_partex_sh_loads_exported_credential_names_but_never_values(tmp_path: Path) -> None:

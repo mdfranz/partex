@@ -9,8 +9,8 @@ Two directions around the passive bundle format (:mod:`partex.bundle`):
   re-run the passive checks over them. ``secret_fields`` values are redacted by default;
   ``include_secrets=True`` opts back in (and warns).
 
-Both are pure functions of their inputs: the same HAR (and target) or the same stored evidence
-produce byte-identical bundles (PLAN §12) — files are written with the single canonical JSON
+The same HAR and import options or the same stored evidence produce byte-identical bundles
+(PLAN §12) — files are written with the single canonical JSON
 encoding and evidence IDs are content-derived. Import and export never open a socket and never
 read the engagement file back: everything is derived from the run's stored evidence and scope
 snapshot (a live run's engagement path may already be gone, e.g. a script's temp dir).
@@ -72,6 +72,45 @@ _RAW_CREDENTIAL_PAIR_RE = re.compile(
 )
 _BINARY_MIME_PREFIXES = ('image/', 'audio/', 'video/')
 _BINARY_MIMES = frozenset({'application/octet-stream', 'application/pdf', 'application/zip', 'application/gzip'})
+_STATIC_MIME_PREFIXES = (*_BINARY_MIME_PREFIXES, 'font/', 'application/font-', 'application/x-font-')
+_STATIC_SUFFIXES = (
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.gif',
+    '.webp',
+    '.ico',
+    '.woff',
+    '.woff2',
+    '.ttf',
+    '.eot',
+    '.avif',
+    '.bmp',
+    '.otf',
+    '.mp3',
+    '.mp4',
+    '.ogg',
+    '.wav',
+    '.webm',
+)
+_RETAINED_SUFFIXES = (
+    '.html',
+    '.htm',
+    '.json',
+    '.xml',
+    '.graphql',
+    '.gql',
+    '.js',
+    '.mjs',
+    '.cjs',
+    '.map',
+    '.yaml',
+    '.yml',
+    '.svg',
+)
+_RETAINED_MIME_RE = re.compile(
+    r'(?:^|[+./-])(?:html|json|xml|graphql|javascript|ecmascript|yaml|openapi|sourcemap|source-map)(?:$|[+.-])'
+)
 _TEXT_PART_KINDS = ('text/', 'json', 'xml', 'javascript', 'x-www-form-urlencoded')
 _OVERSIZE_REASONS = frozenset({'oversize_url', 'too_many_headers'})
 
@@ -95,7 +134,7 @@ class ImportResult:
     duplicates: int
     """Entries skipped as byte-identical to an earlier one (the loader would dedup them anyway)."""
     dropped_reasons: dict[str, int] = field(default_factory=dict[str, int])
-    """Per-reason counts of in-scope entries dropped before bundle writing (caps and malformed fields)."""
+    """Per-reason counts of entries filtered or rejected before bundle writing."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -446,10 +485,45 @@ def _secret_fields(exchange: HttpExchange) -> list[str]:
     return paths
 
 
-def _entry_to_exchange(entry: dict[str, Any]) -> tuple[HttpExchange | None, str | None]:
+def _static_drop_reason(url: str, status: int, headers: Headers, response: dict[str, Any]) -> str | None:
+    if status >= 400 or any(name.lower() == 'set-cookie' for name, _ in headers):
+        return None
+    if status != 304 and not 200 <= status < 300:
+        return None
+
+    raw_content = response.get('content')
+    content = cast(dict[str, Any], raw_content) if isinstance(raw_content, dict) else {}
+    text = content.get('text')
+    has_exported_body = isinstance(text, str) and bool(text)
+
+    mimes = [value for name, value in headers if name.lower() == 'content-type']
+    mime = content.get('mimeType')
+    if isinstance(mime, str):
+        mimes.append(mime)
+    media_types = [value.partition(';')[0].strip().lower() for value in mimes]
+    path = urllib.parse.unquote(urllib.parse.urlsplit(url).path).lower()
+    if path.endswith(_RETAINED_SUFFIXES) or any(_RETAINED_MIME_RE.search(mime) for mime in media_types):
+        return None
+    if not (path.endswith(_STATIC_SUFFIXES) or any(mime.startswith(_STATIC_MIME_PREFIXES) for mime in media_types)):
+        return None
+    if status == 304:
+        # A Content-Length header can describe the cached representation rather than the transferred body.
+        body_size = response.get('bodySize')
+        if not has_exported_body and not (isinstance(body_size, int) and body_size > 0):
+            return 'not_modified'
+        return None
+    if has_exported_body:
+        # A captured text body may contradict the MIME type or path, even in a base64 export.
+        body, _ = _har_body(content)
+        if body and '\x00' not in body:
+            return None
+    return 'static_asset'
+
+
+def _entry_to_exchange(entry: dict[str, Any], *, keep_static: bool = False) -> tuple[HttpExchange | None, str | None]:
     """Build the :class:`~partex.models.HttpExchange` for one HAR entry, or ``(None, drop_reason)``.
 
-    Drops happen for bundle cap violations (``oversize_url``, ``too_many_headers``) or field-level
+    Drops happen for static noise, bundle cap violations (``oversize_url``, ``too_many_headers``), or field-level
     problems (``invalid_method``, ``invalid_url``, ``invalid_status``, ``malformed_headers``) — a
     single aborted or malformed entry (such as Chrome's ``status: 0``) is counted by reason instead
     of failing the whole capture.
@@ -473,6 +547,10 @@ def _entry_to_exchange(entry: dict[str, Any]) -> tuple[HttpExchange | None, str 
         return None, 'malformed_headers'
     if len(request_headers) > MAX_HEADERS or len(response_headers) > MAX_HEADERS:
         return None, 'too_many_headers'
+    if not keep_static and method.upper() in ('GET', 'HEAD'):
+        reason = _static_drop_reason(url, status, response_headers, response)
+        if reason is not None:
+            return None, reason
     request_body = request.get('postData')
     body: str | None = None
     request_body_note: Literal['reconstructed', 'truncated'] | None = None
@@ -521,6 +599,7 @@ def import_har(
     out_dir: str | Path,
     *,
     target: str | None = None,
+    keep_static: bool = False,
 ) -> ImportResult:
     """Import the HAR at *har_path* into a passive-reviewable bundle at *out_dir*.
 
@@ -528,7 +607,8 @@ def import_har(
     inferred as the most frequent request origin. Entries whose origin does not match exactly
     are dropped with a reported count and per-host histogram; zero in-scope entries is an
     operator error (:class:`~partex.errors.ValidationFailed`, ``rule_code='har-empty'``).
-    Successful imports of the same (HAR, target) produce a byte-identical bundle.
+    Static media, including its bodyless cache revalidations, is filtered unless *keep_static* is true.
+    Successful imports with the same HAR and options produce a byte-identical bundle.
     """
     limit = max_evidence_files()
     entries = _read_har(har_path)
@@ -552,7 +632,7 @@ def import_har(
         if entry_origin != normalized:
             dropped_hosts[(urllib.parse.urlsplit(url).hostname or '<no host>').lower()] += 1
             continue
-        exchange, reason = _entry_to_exchange(entry)
+        exchange, reason = _entry_to_exchange(entry, keep_static=keep_static)
         if exchange is None:
             dropped_reasons[reason or 'invalid_entry'] += 1
             continue
@@ -585,13 +665,13 @@ def import_har(
     if dropped:
         histogram = ', '.join(f'{host} {count}' for host, count in sorted(dropped_hosts.items()))
         drops.append(f'{dropped} out-of-scope (hosts: {histogram})')
-    if dropped_reasons:
-        reason_histogram = ', '.join(f'{reason} {count}' for reason, count in sorted(dropped_reasons.items()))
-        drops.append(f'{sum(dropped_reasons.values())} unusable ({reason_histogram})')
     if duplicates:
         drops.append(f'{duplicates} duplicates')
     if drops:
         notes += '; dropped ' + ', '.join(drops)
+    if dropped_reasons:
+        reason_histogram = ', '.join(f'{reason} {count}' for reason, count in sorted(dropped_reasons.items()))
+        notes += f'; filtered {sum(dropped_reasons.values())} in-scope ({reason_histogram})'
 
     root = Path(out_dir)
     evidence_dir = root / _EVIDENCE_DIR
