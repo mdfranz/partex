@@ -29,6 +29,7 @@ V6        unregistered ``suggested_checks`` are dropped        warning, not fail
 import json
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from os import environ
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal, cast
 
@@ -42,7 +43,8 @@ MANIFEST_NAME = 'bundle.json'
 SCHEMA_VERSION = 1
 
 # V4 caps.
-MAX_EVIDENCE_FILES = 500
+DEFAULT_MAX_EVIDENCE_FILES = 500
+MAX_EVIDENCE_FILES_ENV = 'PARTEX_MAX_EVIDENCE_FILES'
 MAX_CONTENT_BYTES = 256 * 1024  # per request/response body or config excerpt, UTF-8 encoded
 MAX_HEADERS = 100  # per request or response
 MAX_URL_BYTES = 64 * 1024
@@ -120,6 +122,21 @@ class LoadedBundle:
 # ── Loading ───────────────────────────────────────────────────────────────────
 
 
+def max_evidence_files() -> int:
+    """Return the configured file-count cap shared by bundle readers and writers."""
+    value = environ.get(MAX_EVIDENCE_FILES_ENV)
+    if value is None:
+        return DEFAULT_MAX_EVIDENCE_FILES
+    error = f'{MAX_EVIDENCE_FILES_ENV} must be a positive integer'
+    try:
+        limit = int(value)
+    except ValueError as exc:
+        raise ValidationFailed(error, rule_code='bundle-limit-invalid') from exc
+    if limit < 1:
+        raise ValidationFailed(error, rule_code='bundle-limit-invalid')
+    return limit
+
+
 def load_bundle(path: str | Path, *, known_checks: Collection[str] | None = None) -> LoadedBundle:
     """Load and validate the bundle directory at *path*.
 
@@ -129,13 +146,14 @@ def load_bundle(path: str | Path, *, known_checks: Collection[str] | None = None
     Raises:
         ValidationFailed: the bundle violates V1, V2, or V4; ``rule_code`` names the rule.
     """
+    limit = max_evidence_files()
     root = Path(path)
     manifest_bytes = _read_manifest(root)
     manifest = _parse_manifest(manifest_bytes)
 
-    if len(manifest.evidence_files) > MAX_EVIDENCE_FILES:
+    if len(manifest.evidence_files) > limit:
         raise ValidationFailed(
-            f'{MANIFEST_NAME}: {len(manifest.evidence_files)} evidence files exceeds the cap of {MAX_EVIDENCE_FILES}',
+            f'{MANIFEST_NAME}: {len(manifest.evidence_files)} evidence files exceeds the cap of {limit}',
             rule_code='evidence-too-large',
         )
 

@@ -448,6 +448,36 @@ def test_cli_import_har(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> N
     assert 'partex: har-parse' in err
 
 
+def test_cli_import_har_respects_bundle_limit_override(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    har = write_har(tmp_path / 'large.har', [har_entry(f'https://app.example.test/{i}') for i in range(539)])
+    bundle = tmp_path / 'bundle'
+    args = ('import-har', str(har), '--out', str(bundle))
+
+    monkeypatch.delenv('PARTEX_MAX_EVIDENCE_FILES', raising=False)
+    code, _, err = _run_cli(capsys, *args)
+    assert code == 1
+    assert '539 in-scope entries exceeds the bundle cap of 500' in err
+    assert not bundle.exists()
+
+    monkeypatch.setenv('PARTEX_MAX_EVIDENCE_FILES', '539')
+    code, out, _ = _run_cli(capsys, *args)
+    assert code == 0
+    assert json.loads(out)['evidence_count'] == 539
+    assert len(load_bundle(bundle).evidence) == 539
+
+
+@pytest.mark.parametrize('value', ['0', '-1', 'invalid'])
+def test_cli_import_har_rejects_invalid_bundle_limit(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str
+) -> None:
+    monkeypatch.setenv('PARTEX_MAX_EVIDENCE_FILES', value)
+    code, _, err = _run_cli(capsys, 'import-har', str(FIXTURE_HAR), '--out', str(tmp_path / 'bundle'))
+    assert code == 1
+    assert 'bundle-limit-invalid: PARTEX_MAX_EVIDENCE_FILES must be a positive integer' in err
+
+
 def test_cli_export_bundle(capsys: pytest.CaptureFixture[str], db: Path, tmp_path: Path) -> None:
     async def seed() -> str:
         async with await RunStore.open(db) as store:
