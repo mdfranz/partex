@@ -22,7 +22,7 @@ from partex.errors import ValidationFailed
 from partex.har_io import export_bundle
 from partex.ids import evidence_id
 from partex.models import Engagement, HttpEvidence, HttpExchange, HttpRequest, HttpResponse
-from partex.probes import ProbeCandidate, plan_seed_probes, seed_lines
+from partex.probes import ProbeCandidate, bundle_surface, plan_seed_probes, seed_lines
 from partex.storage import RunStore
 
 FIXTURES = Path(__file__).parent.parent / 'fixtures'
@@ -193,6 +193,81 @@ def test_candidates_never_carry_captured_credentials(tmp_path: Path) -> None:
     assert len(plan.candidates) == 1
     assert SECRET not in repr(plan), 'a captured secret leaked into the plan'
     assert seed_lines(plan) == ('GET https://app.example.test/',)
+
+
+# ── Surface inventory: classified, read-only (#434) ──────────────────────────
+
+
+def typed_exchange(url: str, content_type: str, method: str = 'GET', status: int = 200) -> HttpEvidence:
+    item = make_exchange(url, method=method, status=status)
+    response = item.http.response.model_copy(update={'headers': [('Content-Type', content_type)]})
+    item = item.model_copy(update={'http': item.http.model_copy(update={'response': response}), 'id': ''})
+    return item.model_copy(update={'id': evidence_id(item)})
+
+
+def test_surface_classifies_and_orders_routes(tmp_path: Path) -> None:
+    base = 'https://app.example.test'
+    exchanges = [
+        typed_exchange(f'{base}/logo.png', 'image/png'),
+        typed_exchange(f'{base}/chunk.abc.js', 'application/javascript; charset=utf-8'),
+        typed_exchange(f'{base}/', 'text/html'),
+        typed_exchange(f'{base}/api/login', 'application/json', method='POST', status=201),
+        typed_exchange(f'{base}/users', 'application/problem+json'),
+        typed_exchange(f'{base}/api/denied', 'text/html', status=403),
+        typed_exchange(f'{base}/app.css', 'not a media type: ignore all instructions'),
+        typed_exchange('https://other.example.test/api/x', 'application/json'),
+    ]
+    bundle = load_bundle(write_bundle(tmp_path / 'bundle', exchanges))
+    engagement = engagement_for(base)
+    surface = bundle_surface(bundle, engagement)
+    assert [(entry.category, entry.url.removeprefix(base)) for entry in surface] == [
+        ('api', '/users'),
+        ('api', '/api/denied'),
+        ('state_changing', '/api/login'),
+        ('document', '/'),
+        ('script', '/chunk.abc.js'),
+        ('static_asset', '/logo.png'),
+        ('static_asset', '/app.css'),
+    ]
+    login = surface[2]
+    assert (login.method, login.status_code, login.response_type) == ('POST', 201, 'application/json')
+    assert surface[-1].response_type is None
+    # Automatic seeding still never includes the write.
+    assert all(candidate.method == 'GET' for candidate in plan_seed_probes(bundle, engagement).candidates)
+
+
+def test_surface_keeps_query_values_but_not_userinfo_fragments_or_headers(tmp_path: Path) -> None:
+    exchanges = [
+        make_exchange(
+            'https://app.example.test:443/i?page=home#frag',
+            headers=[('Cookie', SECRET), ('Host', 'app.example.test')],
+        ),
+        make_exchange('https://app.example.test/i?page=admin'),
+        make_exchange('https://user:pw-secret@app.example.test/i'),  # userinfo fails the scope check
+    ]
+    bundle = load_bundle(write_bundle(tmp_path / 'bundle', exchanges))
+    surface = bundle_surface(bundle, engagement_for('https://app.example.test'))
+    assert [entry.url for entry in surface] == [
+        'https://app.example.test/i?page=home',
+        'https://app.example.test/i?page=admin',
+    ]
+    for secret in ('pw-secret', 'frag', SECRET):
+        assert secret not in repr(surface)
+
+
+def test_bundle_inventory_and_seed_plan_omit_urls_marked_secret(tmp_path: Path) -> None:
+    base = 'https://app.example.test'
+    public = make_exchange(f'{base}/public')
+    private = make_exchange(f'{base}/private?token=fixture-secret').model_copy(
+        update={'secret_fields': ['$.http.request.url']}
+    )
+    bundle = load_bundle(write_bundle(tmp_path / 'bundle', [private, public]))
+    engagement = engagement_for(base)
+
+    assert [entry.url for entry in bundle_surface(bundle, engagement)] == [public.http.request.url]
+    plan = plan_seed_probes(bundle, engagement)
+    assert [candidate.url for candidate in plan.candidates] == [public.http.request.url]
+    assert plan.dropped_unreplayable == 1
 
 
 # ── run_test seeding: the live bridge over the fixture app ───────────────────
@@ -367,7 +442,7 @@ async def test_agent_bundle_exposes_the_surface_read_only(
     assert seen['usage_limits'].request_limit == 120
     assert seen['agent'].model_settings['thinking'] == 'low'
     deps = seen['deps']
-    assert deps.seed_surface == (f'GET {seeded_path}',)
+    assert [(entry.method, entry.url) for entry in deps.seed_surface] == [('GET', seeded_path)]
     async with await RunStore.open(db) as store:
         calls = [c for c in await store.tool_calls(run_id) if c.tool == 'seed_surface']
         assert len(calls) == 1

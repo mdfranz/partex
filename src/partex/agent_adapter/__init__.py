@@ -36,7 +36,7 @@ from ..models_config import (
     resolve_google_safety_settings,
     resolve_session_google_safety,
 )
-from ..probes import plan_seed_probes, plan_summary, seed_lines
+from ..probes import bundle_surface, plan_seed_probes, plan_summary, seed_lines
 from ..storage import RunReader, RunStore, run_artifact_dir
 from ..telemetry import run_span
 from .approval import WriteGate
@@ -222,9 +222,10 @@ async def run_agent(
     capture, and the selected active *checks*; the session's run is finalized when the chat ends.
     With *from_run*, a session skips the initial pass unless *checks* are supplied, and its opening
     briefing reads the earlier run when the initial pass is skipped.
-    With *bundle*, the imported capture's surface (method+URL candidates, scope-filtered against
-    this engagement, #76) is exposed to the session read-only — shown to the operator, included in
-    the agent's context, and recorded as a ``seed_surface`` audit row; nothing is sent automatically.
+    With *bundle*, the imported capture's surface (scope-filtered against this engagement, #76) is
+    exposed to the session read-only: the GET/HEAD/OPTIONS candidates are recorded as a
+    ``seed_surface`` audit row, and the classified inventory, state-changing routes included, backs the
+    agent's context and ``list_seed_surface`` (#434); nothing is sent automatically.
     *thinking* sets the tester model's reasoning effort (None leaves the provider default).
     Returns the session's run ID.
     """
@@ -259,8 +260,10 @@ async def run_agent(
             initial_pass=initial_pass,
         ) as session:
             seed_plan = None
+            surface = ()
             if seed_bundle is not None:
                 seed_plan = await anyio.to_thread.run_sync(lambda: plan_seed_probes(seed_bundle, session.engagement))
+                surface = await anyio.to_thread.run_sync(lambda: bundle_surface(seed_bundle, session.engagement))
                 lines = seed_lines(seed_plan)
                 console.print(f'[dim]seed surface from {bundle}: {plan_summary(seed_plan)}[/]')
                 # Read-only exposure, still audited: what the session was told about (paths only,
@@ -310,7 +313,7 @@ async def run_agent(
                 previous_run_id=from_run,
                 session=session,
                 store=store,
-                seed_surface=seed_lines(seed_plan) if seed_plan is not None else (),
+                seed_surface=surface,
                 searcher=searcher,
                 write_gate=write_gate,
             )
