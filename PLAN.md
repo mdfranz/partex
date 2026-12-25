@@ -1136,8 +1136,11 @@ Design rules:
   interactive planning. Pax owns `/plan`, Shift+Tab and the footer. The tester marks
   `http_request`, `http_request_batch`, `download_asset`, `run_check`, `save_report` and `web_search`
   with `DENIED_IN_PLAN_MODE_METADATA_KEY`. An always-bound `PartexPlanModeGuard` blocks these
-  tools even when Plan Mode starts mid-turn or `--plan` activation fails. Read tools, local
-  analysis, skills and planning remain available.
+  tools while Plan Mode is bound and when `--plan` activation fails. When Plan Mode starts
+  mid-turn, Pax binds `PlanMode` only on the next prompt, so for the rest of that turn the guard
+  asks the operator before each of these calls, as Pax does, and tells the model to plan in text
+  ([#473](https://github.com/mdfranz/partex/issues/473)). Read tools, local analysis, skills and
+  planning remain available.
   - `--plan` enables subtasks, stores plans in the session's temporary directory and re-enters
     Plan Mode on `/new`. The first manual activation adds planning tools. Guidance uses
     append-only dynamic instructions matching the available tools.
