@@ -53,6 +53,7 @@ from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.export import export_run_data
 from partex.models import REDACTED, HttpEvidence, HttpExchange, HttpRequest, HttpResponse, Scope
 from partex.operator_export import render_markdown_report
+from partex.probes import SurfaceCategory, SurfaceEntry
 from partex.registry import build_registry
 from partex.storage import MAX_REPORT_BYTES, RunStore, artifact_dir, run_reports_dir
 
@@ -1378,7 +1379,7 @@ async def run_snippets(
 
 
 def test_code_mode_wraps_only_the_read_tools() -> None:
-    assert set(CODE_MODE_TOOLS) == {name.__name__ for name in REVIEWER_TOOLS}
+    assert set(CODE_MODE_TOOLS) == {name.__name__ for name in REVIEWER_TOOLS} | {'list_seed_surface'}
     assert not {'http_request', 'download_asset', 'discover_js_assets', 'run_check'} & set(CODE_MODE_TOOLS)
 
 
@@ -2550,3 +2551,75 @@ async def test_otp_instructions_cover_all_model_facing_sites(
         assert f'{{{{cred:{DEFAULT_OTP_NAME}}}}}' in text
         assert '{{cred:NAME}}' not in text
         assert 'literal' in text.lower() or 'raw code' in text.lower()
+
+
+def _surface(base_url: str, count: int) -> tuple[SurfaceEntry, ...]:
+    def entry(method: str, path: str, category: SurfaceCategory) -> SurfaceEntry:
+        return SurfaceEntry(method, f'{base_url}{path}', category, 200, None, None, 'ev_capture')
+
+    return (
+        entry('GET', '/api/seen', 'api'),
+        *(entry('GET', f'/api/{index}', 'api') for index in range(count)),
+        entry('POST', '/api/login', 'state_changing'),
+        entry('GET', '/chunk.js', 'script'),
+    )
+
+
+async def test_list_seed_surface_filters_pages_and_marks_probed_routes(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    load = 'import json\nasync def page(**kw):\n    raw = await list_seed_surface(**kw)\n'
+    load += '    assert raw.startswith(\'<partex_untrusted_data kind="seed_surface">\')\n'
+    load += "    return json.loads(raw[raw.index('{') : raw.rindex('}') + 1])\n"
+    snippet = (
+        load
+        + """
+first = await page(category='api', limit=2)
+print(first['total'], first['next_offset'], [e['probed_in_session'] for e in first['entries']])
+last = await page(category='api', unprobed_only=True, offset=600, limit=1000)
+print(last['total'], len(last['entries']), last['next_offset'])
+print([e['url'].rsplit('/', 2)[1:] for e in (await page(method='post'))['entries']])
+"""
+    )
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        result = await drive(
+            session,
+            tmp_store,
+            [('http_request', {'method': 'GET', 'path': '/api/seen'}), ('run_code', {'code': snippet})],
+            seed_surface=_surface(target_app.base_url, 620),
+        )
+    out = str(tool_returns(result.all_messages())[-1].content)
+    assert '621 2 [True, False]' in out
+    assert '620 20 None' in out
+    assert "[['api', 'login']]" in out
+
+
+async def test_session_context_summarizes_the_surface_by_category(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    seen: list[str] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info.instructions or '')
+        return ModelResponse(parts=[TextPart('done')])
+
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        deps = TesterDeps(
+            run_id=session.run_id,
+            reader=tmp_store,
+            session=session,
+            store=tmp_store,
+            seed_surface=_surface(target_app.base_url, 100),
+        )
+        await build_tester_agent('test').run('go', deps=deps, model=streaming(respond))
+    assert '101 api, 1 state_changing, 0 document, 1 script, 0 static_asset' in seen[0]
+    assert f'POST {target_app.base_url}/api/login [state_changing, 200]' in seen[0]
+    assert seen[0].count('[api, 200]') == 15
+    assert '/chunk.js' not in seen[0]
+    assert 'list_seed_surface' in seen[0]
+
+
+async def test_run_code_can_query_the_seed_surface(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
+    out, sent = await run_snippets(tmp_store, tmp_path, target_app, ['print(await list_seed_surface())'])
+    assert 'seed_surface' in out[0]
+    assert sent == 0
