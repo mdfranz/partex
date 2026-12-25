@@ -11,7 +11,7 @@ Each entry carries safe, secret-redacted metadata (scheme, host, port, method, U
 values preserved, normalized path, matched/declared OpenAPI ``path_template``, query parameter names,
 status codes, media types, provenance ``sources``, ``observed`` flag, and ``ev_*`` ``source_ids``) joined
 against the run's :class:`~partex.models.CoverageEntry` rows so agents can filter for unexercised or
-``needs_follow_up`` / ``not_applicable`` routes (``uncovered_only=True``).
+``needs_follow_up`` routes (``uncovered_only=True``).
 """
 
 import json
@@ -73,7 +73,7 @@ type SurfaceSource = Literal['capture', 'observed', 'openapi']
 SURFACE_SOURCES: tuple[SurfaceSource, ...] = ('capture', 'observed', 'openapi')
 
 type CoverageOutcome = Literal['reported', 'no_issue_found', 'ruled_out', 'not_applicable', 'needs_follow_up']
-UNCOVERED_OUTCOMES: frozenset[str] = frozenset({'needs_follow_up', 'not_applicable'})
+UNCOVERED_OUTCOMES: frozenset[str] = frozenset({'needs_follow_up'})
 
 _REQUEST_URL_SECRET_PATH = '$.http.request.url'
 _ARTIFACT_URL_SECRET_PATH = '$.artifact.url'
@@ -744,7 +744,7 @@ def build_surface(
             else:
                 scope_builders = [b for b in builders.values() if b.authority not in all_bound_authorities]
 
-            observed_op_keys: set[str] = set()
+            represented_op_keys: set[str] = set()
             for builder in scope_builders:
                 match = match_operation(declared_ops, builder.method, builder.url)
                 if match is None or match.operation is None:
@@ -754,8 +754,7 @@ def build_surface(
                 _append_unique(builder.sources, 'openapi')
                 _append_unique(builder.source_ids, op.contract_evidence_id)
                 builder.query_params.update(op.query_params)
-                if builder.observed:
-                    observed_op_keys.add(op.key)
+                represented_op_keys.add(op.key)
 
             # Pick an origin for unobserved declared operations when determinable without guessing scheme.
             scope_origin: _Origin | None = None
@@ -774,7 +773,7 @@ def build_surface(
                     scope_origin = distinct_origins[0]
 
             for op in declared_ops:
-                if op.key in observed_op_keys:
+                if op.key in represented_op_keys:
                     continue
                 if scope_origin is not None:
                     op_url = display_url(f'{_format_origin(scope_origin)}{op.path_template}')

@@ -259,11 +259,6 @@ def classify_route(method: str, url: str, response_type: str | None) -> SurfaceC
     return 'document'
 
 
-_media_type = media_type
-_display_url = display_url
-_category = classify_route
-
-
 def bundle_surface(bundle: LoadedBundle, engagement: Engagement) -> tuple[SurfaceEntry, ...]:
     """The read-only inventory of *bundle*'s in-scope routes, ordered by :data:`SURFACE_CATEGORIES`.
 
@@ -288,13 +283,13 @@ def bundle_surface(bundle: LoadedBundle, engagement: Engagement) -> tuple[Surfac
         key = route_key(method, request.url)
         if key in entries:
             continue
-        response_type = _media_type(response.headers)
+        response_type = media_type(response.headers)
         entries[key] = SurfaceEntry(
             method=method,
-            url=_display_url(request.url),
-            category=_category(method, request.url, response_type),
+            url=display_url(request.url),
+            category=classify_route(method, request.url, response_type),
             status_code=response.status_code,
-            request_type=_media_type(request.headers),
+            request_type=media_type(request.headers),
             response_type=response_type,
             source_id=item.id,
         )

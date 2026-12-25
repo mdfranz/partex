@@ -23,6 +23,7 @@ from pydantic_ai import RunContext, ToolFailed
 from pydantic_ai.framing import register_tag, wrap
 
 from .. import storage
+from ..engine import LiveSession
 from ..ids import canonical_json
 from ..models import ArtifactEvidence, ConfigEvidence, Evidence, Finding, HttpEvidence, redact, scrub_secrets
 from ..probes import SURFACE_CATEGORIES, SurfaceEntry
@@ -239,16 +240,20 @@ async def list_coverage(ctx: RunContext[ReviewDeps], run: RunChoice = 'current')
     return _frame_run(ctx.deps, run_id, 'coverage', [entry.model_dump(mode='json') for entry in entries])
 
 
+def session_secrets(session: LiveSession) -> tuple[str, ...]:
+    """Registered capture secrets and engagement credential values (active and retired), longest first."""
+    engagement = session.engagement
+    env_values = {os.environ.get(var, '') for var in (*engagement.credentials.values(), *engagement.roles.values())}
+    client_secrets = getattr(session.client, '_secrets', ())
+    return tuple(sorted({value for value in (*env_values, *client_secrets) if value}, key=len, reverse=True))
+
+
 def _active_secrets(deps: ReviewDeps) -> tuple[str, ...]:
     found: set[str] = set()
     if deps.bundle_secrets is not None:
         found.update(s for s in deps.bundle_secrets() if s)
     if (session := getattr(deps, 'session', None)) is not None:
-        engagement = session.engagement
-        for var in (*engagement.credentials.values(), *engagement.roles.values()):
-            if val := os.environ.get(var, ''):
-                found.add(val)
-        found.update(s for s in getattr(session.client, '_secrets', ()) if s)
+        found.update(session_secrets(session))
     return tuple(sorted(found, key=len, reverse=True))
 
 
@@ -274,8 +279,8 @@ async def list_surface(
         run: ``current`` (default), ``previous``, ``bundle``, or a run ID from ``list_runs``.
         category: ``api``, ``state_changing``, ``document``, ``script``, or ``static_asset``; all when omitted.
         method: Only this HTTP method.
-        uncovered_only: Only routes not yet observed in captured exchanges or marked ``needs_follow_up`` /
-            ``not_applicable`` in ``coverage_entries``.
+        uncovered_only: Only routes not yet observed in captured exchanges or marked ``needs_follow_up`` in
+            ``coverage_entries``.
         limit: Entries to return, 1-200.
         offset: Entries to skip, for paging.
     """

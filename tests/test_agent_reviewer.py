@@ -223,6 +223,7 @@ def test_reviewer_has_no_write_or_network_tools() -> None:
         '_same_target_runs',
         '_report_run_id',
         '_frame_run',
+        'session_secrets',
         '_active_secrets',
         'bundle_run_note',
         'list_runs',

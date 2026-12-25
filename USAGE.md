@@ -82,7 +82,7 @@ Use `partex review` for a model-free, offline review. In an authorized interacti
 | `run='previous'` | The earlier run supplied with `--from` or selected by `--resume` |
 | `run='bundle'` | The imported capture's passive review, when available |
 
-The interactive agent can inspect the scope-filtered inventory with `list_seed_surface`. Imported routes alone do not establish that the live session visited them. The wrapper's `--no-tui` path uses `partex test`, which can send eligible seeded requests automatically.
+The interactive agent can inspect the combined capture, observed, and OpenAPI surface with `list_surface`. Imported routes alone do not establish that the live session visited them. The wrapper's `--no-tui` path uses `partex test`, which can send eligible seeded requests automatically.
 
 ### Plan Mode and startup traffic
 
@@ -273,7 +273,7 @@ Slash commands are intercepted by the Pax terminal host and never exposed to the
 | Tools | What they do |
 | --- | --- |
 | `list_runs`, `list_findings`, `get_finding`, `list_evidence`, `lookup_evidence`, `list_coverage` | Inspect saved runs, findings, redacted evidence, and check coverage. Inside `partex agent`, these run inside the Monty `run_code` sandbox. |
-| `list_seed_surface` | Inspect imported routes and their live observation status inside `run_code`. See [imported evidence](#imported-evidence-and-live-sessions). |
+| `list_surface` | Inspect the classified surface across imported capture routes, observed exchanges, OpenAPI operations, and coverage (`uncovered_only=True` filters to unexercised or `needs_follow_up` routes). See [imported evidence](#imported-evidence-and-live-sessions). |
 | `http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check` | Send scoped requests (individually or as a concurrent batch with per-item audit), download in-scope assets, discover JS bundles, and execute installed checks. Non-safe methods require `scope.allowed_methods`, `scope.max_write_requests`, and interactive terminal approval. |
 | `run_code`, `save_report` | Analyze evidence and read-only `/artifacts` downloads inside the Monty sandbox, or persist a Markdown report from the live session. |
 | `list_research`, `lookup_research` | Inspect web research saved by `web_search` for the current run or a chosen run. |

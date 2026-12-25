@@ -20,7 +20,6 @@ and composes with:
 """
 
 import inspect
-import os
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -70,6 +69,7 @@ from rich.console import RenderableType
 from ..engine import LiveSession
 from ..models import scrub_secrets
 from ..storage import RunStore
+from .tools import session_secrets
 
 PLAN_MODE_PLUGIN_ID = 'partex_plan_mode'
 PLAN_MODE_PLUGIN_FACTORY = 'partex.agent_adapter.plan_mode:PlanModePlugin'
@@ -195,14 +195,6 @@ def tool_plan_mode_metadata(tool_name: str) -> dict[str, str] | None:
     if phrase is None:
         return None
     return {DENIED_IN_PLAN_MODE_METADATA_KEY: phrase}
-
-
-def session_secrets(session: LiveSession) -> tuple[str, ...]:
-    """Registered capture secrets and engagement credential values (active and retired), longest first."""
-    engagement = session.engagement
-    env_values = {os.environ.get(var, '') for var in (*engagement.credentials.values(), *engagement.roles.values())}
-    client_secrets = getattr(session.client, '_secrets', ())
-    return tuple(sorted({value for value in (*env_values, *client_secrets) if value}, key=len, reverse=True))
 
 
 def _bound_scrub(text: str, secrets: Sequence[str], limit: int) -> str:

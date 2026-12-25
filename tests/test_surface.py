@@ -294,3 +294,58 @@ def test_omits_secret_marked_urls_and_scrubs_credentials_without_corrupting_port
     assert scrubbed['status_codes'] == [200]
     assert scrubbed['query_params'] == ['mode', 'pin']
     assert scrubbed['coverage'][0]['reason'] == 'echoed secret <redacted> in parameter'
+
+
+def test_not_applicable_coverage_does_not_mark_observed_route_uncovered() -> None:
+    health = _http('https://app.example.test/health')
+    follow_up = _http('https://app.example.test/api/admin', status=401)
+    coverage = [
+        CoverageEntry(
+            surface='GET /health',
+            risk_area='api-contract-conformance',
+            outcome='not_applicable',
+            source='check_observed',
+            evidence_ids=[health.id],
+            reason='check not applicable to health endpoint',
+        ),
+        CoverageEntry(
+            surface='GET /api/admin',
+            risk_area='authz-boundary',
+            outcome='needs_follow_up',
+            source='check_observed',
+            evidence_ids=[follow_up.id],
+            reason='single role observed',
+        ),
+    ]
+
+    surface = build_surface([health, follow_up], coverage)
+    by_path = {entry.path: entry for entry in surface}
+
+    assert [c.outcome for c in by_path['/health'].coverage] == ['not_applicable']
+    assert by_path['/health'].is_uncovered is False
+    assert by_path['/api/admin'].is_uncovered is True
+
+
+def test_capture_route_matching_openapi_template_emits_no_duplicate_templated_entry() -> None:
+    base = 'https://app.example.test'
+    spec_body = json.dumps(
+        {
+            'openapi': '3.0.3',
+            'info': {'title': 'Users', 'version': '1.0'},
+            'servers': [{'url': base}],
+            'paths': {'/users/{id}': {'get': {'responses': {'200': {'description': 'ok'}}}}},
+        }
+    )
+    spec_fetch = _http(f'{base}/openapi.json', body=spec_body)
+    spec_cfg = derive_openapi_config_evidence(spec_body, origin_id=spec_fetch.id, url=spec_fetch.http.request.url)
+    assert spec_cfg is not None
+
+    surface = build_surface(
+        [spec_fetch, spec_cfg],
+        seed_surface=(_seed('GET', f'{base}/users/7'),),
+    )
+
+    assert [(e.path, e.path_template, e.sources, e.observed, e.is_uncovered) for e in surface] == [
+        ('/users/7', '/users/{id}', ('capture', 'openapi'), False, True),
+        ('/openapi.json', None, ('observed',), True, False),
+    ]
