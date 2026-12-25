@@ -104,14 +104,14 @@ async def brief(
     A failed briefing is reported and the chat still opens: the operator can ask directly.
     *model_settings* carries the Gemini content-filter opt-in (#218), the same as the chat agent.
     """
-    with console.status(f'Reviewing {deps.run_id} …'):
+    with console.status(Text(f'Reviewing {deps.run_id} …')):
         try:
             agent = build_reviewer_agent(model, model_settings=_session_model_settings(model_settings))
             result = await agent.run(BRIEFING_PROMPT, deps=deps)
         except AgentRunError as exc:
-            console.print(f'[yellow]briefing unavailable:[/] {exc}')
+            console.print(Text.assemble(('briefing unavailable:', 'yellow'), ' ', str(exc)))
             return None
-    console.print(Rule(f'briefing · {deps.run_id}'))
+    console.print(Rule(Text(f'briefing · {deps.run_id}')))
     console.print(Markdown(result.output))
     console.print(Rule())
     return result.output
@@ -130,11 +130,16 @@ async def _review_bundle(path: Path, store: RunStore, console: Console) -> str |
         return None
     result = await engine.run_review(path, store, checks, registry=registry)
     if result.state != 'checks_complete':
-        console.print(f'[yellow]passive review of the bundle failed ({result.run_id}); continuing without it[/]')
+        console.print(
+            Text(f'passive review of the bundle failed ({result.run_id}); continuing without it', style='yellow')
+        )
         return None
     console.print(
-        f'[dim]passive review of the bundle: {len(result.findings)} findings, '
-        f'{result.evidence_count} exchanges ({result.run_id})[/]'
+        Text(
+            f'passive review of the bundle: {len(result.findings)} findings, '
+            f'{result.evidence_count} exchanges ({result.run_id})',
+            style='dim',
+        )
     )
     return result.run_id
 
@@ -166,7 +171,7 @@ def _offered_skill_names(skills: Sequence[AgentCapability[Any]]) -> tuple[str, .
 def _safety_warning(console: Console, settings: ModelSettings | None) -> None:
     """Print the startup line for a relaxed Gemini filter set (#218), so the transcript shows it."""
     if summary := google_safety_summary(settings):
-        console.print(f'[yellow]{summary}[/]')
+        console.print(Text(summary, style='yellow'))
 
 
 async def run_chat(
@@ -264,7 +269,7 @@ async def run_agent(
     seed_bundle = await anyio.to_thread.run_sync(_load_seed_bundle, bundle) if bundle is not None else None
     probe_usage = None
     if search_model is not None:  # before any run row or socket to the target
-        console.print(f'[dim]checking web search ({search_model.spec}) with one test query …[/]')
+        console.print(Text(f'checking web search ({search_model.spec}) with one test query …', style='dim'))
         probe_usage = await verify_search_model(
             build_search_agent(search_model.model, provider=search_model.provider, model_settings=search_safety),
             spec=search_model.spec,
@@ -297,7 +302,7 @@ async def run_agent(
                 seed_plan = await anyio.to_thread.run_sync(lambda: plan_seed_probes(seed_bundle, session.engagement))
                 surface = await anyio.to_thread.run_sync(lambda: bundle_surface(seed_bundle, session.engagement))
                 lines = seed_lines(seed_plan)
-                console.print(f'[dim]seed surface from {bundle}: {plan_summary(seed_plan)}[/]')
+                console.print(Text(f'seed surface from {bundle}: {plan_summary(seed_plan)}', style='dim'))
                 # Read-only exposure, still audited: what the session was told about (paths only,
                 # no credentials — candidates never carry header values).
                 await store.record_tool_call(
@@ -312,7 +317,7 @@ async def run_agent(
             await store.set_model(session.run_id, recorded.model_name)
             searcher: WebSearcher | None = None
             if search_model is not None:
-                console.print(f'[dim]web search: {search_model.startup_summary()}[/]')
+                console.print(Text(f'web search: {search_model.startup_summary()}', style='dim'))
                 if probe_usage is not None:
                     await store.record_model_usage(
                         session.run_id,
@@ -334,7 +339,7 @@ async def run_agent(
                 )
             _decision_runner: DecisionRunner | None = None
             if decision_model is not None:
-                console.print(f'[dim]decision model: {decision_model.startup_summary()}[/]')
+                console.print(Text(f'decision model: {decision_model.startup_summary()}', style='dim'))
                 recorded_decision = UsageRecordingModel(
                     decision_model.model, store=store, run_id=session.run_id, role='decision'
                 )

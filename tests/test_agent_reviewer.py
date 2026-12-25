@@ -467,10 +467,14 @@ async def test_failed_briefing_still_opens_the_chat(
     console, buffer = _console()
 
     def unavailable(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        raise ModelHTTPError(status_code=404, model_name='zai-org/GLM-5.3', body='not an endpoint')
+        raise ModelHTTPError(
+            status_code=404, model_name='zai-org/GLM-5.3', body='provider error [/x] [bold]details[/bold]'
+        )
 
     await run_chat(run_id, reader.path, FunctionModel(unavailable), console=console)
-    assert 'briefing unavailable' in buffer.getvalue()
+    shown = ' '.join(buffer.getvalue().split())
+    assert 'briefing unavailable:' in shown
+    assert 'provider error [/x] [bold]details[/bold]' in shown
     (call,) = calls
     assert 'already gave the operator' not in call['instructions']
 
