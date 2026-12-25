@@ -12,6 +12,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+import anyio
 import logfire
 import pytest
 from google.auth.credentials import AnonymousCredentials
@@ -37,6 +38,7 @@ from rich.console import Console
 
 from partex import agent_adapter, cli
 from partex.agent_adapter import TesterDeps, WebSearcher, build_search_agent, build_tester_agent, run_agent
+from partex.agent_adapter import search as search_module
 from partex.agent_adapter.search import (
     SEARCH_ANTHROPIC_MAX_USES,
     SEARCH_ANTHROPIC_SETTINGS,
@@ -946,6 +948,79 @@ async def _new_run(store: RunStore) -> str:
     return await store.create_run(
         input_kind='engagement', input_ref='x', input_sha256='', engine_version='t', selected_checks=()
     )
+
+
+async def test_search_timeout_cancels_and_audits_without_saving_research(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    query = 'public documentation'
+    marker = 'unsaved-provider-answer-marker'
+    cancelled = anyio.Event()
+
+    class SlowFirstSearch(FakeNativeSearchModel):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            result = await super().request(messages, model_settings, model_request_parameters)
+            if len(self.calls) == 1:
+                try:
+                    await anyio.sleep_forever()
+                finally:
+                    cancelled.set()
+            return result
+
+    model = SlowFirstSearch(answer=marker, sources_content=[])
+    config = SearchModelConfig(
+        spec='anthropic:fake', provider='anthropic', model_name='fake', auth_mode='api_key', model=model
+    )
+    searcher = WebSearcher(config=config, agent=build_search_agent(model, provider=config.provider), max_calls=2)
+    log_path = tmp_path / 'search-timeout.jsonl'
+    monkeypatch.setattr(Agent, '_instrument_default', Agent._instrument_default)  # restored after the test
+    configure_telemetry(log_path=log_path, remote=False, service_version='test')
+
+    async with await RunStore.open(tmp_path / 'runs.db') as store:
+        run_id = await _new_run(store)
+        record = partial(store.add_web_research, run_id)
+
+        async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+            await store.record_tool_call(run_id, tool, args, result)
+
+        with monkeypatch.context() as timeout_patch:
+            timeout_patch.setattr(search_module, 'SEARCH_TIMEOUT', 0.2)
+            with (
+                anyio.fail_after(5),
+                pytest.raises(ToolFailed, match=r'timed out after 0\.2s.*Continue without search') as failed,
+            ):
+                await searcher.search(query, secrets=(), audit=audit, record=record)
+        assert cancelled.is_set()
+        assert len(model.calls) == searcher.calls_used == 1
+        assert marker not in str(failed.value)
+        assert query not in str(failed.value)
+        assert failed.value.__cause__ is None
+        assert await store.web_research(run_id) == []
+        (call,) = await store.tool_calls(run_id)
+        assert call.tool == 'web_search'
+        assert call.args == {'query': query, 'provider': 'anthropic', 'auth_mode': 'api_key'}
+        assert call.result == {'error': 'timeout'}
+
+        raw_log = log_path.read_text()
+        assert marker not in raw_log
+        spans = [json.loads(line) for line in raw_log.splitlines()]
+        (span,) = [item for item in spans if item['name'] == 'partex.web_search']
+        assert span['attributes']['error'] == 'timeout'
+        assert span['attributes']['search_query'] == query
+        assert 'research_id' not in span['attributes']
+
+        framed = await searcher.search('follow-up documentation', secrets=(), audit=audit, record=record)
+        (entry,) = await store.web_research(run_id)
+        assert _inner(framed, 'web_search')['research_id'] == entry.id
+        assert entry.answer == marker
+        with pytest.raises(ToolFailed, match='session cap reached'):
+            await searcher.search('third query', secrets=(), audit=audit, record=record)
+        assert len(model.calls) == searcher.calls_used == 2
 
 
 async def test_sources_are_capped_and_the_cut_is_counted_everywhere(tmp_path: Path) -> None:

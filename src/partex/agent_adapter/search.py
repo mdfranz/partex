@@ -56,6 +56,9 @@ SEARCH_PROBE_QUERY = 'latest stable nginx release version'
 SEARCH_PROBE_TIMEOUT = 60.0
 """Seconds the startup search may take before the model counts as unavailable."""
 
+SEARCH_TIMEOUT = 60.0
+"""Wall-clock deadline in seconds for an ordinary search agent run."""
+
 SEARCH_MAX_SOURCES = 20
 """Maximum sources kept per search, in first-seen order, for the tester, the audit row and the research row.
 
@@ -383,7 +386,15 @@ class WebSearcher:
 
             self.calls_used += 1
             try:
-                result = await self.agent.run(cleaned)
+                with anyio.fail_after(SEARCH_TIMEOUT):
+                    result = await self.agent.run(cleaned)
+            except TimeoutError:
+                await audit('web_search', self._base_audit_args(cleaned), {'error': 'timeout'})
+                span.set_attribute('error', 'timeout')
+                raise ToolFailed(
+                    f'web search timed out after {SEARCH_TIMEOUT:g}s. Continue without search, '
+                    'or ask the operator to resume with a different --search-model.'
+                ) from None
             except ContentFilterError:
                 # The error carries the provider's whole response: keep it out of the audit row, the tester's
                 # context and the span (hence ``from None``).
