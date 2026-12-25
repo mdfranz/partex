@@ -251,7 +251,7 @@ async def run_agent(
     With *bundle*, the imported capture's surface (scope-filtered against this engagement, #76) is
     exposed to the session read-only: the GET/HEAD/OPTIONS candidates are recorded as a
     ``seed_surface`` audit row, and the classified inventory, state-changing routes included, backs the
-    agent's context and ``list_seed_surface`` (#434); nothing is sent automatically. An authorized session
+    agent's context and ``list_surface`` (#434, #447); nothing is sent automatically. An authorized session
     also reviews the bundle offline with every installed passive check first, as its own passive run that the
     read tools and briefing reach as ``run='bundle'`` (#433).
     *thinking* sets the tester model's reasoning effort (None leaves the provider default).

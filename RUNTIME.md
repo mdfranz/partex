@@ -30,9 +30,9 @@ Installed Python checks loaded through `partex.checks` entry points are trusted 
 
 Both sessions register `partex_targets` and `partex_status`. Pax handles `/targets`, `/status` and `/journey` locally. Each interactive model request has a four-minute deadline, including streaming and retries.
 
-- **Saved-run chat** opens SQLite read-only through `RunReader` and calls the ten reviewer tools directly. Pax stores its settings and history beside the database in `<db>.clai2/`.
+- **Saved-run chat** opens SQLite read-only through `RunReader` and calls the eleven reviewer tools directly. Pax stores its settings and history beside the database in `<db>.clai2/`.
 - **Live testing** adds `partex_scope` and `partex_plan_mode`, attaches `DetectLoops` and uses a temporary settings directory. The engine can run the initial target pass and check a search provider before Pax opens. During [Plan Mode](USAGE.md#plan-mode-and-startup-traffic), the tester blocks new target requests, downloads, checks, report writes and searches. Planning does not confer write permission.
-- **Imported evidence** has its own passive run. Selecting `run='bundle'` reads those results without extending the filesystem mount. The tester's eleventh read tool, `list_seed_surface`, shows the scoped inventory and whether the session observed each route.
+- **Imported evidence** has its own passive run. Selecting `run='bundle'` reads those results without extending the filesystem mount. The shared `list_surface` read tool combines the scoped capture inventory with observed exchanges, OpenAPI operations, and coverage.
 
 ## Monty Code Mode (`run_code` in `partex agent`)
 
@@ -44,7 +44,7 @@ Both sessions register `partex_targets` and `partex_status`. Pax handles `/targe
 
 | Callable only inside `run_code` (Monty) | Direct agent tools only (outside Monty) |
 | --- | --- |
-| `list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `lookup_evidence`, `list_research`, `lookup_research`, `list_reports`, `read_report`, `list_seed_surface` | `http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, and (when `--search-model` is set) `web_search` |
+| `list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `list_surface`, `lookup_evidence`, `list_research`, `lookup_research`, `list_reports`, `read_report` | `http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, and (when `--search-model` is set) `web_search` |
 
 Naming a direct tool inside a `run_code` snippet raises a `NameError`, so scope checks, rate limits, request budgets, egress validation, write approvals, and audit rules always apply outside the sandbox.
 

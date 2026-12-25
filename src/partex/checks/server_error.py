@@ -11,6 +11,8 @@ stack trace or framework debug page (CWE-209, error message with sensitive infor
 Findings aggregate **per host and path pattern**: numeric, UUID and long-hex path segments
 collapse to ``{id}``, so fuzzing ``/api/users/1`` … ``/api/users/900`` yields one finding with
 every affected evidence ID attached rather than one per request.
+Hosts whose captured responses all show a gateway failure without debug details get one
+availability finding for the host.
 """
 
 import re
@@ -24,12 +26,13 @@ CHECK_VERSION = '1.0'
 CHECK_TITLE = 'Unhandled Server Errors'
 CHECK_DESCRIPTION = (
     'Flag 5xx responses captured from the target, rated higher when the body discloses a stack '
-    'trace or framework debug page, grouped by host and path pattern.'
+    'trace or framework debug page. Group by route or summarize a capture-wide gateway outage for a host.'
 )
 
 # Gateway/availability statuses usually reflect infrastructure, not an unhandled application
 # exception, so they are informational unless the body itself discloses internals.
-_GATEWAY_STATUSES = frozenset({502, 503, 504})
+_GATEWAY_STATUSES = frozenset({502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530})
+_GATEWAY_REMEDIATION = 'Check the gateway and origin health, connectivity, and configuration.'
 
 # Stack-trace and debug-page markers (skills/server-error/SKILL.md). Data, not code.
 # Note (#204, docs/skills/version-disclosure.md §3): Spring Boot's default "Whitelabel Error Page"
@@ -65,12 +68,18 @@ _SEVERITY_RANK: dict[Severity, int] = {'info': 0, 'low': 1, 'medium': 2, 'high':
 
 
 def _host_of(url: str) -> str:
-    """Lowercase host with an explicit non-default port (the aggregation identity)."""
-    parts = urlsplit(url)
-    host = (parts.hostname or '').lower()
+    """Lowercase host with any explicit port (the aggregation identity)."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or '').lower()
+        port = parts.port
+    except ValueError:
+        return url
     if not host:
         return url
-    return f'{host}:{parts.port}' if parts.port is not None else host
+    if ':' in host:
+        host = f'[{host}]'
+    return f'{host}:{port}' if port is not None else host
 
 
 def path_pattern(url: str) -> str:
@@ -93,6 +102,24 @@ def _severity(status: int, debug: bool) -> Severity:
     return 'info' if status in _GATEWAY_STATUSES else 'low'
 
 
+def _host_gateway_draft(host: str, group: Sequence[HttpEvidence]) -> FindingDraft:
+    path_count = len({urlsplit(ev.http.request.url).path or '/' for ev in group})
+    statuses = ', '.join(map(str, sorted({ev.http.response.status_code for ev in group})))
+    return FindingDraft(
+        check_id=CHECK_ID,
+        check_version=CHECK_VERSION,
+        severity='info',
+        subject=f'host:{host}',
+        title='Gateway availability issue',
+        description=(
+            f'All {len(group)} captured responses from {host} across {path_count} distinct path(s) '
+            f'returned gateway errors (HTTP {statuses}).'
+        ),
+        evidence_ids=[ev.id for ev in group],
+        remediation=_GATEWAY_REMEDIATION,
+    )
+
+
 class ServerErrorCheck:
     """Passive check: 5xx responses across captured HTTP exchanges."""
 
@@ -106,14 +133,35 @@ class ServerErrorCheck:
         return any(isinstance(ev, HttpEvidence) and 500 <= ev.http.response.status_code <= 599 for ev in evidence)
 
     def review(self, evidence: Sequence[Evidence]) -> Sequence[FindingDraft]:
-        """One draft per (host, path pattern), citing every 5xx exchange in the group."""
-        groups: dict[tuple[str, str], list[HttpEvidence]] = {}
+        """Cite every 5xx exchange in either a host availability finding or a route finding."""
+        captures: list[tuple[str, HttpEvidence]] = []
+        by_host: dict[str, list[HttpEvidence]] = {}
         for ev in evidence:
-            if isinstance(ev, HttpEvidence) and 500 <= ev.http.response.status_code <= 599:
-                groups.setdefault((_host_of(ev.http.request.url), path_pattern(ev.http.request.url)), []).append(ev)
+            if isinstance(ev, HttpEvidence):
+                host = _host_of(ev.http.request.url)
+                captures.append((host, ev))
+                by_host.setdefault(host, []).append(ev)
+
+        gateway_hosts = {
+            host
+            for host, items in by_host.items()
+            if len(items) >= 2
+            and all(
+                item.http.response.status_code in _GATEWAY_STATUSES and not discloses_internals(item.http.response.body)
+                for item in items
+            )
+        }
+        groups: dict[tuple[str, str | None], list[HttpEvidence]] = {}
+        for host, ev in captures:
+            if 500 <= ev.http.response.status_code <= 599:
+                pattern = None if host in gateway_hosts else path_pattern(ev.http.request.url)
+                groups.setdefault((host, pattern), []).append(ev)
 
         drafts: list[FindingDraft] = []
         for (host, pattern), group in groups.items():
+            if pattern is None:
+                drafts.append(_host_gateway_draft(host, group))
+                continue
             severity: Severity = 'info'
             debug_count = 0
             for ev in group:
@@ -126,8 +174,17 @@ class ServerErrorCheck:
             methods = sorted({ev.http.request.method for ev in group})
             description = (
                 f'{len(group)} captured response(s) from {host} for {"/".join(methods)} {pattern} returned '
-                f'HTTP {", ".join(map(str, statuses))}, an unhandled server-side error condition (CWE-755).'
+                f'HTTP {", ".join(map(str, statuses))}'
             )
+            if severity == 'info':
+                description += ', a gateway availability issue.'
+                remediation = _GATEWAY_REMEDIATION
+            else:
+                description += ', an unhandled server-side error condition (CWE-755).'
+                remediation = (
+                    'Validate input and handle exceptions so the endpoint returns a 4xx for bad requests; '
+                    'disable debug pages in production and log error details server-side only.'
+                )
             if debug_count:
                 description += (
                     f' {debug_count} response(s) expose a stack trace or framework debug page, disclosing '
@@ -142,10 +199,7 @@ class ServerErrorCheck:
                     title='Unhandled server error (5xx) response',
                     description=description,
                     evidence_ids=[ev.id for ev in group],
-                    remediation=(
-                        'Validate input and handle exceptions so the endpoint returns a 4xx for bad requests; '
-                        'disable debug pages in production and log error details server-side only.'
-                    ),
+                    remediation=remediation,
                 )
             )
         return drafts

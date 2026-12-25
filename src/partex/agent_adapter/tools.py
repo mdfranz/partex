@@ -12,6 +12,7 @@ Read-only lookups are recorded as trace spans (local JSONL log and opt-in Logfir
 """
 
 import json
+import os
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
@@ -22,9 +23,12 @@ from pydantic_ai import RunContext, ToolFailed
 from pydantic_ai.framing import register_tag, wrap
 
 from .. import storage
+from ..engine import LiveSession
 from ..ids import canonical_json
 from ..models import ArtifactEvidence, ConfigEvidence, Evidence, Finding, HttpEvidence, redact, scrub_secrets
+from ..probes import SURFACE_CATEGORIES, SurfaceEntry
 from ..storage import RunReader, RunRecord, RunStore, StoreError, WebResearchRecord
+from ..surface import SURFACE_MAX_LIMIT, build_surface, scrub_surface_entry
 
 UNTRUSTED_TAG = register_tag('partex_untrusted_data')
 # The opening briefing is model output written from untrusted data, so it is framed (and escaped) too.
@@ -52,6 +56,9 @@ class ReviewDeps:
     bundle_secrets: Callable[[], Sequence[str]] | None = None
     """Engagement credential values to scrub from ``bundle`` reads: that run was captured outside partex, so
     nothing scrubbed them on the way in. A callable, because ``/cred set`` adds values mid-session."""
+    seed_surface: tuple[SurfaceEntry, ...] = ()
+    """The in-scope routes of the operator's imported bundle (#76, #434, #447) — read-only context on the
+    current session; nothing is auto-sent."""
 
 
 def _target_key(run: RunRecord) -> str | tuple[frozenset[str], frozenset[int]] | None:
@@ -233,6 +240,86 @@ async def list_coverage(ctx: RunContext[ReviewDeps], run: RunChoice = 'current')
     return _frame_run(ctx.deps, run_id, 'coverage', [entry.model_dump(mode='json') for entry in entries])
 
 
+def session_secrets(session: LiveSession) -> tuple[str, ...]:
+    """Registered capture secrets and engagement credential values (active and retired), longest first."""
+    engagement = session.engagement
+    env_values = {os.environ.get(var, '') for var in (*engagement.credentials.values(), *engagement.roles.values())}
+    client_secrets = getattr(session.client, '_secrets', ())
+    return tuple(sorted({value for value in (*env_values, *client_secrets) if value}, key=len, reverse=True))
+
+
+def _active_secrets(deps: ReviewDeps) -> tuple[str, ...]:
+    found: set[str] = set()
+    if deps.bundle_secrets is not None:
+        found.update(s for s in deps.bundle_secrets() if s)
+    if (session := getattr(deps, 'session', None)) is not None:
+        found.update(session_secrets(session))
+    return tuple(sorted(found, key=len, reverse=True))
+
+
+async def list_surface(
+    ctx: RunContext[ReviewDeps],
+    run: RunChoice = 'current',
+    category: str | None = None,
+    method: str | None = None,
+    uncovered_only: bool = False,
+    limit: int = 100,
+    offset: int = 0,
+) -> str:
+    """List a run's HTTP and API surface from captured traffic, OpenAPI specs, and coverage. Sends nothing.
+
+    Combines imported capture routes (on the current session) with exchanges observed in the run and
+    operations declared in OpenAPI evidence, ordered highest-signal category first. Each entry carries
+    ``sources`` (``capture``, ``observed``, ``openapi``), ``observed``, ``path``, ``path_template``,
+    ``query_params`` (names), ``status_codes``, media types, ``source_ids``, and joined ``coverage``.
+    State-changing routes are listed so you know they exist; sending one in a live session still needs an
+    authorized method and the operator's approval.
+
+    Args:
+        run: ``current`` (default), ``previous``, ``bundle``, or a run ID from ``list_runs``.
+        category: ``api``, ``state_changing``, ``document``, ``script``, or ``static_asset``; all when omitted.
+        method: Only this HTTP method.
+        uncovered_only: Only routes not yet observed in captured exchanges or marked ``needs_follow_up`` in
+            ``coverage_entries``.
+        limit: Entries to return, 1-200.
+        offset: Entries to skip, for paging.
+    """
+    if category is not None and category not in SURFACE_CATEGORIES:
+        raise ToolFailed(f'unknown category; use one of: {", ".join(SURFACE_CATEGORIES)}')
+    if offset < 0 or limit < 1:
+        raise ToolFailed('offset must be 0 or more and limit 1 or more')
+    limit = min(limit, SURFACE_MAX_LIMIT)
+    run_id = await _run_id(ctx.deps, run)
+    evidence = await ctx.deps.reader.evidence(run_id)
+    coverage = await ctx.deps.reader.coverage(run_id)
+    is_current = run_id == ctx.deps.run_id
+    seed = ctx.deps.seed_surface if is_current else ()
+    session = getattr(ctx.deps, 'session', None)
+    base_url = session.engagement.target.base_url if is_current and session is not None else None
+    computed = build_surface(evidence, coverage, seed_surface=seed, default_base_url=base_url)
+    wanted_method = None if method is None else method.strip().upper()
+    matches = [
+        entry
+        for entry in computed
+        if (category is None or entry.category == category)
+        and (wanted_method is None or entry.method == wanted_method)
+        and (not uncovered_only or entry.is_uncovered)
+    ]
+    end = offset + limit
+    secrets = _active_secrets(ctx.deps)
+    # Scrub strings before framing so credentials cannot alter JSON syntax, ports, or numeric metadata.
+    entries = [scrub_surface_entry(entry.to_dict(), secrets) for entry in matches[offset:end]]
+    return frame_untrusted(
+        'surface',
+        {
+            'total': len(matches),
+            'offset': offset,
+            'next_offset': end if end < len(matches) else None,
+            'entries': entries,
+        },
+    )
+
+
 async def list_evidence(ctx: RunContext[ReviewDeps], run: RunChoice = 'current') -> str:
     """List everything a run captured, in capture order: request, status, response headers, body size.
 
@@ -366,6 +453,7 @@ REVIEWER_TOOLS = (
     get_finding,
     list_evidence,
     list_coverage,
+    list_surface,
     lookup_evidence,
     list_research,
     lookup_research,

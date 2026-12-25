@@ -20,7 +20,6 @@ and composes with:
 """
 
 import inspect
-import os
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -70,6 +69,7 @@ from rich.console import RenderableType
 from ..engine import LiveSession
 from ..models import scrub_secrets
 from ..storage import RunStore
+from .tools import session_secrets
 
 PLAN_MODE_PLUGIN_ID = 'partex_plan_mode'
 PLAN_MODE_PLUGIN_FACTORY = 'partex.agent_adapter.plan_mode:PlanModePlugin'
@@ -100,7 +100,7 @@ PLAN_MODE_ALLOWED_TOOLS: frozenset[str] = frozenset(
         'lookup_research',
         'list_reports',
         'read_report',
-        'list_seed_surface',
+        'list_surface',
         'discover_js_assets',
     }
 )
@@ -112,7 +112,7 @@ _PLAN_MODE_INSTRUCTIONS_PREFIX = (
     '(http_request, http_request_batch, download_asset, run_check, save_report, web_search) '
     'are disabled in code until the operator approves the plan or turns plan mode off (/plan off). '
     'Inspect baseline findings, coverage gaps, captured evidence and /artifacts '
-    '(read tools, discover_js_assets, list_seed_surface, and Monty run_code remain available). '
+    '(read tools, discover_js_assets, list_surface, and Monty run_code remain available). '
     'When scope or testing-track choices materially affect the plan and ask_user_question is available, '
     'ask concise clarifying questions before finalizing. '
     'ask_user_question is only for clarifying questions: an answer never approves the plan or exits plan mode, '
@@ -195,14 +195,6 @@ def tool_plan_mode_metadata(tool_name: str) -> dict[str, str] | None:
     if phrase is None:
         return None
     return {DENIED_IN_PLAN_MODE_METADATA_KEY: phrase}
-
-
-def session_secrets(session: LiveSession) -> tuple[str, ...]:
-    """Registered capture secrets and engagement credential values (active and retired), longest first."""
-    engagement = session.engagement
-    env_values = {os.environ.get(var, '') for var in (*engagement.credentials.values(), *engagement.roles.values())}
-    client_secrets = getattr(session.client, '_secrets', ())
-    return tuple(sorted({value for value in (*env_values, *client_secrets) if value}, key=len, reverse=True))
 
 
 def _bound_scrub(text: str, secrets: Sequence[str], limit: int) -> str:

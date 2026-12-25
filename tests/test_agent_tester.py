@@ -1390,7 +1390,9 @@ async def run_snippets(
 
 
 def test_code_mode_wraps_only_the_read_tools() -> None:
-    assert set(CODE_MODE_TOOLS) == {name.__name__ for name in REVIEWER_TOOLS} | {'list_seed_surface'}
+    assert set(CODE_MODE_TOOLS) == {name.__name__ for name in REVIEWER_TOOLS}
+    assert 'list_surface' in CODE_MODE_TOOLS
+    assert 'list_seed_surface' not in {tool.__name__ for tool in TESTER_TOOLS}
     assert not {'http_request', 'download_asset', 'discover_js_assets', 'run_check'} & set(CODE_MODE_TOOLS)
 
 
@@ -2576,20 +2578,22 @@ def _surface(base_url: str, count: int) -> tuple[SurfaceEntry, ...]:
     )
 
 
-async def test_list_seed_surface_filters_pages_and_marks_probed_routes(
+async def test_list_surface_filters_pages_and_marks_capture_and_observed_routes(
     tmp_store: RunStore, tmp_path: Path, target_app: Any
 ) -> None:
-    load = 'import json\nasync def page(**kw):\n    raw = await list_seed_surface(**kw)\n'
-    load += '    assert raw.startswith(\'<partex_untrusted_data kind="seed_surface">\')\n'
+    load = 'import json\nasync def page(**kw):\n    raw = await list_surface(**kw)\n'
+    load += '    assert raw.startswith(\'<partex_untrusted_data kind="surface">\')\n'
     load += "    return json.loads(raw[raw.index('{') : raw.rindex('}') + 1])\n"
     snippet = (
         load
         + """
 first = await page(category='api', limit=2)
-print(first['total'], first['next_offset'], [e['probed_in_session'] for e in first['entries']])
-last = await page(category='api', unprobed_only=True, offset=600, limit=1000)
+print(first['total'], first['next_offset'], [(e['observed'], e['sources']) for e in first['entries']])
+last = await page(category='api', uncovered_only=True, offset=600, limit=1000)
 print(last['total'], len(last['entries']), last['next_offset'])
 print([e['url'].rsplit('/', 2)[1:] for e in (await page(method='post'))['entries']])
+docs = await page(category='document')
+print([(e['path'], e['sources']) for e in docs['entries']])
 """
     )
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
@@ -2600,9 +2604,10 @@ print([e['url'].rsplit('/', 2)[1:] for e in (await page(method='post'))['entries
             seed_surface=_surface(target_app.base_url, 620),
         )
     out = str(tool_returns(result.all_messages())[-1].content)
-    assert '621 2 [True, False]' in out
+    assert "621 2 [(True, ['capture', 'observed']), (False, ['capture'])]" in out
     assert '620 20 None' in out
     assert "[['api', 'login']]" in out
+    assert "[('/', ['observed'])]" in out
 
 
 async def test_session_context_summarizes_the_surface_by_category(
@@ -2627,7 +2632,7 @@ async def test_session_context_summarizes_the_surface_by_category(
     assert f'POST {target_app.base_url}/api/login [state_changing, 200]' in seen[0]
     assert seen[0].count('[api, 200]') == 15
     assert '/chunk.js' not in seen[0]
-    assert 'list_seed_surface' in seen[0]
+    assert 'list_surface' in seen[0]
 
 
 async def test_surface_scrubs_credentials_before_framing_json(
@@ -2644,10 +2649,11 @@ async def test_surface_scrubs_credentials_before_framing_json(
     )
     snippet = """
 import json
-raw = await list_seed_surface()
+raw = await list_surface(category='api')
 entry = json.loads(raw[raw.index('{') : raw.rindex('}') + 1])['entries'][0]
 assert entry['url'].endswith('?pin=<redacted>')
-assert entry['status_code'] == 200
+assert entry['status_codes'] == [200]
+assert entry['query_params'] == ['pin']
 print('credential scrubbed')
 """
     async with live_session(eng, tmp_store, authorized=True, checks=()) as session:
@@ -2659,9 +2665,9 @@ print('credential scrubbed')
     assert '%32%30%30' not in preview
 
 
-async def test_run_code_can_query_the_seed_surface(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
-    out, sent = await run_snippets(tmp_store, tmp_path, target_app, ['print(await list_seed_surface())'])
-    assert 'seed_surface' in out[0]
+async def test_run_code_can_query_list_surface(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
+    out, sent = await run_snippets(tmp_store, tmp_path, target_app, ['print(await list_surface())'])
+    assert 'kind="surface"' in out[0]
     assert sent == 0
 
 
