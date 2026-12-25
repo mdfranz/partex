@@ -292,6 +292,9 @@ def build_parser() -> argparse.ArgumentParser:
     import_har_cmd.add_argument(
         '--target', default=None, help='target origin entries must match (default: the most frequent request origin)'
     )
+    import_har_cmd.add_argument(
+        '--keep-static', action='store_true', help='include static media, including its bodyless 304 responses'
+    )
     import_har_cmd.set_defaults(handler=_cmd_import_har)
 
     export_bundle_cmd = subparsers.add_parser(
@@ -780,7 +783,7 @@ def _cmd_nmap(args: argparse.Namespace) -> int:
 
 
 def _cmd_import_har(args: argparse.Namespace) -> int:
-    result = import_har(args.har, args.out, target=args.target)
+    result = import_har(args.har, args.out, target=args.target, keep_static=args.keep_static)
     if _wants_json():
         _print_json(
             {
@@ -803,7 +806,7 @@ def _cmd_import_har(args: argparse.Namespace) -> int:
             drops.append(f'{result.dropped_out_of_scope} out-of-scope ({histogram})')
         if result.dropped_reasons:
             reasons = ', '.join(f'{reason} {count}' for reason, count in result.dropped_reasons.items())
-            drops.append(f'{sum(result.dropped_reasons.values())} unusable ({reasons})')
+            drops.append(f'{sum(result.dropped_reasons.values())} in-scope ({reasons})')
         if result.duplicates:
             drops.append(f'{result.duplicates} duplicates')
         if drops:

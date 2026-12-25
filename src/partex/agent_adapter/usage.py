@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import anyio
 from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse, infer_model
@@ -57,6 +58,11 @@ class UsageRecordingModel(WrapperModel):
     ) -> ModelResponse:
         try:
             response = await super().request(messages, model_settings, model_request_parameters)
+        except anyio.get_cancelled_exc_class():
+            # The request already started, but cancellation arrived before usage was available.
+            with anyio.CancelScope(shield=True):
+                await self._record(None, self.model_name)
+            raise
         except Exception:
             await self._record(None, self.model_name)
             raise

@@ -56,6 +56,7 @@
 #                            GET/HEAD/OPTIONS surface is sent automatically as seeded probes under the session budget.
 #       --max-evidence-files N
 #                            cap evidence files per bundle, including HAR imports [PARTEX_MAX_EVIDENCE_FILES, default 500]
+#       --keep-static        include static media (including bodyless 304s) when importing a HAR with -b
 #       --logfire            also send traces to Logfire [PARTEX_LOGFIRE=1]; needs LOGFIRE_TOKEN (local log is always kept)
 #       --logfire-content    keep prompts and tool I/O out of the secret scrubber in traces [PARTEX_LOGFIRE_CONTENT=1];
 #                            raw tool results can then carry secrets, so use it on non-sensitive targets only
@@ -98,6 +99,7 @@ ATTESTATION=${PARTEX_ATTESTATION:-}
 URLS_FILE=${PARTEX_URLS_FILE:-}
 NMAP_FILE=${PARTEX_NMAP_FILE:-}
 BUNDLE=${PARTEX_BUNDLE:-}
+KEEP_STATIC=
 RECURSIVE=${PARTEX_RECURSIVE:+1}
 RECURSIVE_FLAG=  # --recursive typed on this command line; only that may widen a resumed run's stored URL list
 LIST=
@@ -129,6 +131,7 @@ while [[ $# -gt 0 ]]; do
     -u|--urls-file) URLS_FILE=${2?$1 needs a value}; shift 2 ;;
     -N|--nmap-file) NMAP_FILE=${2?$1 needs a value}; shift 2 ;;
     -b|--bundle) BUNDLE=${2?$1 needs a value}; shift 2 ;;
+    --keep-static) KEEP_STATIC=1; shift ;;
     --max-evidence-files)
       [[ ${2:-} =~ ^0*[1-9][0-9]*$ ]] || { echo "--max-evidence-files requires a positive integer" >&2; exit 2; }
       export PARTEX_MAX_EVIDENCE_FILES=$2
@@ -273,7 +276,7 @@ if [[ -n $BUNDLE ]]; then  # -b: seed the session with a captured surface (#76; 
     # Imported into the session temp dir (cleaned with the engagement). With a <target-url>, entries outside
     # its origin are dropped; a HAR with none in scope refuses as `har-empty`. Without one, the import's
     # own target inference writes the manifest the proposal below reads.
-    partex import-har "$BUNDLE" --out "$eng/seed-bundle" ${TARGET_URL:+--target "$TARGET_URL"}
+    partex import-har "$BUNDLE" --out "$eng/seed-bundle" ${TARGET_URL:+--target "$TARGET_URL"} ${KEEP_STATIC:+--keep-static}
     BUNDLE=$eng/seed-bundle
     echo "seed bundle imported from HAR${TARGET_URL:+ (surface filtered to ${TARGET_URL} origin)}"
   fi
