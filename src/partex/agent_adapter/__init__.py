@@ -26,6 +26,7 @@ from pydantic_ai_pax.config.settings_store import SettingsStore
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.rule import Rule
+from rich.text import Text
 
 from .. import engine
 from ..bundle import LoadedBundle, load_bundle
@@ -293,7 +294,9 @@ async def run_agent(
                     agent=build_search_agent(
                         recorded_search, provider=search_model.provider, model_settings=search_safety
                     ),
-                    operator_warning=lambda message: console.print(f'[yellow]web search warning:[/] {message}'),
+                    operator_warning=lambda message: console.print(
+                        Text.assemble(('web search warning:', 'yellow'), ' ', message)
+                    ),
                 )
             _decision_runner: DecisionRunner | None = None
             if decision_model is not None:
