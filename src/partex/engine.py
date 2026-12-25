@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import anyio
 import anyio.to_thread
@@ -38,6 +38,7 @@ from pydantic import ValidationError
 from .artifacts import read_verified_artifact
 from .bundle import MAX_CONTENT_BYTES, load_bundle
 from .checks import HeaderInput, PassiveCheck
+from .credentials import PLACEHOLDER
 from .engagement import MANIFEST_NAME, check_credentials_available, load_engagement
 from .errors import BudgetExhausted, PartexError, ScopeViolation, ValidationFailed
 from .ids import evidence_id, finding_id
@@ -58,6 +59,8 @@ from .models import (
     Scope,
     TlsPolicy,
     check_user_agent,
+    get_header,
+    scrub_secrets,
 )
 from .openapi_resolver import derive_openapi_config_evidence
 from .probes import SeedPlan, plan_seed_probes
@@ -66,8 +69,10 @@ from .scope import apply_urls, as_prefix, check_url, entry_url, extend_scope, pa
 from .storage import RunState, RunStore, run_artifact_dir
 from .target import (
     DEFAULT_MAX_ASSET_BYTES,
+    BudgetPool,
     RequestBudget,
     ScopedHttpClient,
+    SubBudget,
     check_method_policy,
     check_request_budget,
     is_replayable,
@@ -1185,6 +1190,283 @@ class _ReusingProbeClient:
         return await self._client.request(method, url, headers=headers, body=body)
 
 
+def _contains_placeholder(url: str, headers: HeaderInput | None = None, body: str | None = None) -> bool:
+    """Whether *url*, *headers*, or *body* carries a ``{{cred:...}}`` placeholder (raw or percent-encoded)."""
+    header_pairs = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
+    parts = (
+        url,
+        unquote(url),
+        body or '',
+        *(name for name, _ in header_pairs),
+        *(value for _, value in header_pairs),
+    )
+    return any(PLACEHOLDER.search(part) for part in parts)
+
+
+def _session_scrub_secrets(session: LiveSession) -> tuple[str, ...]:
+    """Registered capture and engagement secrets for scrubbing task-handle audit rows."""
+    engagement = session.engagement
+    env_values = {os.environ.get(var, '') for var in (*engagement.credentials.values(), *engagement.roles.values())}
+    client_secrets: tuple[str, ...] = session.client._secrets
+    return tuple(value for value in (*client_secrets, *sorted(env_values)) if value)
+
+
+def _scrub_audit_payload(value: Any, secrets: Sequence[str]) -> Any:
+    """Recursively scrub registered secret strings inside a JSON-serializable audit payload."""
+    if isinstance(value, str):
+        return scrub_secrets(value, secrets)
+    if isinstance(value, Mapping):
+        return {
+            (scrub_secrets(k, secrets) if isinstance(k, str) else k): _scrub_audit_payload(v, secrets)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_scrub_audit_payload(item, secrets) for item in value]
+    return value
+
+
+def _audit_header_names(headers: HeaderInput | None, wire_headers: Headers | None = None) -> list[str]:
+    pairs = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
+    names = [name for name, _ in pairs]
+    if (
+        wire_headers is not None
+        and 'cookie' not in {name.lower() for name in names}
+        and get_header(wire_headers, 'Cookie') is not None
+    ):
+        names.append('Cookie')
+    return sorted(set(names))
+
+
+class SubtaskHandle:
+    """Task-scoped ``LiveSession`` handle enforcing two-pool sub-budgets, ``SAFE_METHODS``, and audit provenance (#443).
+
+    Backed by the parent session's single :class:`ScopedHttpClient` and :class:`RequestBudget` so DNS pins,
+    ``max_rps`` pacing, live ``/scope`` and ``/budget`` amendments, and single-writer SQLite persistence stay
+    shared across concurrent sub-agent tasks.
+    """
+
+    def __init__(
+        self,
+        *,
+        session: LiveSession,
+        subbudget: SubBudget,
+        task_id: str,
+        subagent: str,
+        pool: BudgetPool,
+        safe_only: bool,
+        reserve_ratio: float,
+    ) -> None:
+        self._session = session
+        self._subbudget = subbudget
+        self.task_id = task_id
+        self.subagent = subagent
+        self.pool: BudgetPool = pool
+        self.safe_only = safe_only
+        self.reserve_ratio = reserve_ratio
+
+    @property
+    def run_id(self) -> str:
+        return self._session.run_id
+
+    @property
+    def engagement(self) -> Engagement:
+        return self._session.engagement
+
+    @property
+    def subbudget(self) -> SubBudget:
+        return self._subbudget
+
+    @property
+    def max_requests(self) -> int:
+        return self._subbudget.max_requests
+
+    @property
+    def requests_reserved(self) -> int:
+        return self._subbudget.requests_reserved
+
+    @property
+    def requests_spent(self) -> int:
+        return self._subbudget.requests_spent
+
+    @property
+    def requests_remaining(self) -> int:
+        return self._subbudget.requests_remaining
+
+    @property
+    def pool_ceiling(self) -> int | None:
+        return self._subbudget.pool_ceiling
+
+    @property
+    def pool_remaining(self) -> int | None:
+        return self._subbudget.pool_remaining
+
+    async def record_tool_call(
+        self,
+        tool: str,
+        args: Mapping[str, Any] | None = None,
+        result: Mapping[str, Any] | None = None,
+    ) -> str:
+        """Record a secret-scrubbed ``tool_calls`` row stamped with ``subagent`` and ``task_id`` provenance."""
+        secrets = _session_scrub_secrets(self._session)
+        stamped_args: dict[str, Any] = {
+            **dict(args or {}),
+            'subagent': self.subagent,
+            'task_id': self.task_id,
+        }
+        return await self._session.store.record_tool_call(
+            self.run_id,
+            tool,
+            _scrub_audit_payload(stamped_args, secrets),
+            _scrub_audit_payload(dict(result or {}), secrets),
+        )
+
+    def _enforce_safe_only_request(
+        self,
+        verb: str,
+        url: str,
+        *,
+        headers: HeaderInput | None,
+        body: str | None,
+        substitute: bool,
+        credential_revisions: Mapping[str, object] | None,
+    ) -> None:
+        if not self.safe_only:
+            return
+        if verb not in SAFE_METHODS:
+            allowed = ', '.join(sorted(SAFE_METHODS))
+            raise ScopeViolation(
+                f'subtask handle ({self.subagent}/{self.task_id}) is restricted to safe methods ({allowed}); '
+                f'refused {verb}',
+                rule_code='safe-methods-only',
+                kind='method',
+            )
+        if substitute or credential_revisions is not None or _contains_placeholder(url, headers, body):
+            raise PartexError(
+                f'subtask handle ({self.subagent}/{self.task_id}) forbids credential substitution and '
+                '{{cred:...}} placeholders; nothing was sent',
+                rule_code='credential-disallowed',
+            )
+
+    async def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: HeaderInput | None = None,
+        body: str | None = None,
+        substitute: bool = False,
+        credential_revisions: Mapping[str, object] | None = None,
+        audit: bool = False,
+    ) -> HttpEvidence:
+        """Send one request bounded by this handle's ``SAFE_METHODS`` rule, slice ``max_requests``, and ``pool``."""
+        verb = method.strip().upper()
+        audit_args: dict[str, Any] = {
+            'method': verb,
+            'url': url,
+            'header_names': _audit_header_names(headers),
+            'pool': self.pool,
+        }
+        if body is not None:
+            audit_args['body_chars'] = len(body)
+        try:
+            self._enforce_safe_only_request(
+                verb,
+                url,
+                headers=headers,
+                body=body,
+                substitute=substitute,
+                credential_revisions=credential_revisions,
+            )
+            evidence = await self._session.client.request(
+                verb,
+                url,
+                headers=headers,
+                body=body,
+                substitute=substitute,
+                credential_revisions=credential_revisions,
+                subbudget=self._subbudget,
+            )
+        except ScopeViolation as exc:
+            if audit:
+                refused = 'method' if exc.rule_code == 'safe-methods-only' else 'scope'
+                await self.record_tool_call('http_request', audit_args, {'refused': refused, 'reason': str(exc)})
+            raise
+        except BudgetExhausted as exc:
+            if audit:
+                await self.record_tool_call('http_request', audit_args, {'refused': 'budget', 'reason': str(exc)})
+            raise
+        except PartexError as exc:
+            if audit:
+                refused_key = 'refused' if exc.rule_code == 'credential-disallowed' else 'error'
+                val = 'credential' if exc.rule_code == 'credential-disallowed' else str(exc)
+                await self.record_tool_call('http_request', audit_args, {refused_key: val, 'reason': str(exc)})
+            raise
+        if audit:
+            audit_args['header_names'] = _audit_header_names(headers, evidence.http.request.headers)
+            await self.record_tool_call(
+                'http_request',
+                audit_args,
+                {'evidence_id': evidence.id, 'status': evidence.http.response.status_code},
+            )
+        return evidence
+
+    async def download_asset(
+        self,
+        url: str,
+        *,
+        headers: HeaderInput | None = None,
+        max_bytes: int = DEFAULT_MAX_ASSET_BYTES,
+        audit: bool = False,
+    ) -> ArtifactEvidence:
+        """Stream a scoped GET-only asset bounded by this handle's ``SAFE_METHODS`` rule, slice, and ``pool``."""
+        audit_args: dict[str, Any] = {
+            'method': 'GET',
+            'url': url,
+            'header_names': _audit_header_names(headers),
+            'pool': self.pool,
+        }
+        try:
+            if self.safe_only and _contains_placeholder(url, headers, None):
+                raise PartexError(
+                    f'subtask handle ({self.subagent}/{self.task_id}) forbids credential substitution and '
+                    '{{cred:...}} placeholders; nothing was sent',
+                    rule_code='credential-disallowed',
+                )
+            evidence = await self._session.client.download_asset(
+                url,
+                dest_dir=run_artifact_dir(self._session.store.path, self.run_id),
+                headers=headers,
+                max_bytes=max_bytes,
+                subbudget=self._subbudget,
+            )
+        except ScopeViolation as exc:
+            if audit:
+                await self.record_tool_call('download_asset', audit_args, {'refused': 'scope', 'reason': str(exc)})
+            raise
+        except BudgetExhausted as exc:
+            if audit:
+                await self.record_tool_call('download_asset', audit_args, {'refused': 'budget', 'reason': str(exc)})
+            raise
+        except PartexError as exc:
+            if audit:
+                refused_key = 'refused' if exc.rule_code == 'credential-disallowed' else 'error'
+                val = 'credential' if exc.rule_code == 'credential-disallowed' else str(exc)
+                await self.record_tool_call('download_asset', audit_args, {refused_key: val, 'reason': str(exc)})
+            raise
+        if audit:
+            await self.record_tool_call(
+                'download_asset',
+                audit_args,
+                {
+                    'evidence_id': evidence.id,
+                    'status': evidence.artifact.status_code,
+                    'sha256': evidence.artifact.sha256,
+                    'size_bytes': evidence.artifact.size_bytes,
+                },
+            )
+        return evidence
+
+
 class LiveSession:
     """One open live run that an operator (through an agent) extends with further requests and checks.
 
@@ -1203,7 +1485,11 @@ class LiveSession:
         self.initial_checks_skipped: list[str] = []
         self._store = store
         self._discovery_cursor = 0
+        # Strict lock hierarchy (#443): ``_discovery_lock`` -> ``_findings_lock``.
+        # ``refresh_discovery()`` holds ``_discovery_lock`` and calls ``run_check()``; ``run_check()``
+        # acquires only ``_findings_lock`` (after probe/review finishes) and never ``_discovery_lock``.
         self._discovery_lock = anyio.Lock()
+        self._findings_lock = anyio.Lock()
         # Serialize scope snapshots from validation through persistence and client update.
         self._scope_amendment_lock = anyio.Lock()
         self.client = ScopedHttpClient(
@@ -1265,6 +1551,40 @@ class LiveSession:
     def host_tls_unverified(self, host: str) -> bool:
         """Whether this session accepts invalid TLS certificates for *host* (``-k`` / engagement ``tls``, #101)."""
         return tls_unverified(self.engagement.tls, host)
+
+    def subtask_handle(
+        self,
+        *,
+        task_id: str,
+        subagent: str,
+        max_requests: int,
+        pool: BudgetPool = 'subagent',
+        safe_only: bool = True,
+        reserve_ratio: float = 0.10,
+    ) -> SubtaskHandle:
+        """Create a task-scoped handle sharing this session's client over a two-pool sub-budget (#443)."""
+        clean_task_id = task_id.strip()
+        clean_subagent = subagent.strip()
+        if not clean_task_id:
+            raise ValueError('task_id must not be empty')
+        if not clean_subagent:
+            raise ValueError('subagent must not be empty')
+        subbudget = self.client.budget.subbudget(
+            max_requests=max_requests,
+            pool=pool,
+            reserve_ratio=reserve_ratio,
+            task_id=clean_task_id,
+            subagent=clean_subagent,
+        )
+        return SubtaskHandle(
+            session=self,
+            subbudget=subbudget,
+            task_id=clean_task_id,
+            subagent=clean_subagent,
+            pool=pool,
+            safe_only=safe_only,
+            reserve_ratio=reserve_ratio,
+        )
 
     async def extend_scope(self, spec: str, *, confirmed_by: str) -> tuple[Scope, Scope]:
         """Add the host/port(s) in *spec* to this session's scope; returns ``(before, after)``.
@@ -1451,7 +1771,7 @@ class LiveSession:
             self._discovery_cursor = len(self.captured)
             if not any(_is_discovery_source(item) for item in fresh):
                 return None
-            findings_before = len(self.findings)
+            new_findings = 0
             ran: list[str] = []
             failed: list[str] = []
             for check_id in DISCOVERY_CHECKS:
@@ -1459,14 +1779,15 @@ class LiveSession:
                 if check is None or not check.applies_to(self.captured):
                     continue
                 try:
-                    await self.run_check(check_id)
+                    _, added = await self._run_check_counted(check_id)
                 except CheckFailed:
                     failed.append(check_id)
                 else:
                     ran.append(check_id)
+                    new_findings += added
             return DiscoveryUpdate(
                 checks=tuple(ran),
-                new_findings=len(self.findings) - findings_before,
+                new_findings=new_findings,
                 failed=tuple(failed),
             )
 
@@ -1485,6 +1806,16 @@ class LiveSession:
         :class:`CheckSelectionError` for an unknown ID, ``BudgetExhausted`` when the budget runs out,
         and :class:`CheckFailed` when the check raises or returns invalid drafts.
         """
+        findings, _ = await self._run_check_counted(check_id, refresh=refresh, reused_out=reused_out)
+        return findings
+
+    async def _run_check_counted(
+        self,
+        check_id: str,
+        *,
+        refresh: bool = False,
+        reused_out: list[str] | None = None,
+    ) -> tuple[list[Finding], int]:
         check = self.registry.get(check_id)
         if check is None:
             available = ', '.join(sorted(self.registry)) or '(none installed)'
@@ -1524,19 +1855,24 @@ class LiveSession:
             else:
                 drafts = await anyio.to_thread.run_sync(check.review, evidence)
         except BudgetExhausted:
-            await _record_coverage(self._store, self.run_id, check, self.captured)
+            async with self._findings_lock:
+                await _record_coverage(self._store, self.run_id, check, list(self.captured))
             raise
         except ScopeViolation as exc:
             raise CheckFailed(check_id, f'probe left the engagement scope: {exc}') from exc
         except Exception as exc:
             raise CheckFailed(check_id, f'raised {type(exc).__name__}: {exc}') from exc
-        findings = _finalize([check], [drafts], self.captured)
-        known = {finding.id for finding in self.findings}
-        new = [finding for finding in findings if finding.id not in known]
-        await self._store.commit_findings(self.run_id, new)
-        self.findings.extend(new)
-        await _record_coverage(self._store, self.run_id, check, self.captured)
-        return findings
+        # Serialize finding deduplication, persistence, in-memory publication, and coverage upserts without
+        # holding ``_findings_lock`` across network probes or worker-thread check execution (#443).
+        async with self._findings_lock:
+            captured_snapshot = list(self.captured)
+            findings = _finalize([check], [drafts], captured_snapshot)
+            known = {finding.id for finding in self.findings}
+            new = [finding for finding in findings if finding.id not in known]
+            await self._store.commit_findings(self.run_id, new)
+            self.findings.extend(new)
+            await _record_coverage(self._store, self.run_id, check, captured_snapshot)
+        return findings, len(new)
 
 
 @asynccontextmanager
