@@ -11,6 +11,7 @@ from typing import Any, cast
 import anyio
 import pytest
 from pydantic_ai import Agent
+from pydantic_ai.exceptions import ApprovalRequired, SkipToolExecution
 from pydantic_ai.messages import (
     InstructionPart,
     ModelMessage,
@@ -20,8 +21,10 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.tools import DeferredToolRequests, ToolDefinition
 from pydantic_ai_harness.ask_user import TOOL_NAME as ASK_USER_TOOL_NAME
-from pydantic_ai_harness.ask_user import AskUser
+from pydantic_ai_harness.ask_user import AskUser, AskUserAnswer, AskUserResponse
+from pydantic_ai_harness.permissions import PermissionRequest, approval_metadata, person_only_request
 from pydantic_ai_harness.plan_mode import (
     PlanApprovalDecision,
     PlanApprovalRequest,
@@ -40,7 +43,13 @@ from pydantic_ai_pax.plugins import (
     SessionStart,
     TurnStart,
 )
-from pydantic_ai_pax.runtime.permissions import ApprovalHandler, DenyUnansweredInSession
+from pydantic_ai_pax.runtime.permissions import (
+    APPROVE,
+    DENY,
+    ApprovalHandler,
+    DenyUnansweredInSession,
+    plain_requests,
+)
 from pydantic_ai_pax.runtime.plan_mode import SessionPlanMode, has_plan_mode_guard
 from pydantic_ai_pax.runtime.session_runtime import create_shell
 from rich.console import Console
@@ -52,6 +61,9 @@ from partex.agent_adapter.approval import Decision, WriteAction, WriteGate
 from partex.agent_adapter.plan_mode import (
     PARTEX_PLAN_MODE_INSTRUCTIONS,
     PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC,
+    PARTEX_PLAN_MODE_INSTRUCTIONS_NO_PLANNING,
+    PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS,
+    PENDING_APPROVAL_REASON,
     PLAN_MODE_ALLOWED_TOOLS,
     PLAN_MODE_DENIED_TOOLS,
     UNATTENDED_PLAN_DENIAL,
@@ -501,7 +513,9 @@ def test_shared_history_append_only_guidance_and_deduplication(tmp_path: Path, t
             assert seen_instructions == ['STATIC_PREFIX', 'STATIC_PREFIX', 'STATIC_PREFIX']
             assert seen_contexts[0] == []
             assert len(seen_contexts[1]) == 1
-            assert PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC in seen_contexts[1][0]
+            # PlanMode(planning=False) binds no Planning, so no planning tool is advertised (#474).
+            assert PARTEX_PLAN_MODE_INSTRUCTIONS_NO_PLANNING in seen_contexts[1][0]
+            assert 'write_plan' not in seen_contexts[1][0]
             assert 'add_subtask' not in seen_contexts[1][0]
             assert len(seen_contexts[2]) == 2
             assert 'withdrawn' in seen_contexts[2][1].lower()
@@ -541,44 +555,50 @@ def test_shared_history_append_only_guidance_and_deduplication(tmp_path: Path, t
             assert isinstance(emitted, InstructionPart)
             assert emitted.dynamic is True
             assert emitted.on_change == 'append'
-            assert emitted.content == PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC
+            assert emitted.content == PARTEX_PLAN_MODE_INSTRUCTIONS_NO_PLANNING
 
     anyio.run(go)
 
 
-def test_real_session_mid_turn_toggle_blocks_same_turn(
+def test_real_session_mid_turn_toggle_asks_first_then_full_plan_mode_next_prompt(
     tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A mid-turn ``/plan on`` follows Pax: marked tools ask a person first this turn, then full Plan Mode (#473)."""
     eng = _engagement(tmp_path, target_app)
     db = tmp_path / 'partex.db'
+    asked: list[PermissionRequest] = []
+    answers = {'http_request': APPROVE, 'run_check': DENY}
+
+    async def scripted_approval(self: Any, request: PermissionRequest) -> AskUserResponse:
+        del self
+        asked.append(request)
+        return AskUserResponse(answers=(AskUserAnswer(header='approve', selected=(answers[request.call.tool_name],)),))
+
+    monkeypatch.setattr(plan_mode_mod.TerminalAnswerer, 'ask_approval', scripted_approval)
 
     async def body(shell: Any, agent: Agent[TesterDeps, str], deps: TesterDeps) -> None:
         assert shell.plan_mode.active is False
-        seen_tools_off: list[set[str]] = []
-
+        seen: list[tuple[set[str], str]] = []
         step = 0
-        # Toggle Plan Mode on mid-turn (simulating Shift+Tab between step 0 and step 1).
-        toggled = False
 
         def respond_and_toggle(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            nonlocal step, toggled
+            nonlocal step
             del messages
-            if step == 0:
-                seen_tools_off.append({tool.name for tool in info.function_tools})
-                step += 1
-                return ModelResponse(parts=[ToolCallPart(tool_name='discover_js_assets', args={}, tool_call_id='c1')])
+            seen.append(({tool.name for tool in info.function_tools}, info.instructions or ''))
+            step += 1
             if step == 1:
-                step += 1
-                toggled = True
+                return ModelResponse(parts=[ToolCallPart(tool_name='discover_js_assets', args={}, tool_call_id='c1')])
+            if step == 2:
+                # Shift+Tab mid-turn: Pax's SessionPlanMode is pending until the next prompt binds PlanMode.
                 shell.plan_mode.toggle()
-                # Step 2 (SAME turn, before Pax binds its guard on the next prompt) attempts GET and run_check.
+                assert shell.plan_mode.pending_on is True
                 return ModelResponse(
                     parts=[
                         ToolCallPart(tool_name='http_request', args={'method': 'GET', 'path': '/'}, tool_call_id='c2'),
                         ToolCallPart(tool_name='run_check', args={'check_id': 'version-disclosure'}, tool_call_id='c3'),
                     ]
                 )
-            return ModelResponse(parts=[TextPart('done')])
+            return ModelResponse(parts=[TextPart('plan as text')])
 
         baseline_spent = deps.session.requests_spent
         baseline_reqs = len(target_app.requests)
@@ -591,16 +611,47 @@ def test_real_session_mid_turn_toggle_blocks_same_turn(
                 capabilities=shell.run_plugins(),
             )
 
-        assert toggled is True
         assert shell.plan_mode.active is True
         # ask_user_question is hidden outside Plan Mode on interactive TTYs.
-        assert ASK_USER_TOOL_NAME not in seen_tools_off[0]
+        assert ASK_USER_TOOL_NAME not in seen[0][0]
 
+        # Each marked call was put to a person (no approve-for-session) instead of a flat denial.
+        assert [request.call.tool_name for request in asked] == ['http_request', 'run_check']
+        assert all(request.person_only for request in asked)
+        assert all(request.reason == PENDING_APPROVAL_REASON for request in asked)
+        returns = _tool_returns(result.all_messages())
+        assert 'Plan mode is active' not in str(returns['http_request'][0].content)
+        assert 'denied' in str(returns['run_check'][0].content)
+        assert deps.session.requests_spent == baseline_spent + 1
+        assert len(target_app.requests) == baseline_reqs + 1
+
+        # After the toggle the model is told full Plan Mode starts next prompt, and is not pointed at tools
+        # this turn lacks.
+        tools_after, instructions_after = seen[-1]
+        assert PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS in instructions_after
+        assert PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS not in seen[1][1]
+        assert 'exit_plan_mode' not in tools_after
+        assert 'write_plan' not in tools_after
+
+        # Next prompt: Pax binds PlanMode, so marked tools are denied outright and exit_plan_mode is offered.
+        asked.clear()
+        seen.clear()
+        next_turn = _scripted([[('http_request', {'method': 'GET', 'path': '/'})]])
+        captured: list[set[str]] = []
+
+        def capture(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            captured.append({tool.name for tool in info.function_tools})
+            return next_turn.function(messages, info)
+
+        with shell.plan_mode.turn(bound=True):
+            assert shell.plan_mode.pending_on is False
+            result = await agent.run('next', deps=deps, model=_streaming(capture), capabilities=shell.run_plugins())
         returns = _tool_returns(result.all_messages())
         assert 'Plan mode is active: target HTTP requests are disabled' in str(returns['http_request'][0].content)
-        assert 'Plan mode is active: security check executions are disabled' in str(returns['run_check'][0].content)
-        assert deps.session.requests_spent == baseline_spent
-        assert len(target_app.requests) == baseline_reqs
+        assert asked == []
+        assert 'exit_plan_mode' in captured[0]
+        assert 'write_plan' in captured[0]
+        assert len(target_app.requests) == baseline_reqs + 1
 
     _with_real_shell(monkeypatch, body, force_terminal=True)
     anyio.run(
@@ -778,6 +829,97 @@ def test_real_session_basic_vs_subtask_instructions_and_ask_user_gating(
             console=Console(file=io.StringIO(), force_terminal=True),
         )
     )
+
+
+def _guard_ctx(capabilities: dict[str, Any], *, approved: bool = False, metadata: object = None) -> Any:
+    return type(
+        'GuardCtx',
+        (),
+        {
+            'capabilities': capabilities,
+            'messages': [],
+            'run_id': 'r1',
+            'conversation_id': None,
+            'tool_call_approved': approved,
+            'tool_call_metadata': metadata,
+            'durability': type('Dur', (), {'active': False})(),
+        },
+    )()
+
+
+def test_guidance_names_only_bound_tools_and_ask_user_never_approves() -> None:
+    """#474: no planning or exit_plan_mode tool is advertised unless bound; ask_user_question is not approval."""
+    part_fn = PartexPlanModeGuidance[Any]().get_instructions()
+    for text in (
+        PARTEX_PLAN_MODE_INSTRUCTIONS,
+        PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC,
+        PARTEX_PLAN_MODE_INSTRUCTIONS_NO_PLANNING,
+        PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS,
+    ):
+        assert 'ask_user_question is only for clarifying questions' in text
+        assert 'never approves the plan' in text
+
+    # Fail-closed --plan startup: no PlanMode or Planning is bound, so neither is named.
+    fail_closed = PartexPlanModeGuard[Any](is_active=lambda _ctx: False, fail_closed_reason=lambda: 'startup failed')
+    text = str(part_fn(_guard_ctx({'g': fail_closed})).content)
+    for name in ('write_plan', 'read_plan', 'update_task_status', 'add_subtask', 'exit_plan_mode('):
+        assert name not in text
+    assert '/plan off' in text
+
+    # PlanMode bound with subtask Planning: the full tool list and exit_plan_mode.
+    bound = PlanMode[Any](active=True, planning=Planning[Any](enable_subtasks=True))
+    host_on = PartexPlanModeGuard[Any](is_active=lambda _ctx: True, host_active=lambda: True)
+    emitted = part_fn(_guard_ctx({'g': host_on, 'pm': bound}))
+    assert emitted.content == PARTEX_PLAN_MODE_INSTRUCTIONS
+
+    # Host on, nothing bound yet (Pax pending_on): pending guidance only.
+    assert host_on.pending_for(_guard_ctx({'g': host_on})) is True
+    assert host_on.pending_for(_guard_ctx({'g': host_on, 'pm': bound})) is False
+    emitted = part_fn(_guard_ctx({'g': host_on}))
+    assert emitted.content == PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS
+
+
+def test_pending_guard_holds_marked_tools_for_a_person_only() -> None:
+    """#473: while pending, marked tools are held for a person; an agent's approval does not release them."""
+    guard = PartexPlanModeGuard[Any](is_active=lambda _ctx: True, host_active=lambda: True)
+    tool_def = ToolDefinition(name='http_request', metadata=tool_plan_mode_metadata('http_request'))
+    call = ToolCallPart(tool_name='http_request', args={'method': 'GET', 'path': '/'}, tool_call_id='c1')
+    args = {'method': 'GET', 'path': '/'}
+
+    async def go() -> None:
+        with pytest.raises(ApprovalRequired) as held:
+            await guard.before_tool_execute(_guard_ctx({'g': guard}), call=call, tool_def=tool_def, args=args)
+        metadata = held.value.metadata
+        assert person_only_request(metadata) is True
+        requests = DeferredToolRequests(approvals=[call], metadata={'c1': metadata or {}})
+        [plain] = plain_requests(requests)
+        assert plain.reason == PENDING_APPROVAL_REASON
+        assert plain.person_only is True
+
+        by_agent = _guard_ctx({'g': guard}, approved=True, metadata=approval_metadata('agent'))
+        with pytest.raises(ApprovalRequired):
+            await guard.before_tool_execute(by_agent, call=call, tool_def=tool_def, args=args)
+
+        by_person = _guard_ctx({'g': guard}, approved=True, metadata=approval_metadata('person'))
+        assert await guard.before_tool_execute(by_person, call=call, tool_def=tool_def, args=args) == args
+
+        # Once PlanMode is bound (next prompt), even a person's earlier approval is denied outright.
+        bound_ctx = _guard_ctx(
+            {'g': guard, 'pm': PlanMode[Any](active=True, planning=False)},
+            approved=True,
+            metadata=approval_metadata('person'),
+        )
+        with pytest.raises(SkipToolExecution):
+            await guard.before_tool_execute(bound_ctx, call=call, tool_def=tool_def, args=args)
+
+        # Fail-closed --plan startup never asks: it denies.
+        failed = PartexPlanModeGuard[Any](
+            is_active=lambda _ctx: False, host_active=lambda: True, fail_closed_reason=lambda: 'startup failed'
+        )
+        with pytest.raises(SkipToolExecution):
+            await failed.before_tool_execute(_guard_ctx({'g': failed}), call=call, tool_def=tool_def, args=args)
+
+    anyio.run(go)
 
 
 def test_skip_audit_and_journey_rendering(tmp_path: Path, target_app: Any) -> None:

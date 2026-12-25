@@ -264,7 +264,7 @@ Slash commands are intercepted by the Pax terminal host and never exposed to the
 | `/cred [set NAME \| list \| clear NAME]` | `agent` | Holds a credential in memory, typed at a hidden prompt. The agent uses it as `{{cred:NAME}}`; every such request waits for approval. `partex.sh` also loads exported `PARTEX_CRED_*` variables. |
 | `/cred otp [NAME]` | `agent` | Enter a single-use code at the hidden prompt. The default name is `PARTEX_CRED_OTP`. Keep the value out of chat and the command line. |
 | `/budget [N \| +N \| unlimited]` | `agent` | Shows the request budget, or stages a new `max_requests`; takes effect only after `/budget confirm`. Requests already used still count. The last confirmed ceiling also limits later `partex verify` replays of the run. |
-| `/plan [on\|off\|status]` or Shift+Tab | `agent` | Inspect or toggle [Plan Mode](#plan-mode-and-startup-traffic). The guard applies to new tool calls immediately. |
+| `/plan [on\|off\|status]` or Shift+Tab | `agent` | Inspect or toggle [Plan Mode](#plan-mode-and-startup-traffic). Mid-turn, target, check, report-write and search calls ask you first; full Plan Mode starts on the next prompt. |
 | `/report [path]` | `agent` | Writes a secret-redacted Markdown report of the active run to disk. |
 | `/secrets [path]` | `agent` | Writes captured secret values to a mode-`0600` file on disk without echoing them to chat. |
 

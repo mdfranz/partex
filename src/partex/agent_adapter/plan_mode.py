@@ -7,10 +7,12 @@ Instead, :class:`PlanModePlugin` supplies the ``partex``-specific pieces that Pa
 and composes with:
 
 - always-bound :class:`PartexPlanModeGuard` (NOT a subclass of Harness ``PlanModeGuard``), which
-  enforces marked-tool denials immediately even after a mid-turn ``/plan on`` / ``Shift+Tab``,
-  fails closed if ``--plan`` startup activation fails, and hides ``ask_user_question`` outside Plan Mode;
-- append-only :class:`PartexPlanModeGuidance` (active whenever any guard is active, matching the
-  bound ``Planning`` toolset so basic mode never advertises subtask-only tools);
+  denies marked tools while Plan Mode is bound, fails closed if ``--plan`` startup activation fails,
+  and hides ``ask_user_question`` outside Plan Mode. After a mid-turn ``/plan on`` / ``Shift+Tab``
+  (Pax ``SessionPlanMode.pending_on``: ``PlanMode`` is not bound until the next prompt) it follows Pax
+  and holds each marked tool for a person's approval for the rest of that turn (#473);
+- append-only :class:`PartexPlanModeGuidance` (active whenever any guard is active, naming only the
+  planning and ``exit_plan_mode`` tools actually bound, and the pending mid-turn state; #474);
 - ``Planning(enable_subtasks=True)`` + ``PlanPanels`` when ``--plan`` starts active;
 - TTY-only ``AskUser`` and an auditing ``ApprovalHandler`` routing ``exit_plan_mode`` through
   :func:`auditing_plan_approver` (omitted on non-TTY / headless consoles so Pax's
@@ -28,14 +30,14 @@ from typing import Any
 from anyio import to_thread
 from pydantic_ai import AgentStreamEvent, RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
-from pydantic_ai.exceptions import SkipToolExecution
+from pydantic_ai.exceptions import ApprovalRequired, SkipToolExecution
 from pydantic_ai.messages import InstructionPart, ToolCallPart
 from pydantic_ai.tools import ToolDefinition, ToolDenied
 from pydantic_ai_harness._capability_tree import capabilities_of_type
 from pydantic_ai_harness._plan_mode_markers import DENIED_IN_PLAN_MODE_METADATA_KEY
 from pydantic_ai_harness.ask_user import TOOL_NAME as ASK_USER_TOOL_NAME
 from pydantic_ai_harness.ask_user import AskUser
-from pydantic_ai_harness.permissions import Permissions
+from pydantic_ai_harness.permissions import Permissions, approved_by
 from pydantic_ai_harness.plan_mode import (
     PlanApprovalDecision,
     PlanApprovalRequest,
@@ -113,28 +115,78 @@ _PLAN_MODE_INSTRUCTIONS_PREFIX = (
     '(read tools, discover_js_assets, list_seed_surface, and Monty run_code remain available). '
     'When scope or testing-track choices materially affect the plan and ask_user_question is available, '
     'ask concise clarifying questions before finalizing. '
+    'ask_user_question is only for clarifying questions: an answer never approves the plan or exits plan mode, '
+    'and disabled tools stay disabled afterwards. '
 )
 _PLAN_MODE_INSTRUCTIONS_SUFFIX = (
     'Do not attempt to bypass disabled tools or assume plan approval pre-approves state-changing writes '
-    '(WriteGate still approves every non-safe or credentialed request individually). '
+    '(WriteGate still approves every non-safe or credentialed request individually).'
+)
+
+_PLAN_MODE_PLAN_COST = (
+    'noting target surfaces, relevant skill playbooks, and estimated HTTP request and write-budget cost per wave. '
+)
+_PLAN_MODE_SUBTASK_TOOLS = 'write_plan, read_plan, update_task_status, add_subtask, set_dependency, get_available_tasks'
+_PLAN_MODE_BASIC_TOOLS = 'write_plan, read_plan, update_task_status, update_task_statuses'
+_PLAN_MODE_EXIT = (
+    'Only exit_plan_mode(summary=...) asks the operator to approve the plan. '
     'When ready, call exit_plan_mode(summary=...) for operator approval or typed revision feedback.'
 )
-
-PARTEX_PLAN_MODE_INSTRUCTIONS = (
-    _PLAN_MODE_INSTRUCTIONS_PREFIX
-    + 'Write a prioritized wave plan with your planning tools (write_plan, read_plan, update_task_status, '
-    'add_subtask, set_dependency, get_available_tasks) noting target surfaces, relevant skill playbooks, '
-    'and estimated HTTP request and write-budget cost per wave. ' + _PLAN_MODE_INSTRUCTIONS_SUFFIX
+_PLAN_MODE_NO_EXIT = (
+    'exit_plan_mode is not available, so present the plan as text and wait: '
+    'only the operator can end plan mode (/plan off).'
 )
 
-PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC = (
-    _PLAN_MODE_INSTRUCTIONS_PREFIX
-    + 'Write a prioritized wave plan with your planning tools (write_plan, read_plan, update_task_status, '
-    'update_task_statuses) noting target surfaces, relevant skill playbooks, '
-    'and estimated HTTP request and write-budget cost per wave. ' + _PLAN_MODE_INSTRUCTIONS_SUFFIX
+
+def _plan_mode_instructions(*, planning_tools: str | None, exit_tool: bool) -> str:
+    """Plan Mode guidance naming only the planning and ``exit_plan_mode`` tools actually bound (#474)."""
+    if planning_tools is None:
+        plan = 'Write a prioritized wave plan as text ' + _PLAN_MODE_PLAN_COST
+    else:
+        plan = f'Write a prioritized wave plan with your planning tools ({planning_tools}) ' + _PLAN_MODE_PLAN_COST
+    return (
+        _PLAN_MODE_INSTRUCTIONS_PREFIX
+        + plan
+        + _PLAN_MODE_INSTRUCTIONS_SUFFIX
+        + ' '
+        + (_PLAN_MODE_EXIT if exit_tool else _PLAN_MODE_NO_EXIT)
+    )
+
+
+PARTEX_PLAN_MODE_INSTRUCTIONS = _plan_mode_instructions(planning_tools=_PLAN_MODE_SUBTASK_TOOLS, exit_tool=True)
+PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC = _plan_mode_instructions(planning_tools=_PLAN_MODE_BASIC_TOOLS, exit_tool=True)
+PARTEX_PLAN_MODE_INSTRUCTIONS_NO_PLANNING = _plan_mode_instructions(planning_tools=None, exit_tool=True)
+"""Guidance for a ``PlanMode`` bound without ``Planning``: names no planning tools (#474)."""
+
+PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS = (
+    'Partex plan mode was switched on during this turn. Full plan mode, with planning tools and exit_plan_mode, '
+    "starts on the operator's next prompt. For the rest of this turn, target-reaching, check, report-write, and "
+    'external web-search tools (http_request, http_request_batch, download_asset, run_check, save_report, web_search) '
+    'ask the operator before each call; do not retry a call the operator denied. '
+    'Stop testing: summarize what you have found, write your proposed plan as text, and end the turn. '
+    'ask_user_question is only for clarifying questions: an answer never approves the plan or exits plan mode.'
 )
+"""Guidance while Pax ``SessionPlanMode.pending_on`` (Plan Mode on mid-turn, ``PlanMode`` not yet bound; #473)."""
+
+PENDING_APPROVAL_REASON = 'Plan mode was switched on during this turn: approve this call before it runs.'
+"""Reason shown in the operator's approval picker for a marked tool held while Plan Mode is pending."""
 
 UNATTENDED_PLAN_DENIAL = 'Plan mode cannot be approved in a non-interactive or headless session; stay in plan mode.'
+
+
+def plan_mode_bound[DepsT](ctx: RunContext[DepsT]) -> bool:
+    """Whether a Harness ``PlanMode`` guard (and so ``exit_plan_mode``) is bound for this run."""
+    return bool(plan_mode_guards(list(ctx.capabilities.values())))
+
+
+def pending_approval() -> ApprovalRequired:
+    """Hold a marked tool for a person's approval, as Pax's ``read-only`` mode does mid-turn (#473).
+
+    The metadata is the Harness plain person-only approval shape, so Pax's ``approval_handler`` asks the
+    operator (with no approve-for-session choice) and records the answer as the person's; without a
+    handler (non-TTY / headless) Pax's ``DenyUnansweredInSession`` denies the call.
+    """
+    return ApprovalRequired(metadata={'permissions': {'person_only': True}, 'reason': PENDING_APPROVAL_REASON})
 
 
 def tool_plan_mode_metadata(tool_name: str) -> dict[str, str] | None:
@@ -223,16 +275,20 @@ def headless_plan_approver(
 
 @dataclass(kw_only=True)
 class PartexPlanModeGuard[DepsT](AbstractCapability[DepsT]):
-    """Always-bound ``partex`` guard enforcing Plan Mode immediately (including mid-turn toggles).
+    """Always-bound ``partex`` guard enforcing Plan Mode, including mid-turn toggles.
 
     Intentionally does NOT subclass Harness ``PlanModeGuard``, so Pax's ``has_plan_mode_guard`` stays
     ``False`` and ``SessionPlanMode`` keeps owning ``/plan``, ``Shift+Tab``, and the footer indicator.
-    Also fails closed when ``--plan`` startup activation fails, and hides ``ask_user_question`` outside
-    Plan Mode so default non-Plan-Mode TTY tool surfaces stay unchanged.
+    While Plan Mode is bound it denies marked tools. After a mid-turn ``/plan on`` (*host_active* is on
+    but no Harness ``PlanMode`` is bound until the next prompt) it holds each marked tool for a person's
+    approval instead, matching Pax's mid-turn ``read-only`` mode (#473). Also fails closed when ``--plan``
+    startup activation fails, and hides ``ask_user_question`` outside Plan Mode so default
+    non-Plan-Mode TTY tool surfaces stay unchanged.
     """
 
     is_active: Callable[[RunContext[DepsT]], bool]
     fail_closed_reason: Callable[[], str | None] = lambda: None
+    host_active: Callable[[], bool] = lambda: False
     on_active_observed: Callable[[], None] | None = None
     gate_ask_user: bool = True
     id: str | None = 'partex_plan_mode_guard'
@@ -247,6 +303,10 @@ class PartexPlanModeGuard[DepsT](AbstractCapability[DepsT]):
 
     def active_for(self, ctx: RunContext[DepsT]) -> bool:
         return self.fail_closed_reason() is not None or self.is_active(ctx)
+
+    def pending_for(self, ctx: RunContext[DepsT]) -> bool:
+        """Pax's ``pending_on``: Plan Mode was switched on mid-turn and ``PlanMode`` is not bound yet."""
+        return self.fail_closed_reason() is None and self.host_active() and not plan_mode_bound(ctx)
 
     async def prepare_tools(self, ctx: RunContext[DepsT], tool_defs: list[ToolDefinition]) -> list[ToolDefinition]:
         if self.gate_ask_user and not self.active_for(ctx):
@@ -272,6 +332,10 @@ class PartexPlanModeGuard[DepsT](AbstractCapability[DepsT]):
         if isinstance(denied, str):
             if reason is not None:
                 raise SkipToolExecution(ToolDenied(f'{reason}: {denied} are disabled (fail closed).'))
+            if active and self.pending_for(ctx):
+                if ctx.tool_call_approved and approved_by(ctx.tool_call_metadata) == 'person':
+                    return args
+                raise pending_approval()
             if active:
                 raise SkipToolExecution(
                     ToolDenied(
@@ -287,9 +351,11 @@ class PartexPlanModeGuidance[DepsT](AbstractCapability[DepsT]):
     """Append-only ``partex`` Plan Mode guidance emitted only while a guard is active.
 
     Uses ``InstructionPart(..., dynamic=True, name='partex_plan_mode', on_change='append')`` so toggling
-    Plan Mode on or off never invalidates the static instruction cache prefix. Matches the bound
-    ``Planning`` capability so basic mode (no ``enable_subtasks``) never advertises subtask-only tools,
-    and skips emitting when an active Harness guard already carries these instructions.
+    Plan Mode on or off never invalidates the static instruction cache prefix. Names only the tools bound
+    for the run: subtask tools only with ``Planning(enable_subtasks=True)``, no planning tools without
+    ``Planning``, and ``exit_plan_mode`` only with a Harness ``PlanMode`` (#474). While Plan Mode is pending
+    mid-turn it emits :data:`PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS` instead (#473). Skips emitting when an
+    active Harness guard already carries these instructions.
     """
 
     id: str | None = 'partex_plan_mode_guidance'
@@ -310,8 +376,15 @@ class PartexPlanModeGuidance[DepsT](AbstractCapability[DepsT]):
                 for guard in active_harness
             )
             if (active_harness or active_partex) and not already_provided:
-                subtasks = any(planning.enable_subtasks for planning in capabilities_of_type(caps, Planning))
-                text = PARTEX_PLAN_MODE_INSTRUCTIONS if subtasks else PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC
+                if not active_harness and any(guard.pending_for(ctx) for guard in active_partex):
+                    text = PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS
+                else:
+                    plannings = capabilities_of_type(caps, Planning)
+                    if any(planning.enable_subtasks for planning in plannings):
+                        tools: str | None = _PLAN_MODE_SUBTASK_TOOLS
+                    else:
+                        tools = _PLAN_MODE_BASIC_TOOLS if plannings else None
+                    text = _plan_mode_instructions(planning_tools=tools, exit_tool=plan_mode_bound(ctx))
             else:
                 text = ''
             return InstructionPart(text, dynamic=True, name='partex_plan_mode', on_change='append')
@@ -377,6 +450,7 @@ def build_agent_plan_mode_guard(control: PlanModeControl) -> PartexPlanModeGuard
             control.is_active() or any(g.is_active(ctx) for g in plan_mode_guards(list(ctx.capabilities.values())))
         ),
         fail_closed_reason=control.fail_closed_reason,
+        host_active=control.is_active,
         on_active_observed=control.mark_active_observed,
         gate_ask_user=True,
     )
@@ -510,6 +584,7 @@ class PlanModePlugin(Plugin[NoSettings, Any]):
                         or any(g.is_active(ctx) for g in plan_mode_guards(list(ctx.capabilities.values())))
                     ),
                     fail_closed_reason=self._fail_closed_reason,
+                    host_active=self._host_plan_active,
                     on_active_observed=self._mark_active_observed,
                     gate_ask_user=True,
                 ),
