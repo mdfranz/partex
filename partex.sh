@@ -56,7 +56,7 @@
 #                            GET/HEAD/OPTIONS surface is sent automatically as seeded probes under the session budget.
 #       --max-evidence-files N
 #                            cap evidence files per bundle, including HAR imports [PARTEX_MAX_EVIDENCE_FILES, default 500]
-#       --keep-static        include static media and bodyless 304s when importing a HAR with -b
+#       --keep-static        include static media (including bodyless 304s) when importing a HAR with -b
 #       --logfire            also send traces to Logfire [PARTEX_LOGFIRE=1]; needs LOGFIRE_TOKEN (local log is always kept)
 #       --logfire-content    keep prompts and tool I/O out of the secret scrubber in traces [PARTEX_LOGFIRE_CONTENT=1];
 #                            raw tool results can then carry secrets, so use it on non-sensitive targets only

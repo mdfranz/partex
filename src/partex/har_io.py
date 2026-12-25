@@ -488,19 +488,13 @@ def _secret_fields(exchange: HttpExchange) -> list[str]:
 def _static_drop_reason(url: str, status: int, headers: Headers, response: dict[str, Any]) -> str | None:
     if status >= 400 or any(name.lower() == 'set-cookie' for name, _ in headers):
         return None
+    if status != 304 and not 200 <= status < 300:
+        return None
 
     raw_content = response.get('content')
     content = cast(dict[str, Any], raw_content) if isinstance(raw_content, dict) else {}
     text = content.get('text')
     has_exported_body = isinstance(text, str) and bool(text)
-    if status == 304:
-        # A Content-Length header can describe the cached representation rather than the transferred body.
-        body_size = response.get('bodySize')
-        if not has_exported_body and not (isinstance(body_size, int) and body_size > 0):
-            return 'not_modified'
-        return None
-    if not 200 <= status < 300:
-        return None
 
     mimes = [value for name, value in headers if name.lower() == 'content-type']
     mime = content.get('mimeType')
@@ -511,6 +505,12 @@ def _static_drop_reason(url: str, status: int, headers: Headers, response: dict[
     if path.endswith(_RETAINED_SUFFIXES) or any(_RETAINED_MIME_RE.search(mime) for mime in media_types):
         return None
     if not (path.endswith(_STATIC_SUFFIXES) or any(mime.startswith(_STATIC_MIME_PREFIXES) for mime in media_types)):
+        return None
+    if status == 304:
+        # A Content-Length header can describe the cached representation rather than the transferred body.
+        body_size = response.get('bodySize')
+        if not has_exported_body and not (isinstance(body_size, int) and body_size > 0):
+            return 'not_modified'
         return None
     if has_exported_body:
         # A captured text body may contradict the MIME type or path, even in a base64 export.
@@ -607,7 +607,7 @@ def import_har(
     inferred as the most frequent request origin. Entries whose origin does not match exactly
     are dropped with a reported count and per-host histogram; zero in-scope entries is an
     operator error (:class:`~partex.errors.ValidationFailed`, ``rule_code='har-empty'``).
-    Static media and bodyless cache revalidations are filtered unless *keep_static* is true.
+    Static media, including its bodyless cache revalidations, is filtered unless *keep_static* is true.
     Successful imports with the same HAR and options produce a byte-identical bundle.
     """
     limit = max_evidence_files()
@@ -665,13 +665,13 @@ def import_har(
     if dropped:
         histogram = ', '.join(f'{host} {count}' for host, count in sorted(dropped_hosts.items()))
         drops.append(f'{dropped} out-of-scope (hosts: {histogram})')
-    if dropped_reasons:
-        reason_histogram = ', '.join(f'{reason} {count}' for reason, count in sorted(dropped_reasons.items()))
-        drops.append(f'{sum(dropped_reasons.values())} in-scope ({reason_histogram})')
     if duplicates:
         drops.append(f'{duplicates} duplicates')
     if drops:
         notes += '; dropped ' + ', '.join(drops)
+    if dropped_reasons:
+        reason_histogram = ', '.join(f'{reason} {count}' for reason, count in sorted(dropped_reasons.items()))
+        notes += f'; filtered {sum(dropped_reasons.values())} in-scope ({reason_histogram})'
 
     root = Path(out_dir)
     evidence_dir = root / _EVIDENCE_DIR

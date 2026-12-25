@@ -262,7 +262,10 @@ def test_import_filters_spa_capture_before_bundle_cap(tmp_path: Path, monkeypatc
     entries = [
         *[har_entry(f'{root}/images/{i}.PNG?v=2') for i in range(100)],
         *[har_entry(f'{root}/font/{i}', content={'mimeType': ' Font/WOFF2; param=value '}) for i in range(100)],
-        *[har_entry(f'{root}/cache/{i}', status=304, response_headers=[('Content-Length', '900')]) for i in range(100)],
+        *[
+            har_entry(f'{root}/cache/{i}.png', status=304, response_headers=[('Content-Length', '900')])
+            for i in range(100)
+        ],
         *[har_entry(f'{root}/api/{i}') for i in range(250)],
     ]
     har = write_har(tmp_path / 'spa.har', entries)
@@ -273,11 +276,30 @@ def test_import_filters_spa_capture_before_bundle_cap(tmp_path: Path, monkeypatc
     assert result.dropped_oversize == 0
     notes = load_bundle(out).manifest.target.notes
     assert notes is not None
-    assert '300 in-scope (not_modified 100, static_asset 200)' in notes
+    assert 'filtered 300 in-scope (not_modified 100, static_asset 200)' in notes
 
     with pytest.raises(ValidationFailed, match='550 in-scope entries exceeds the bundle cap of 500') as excinfo:
         import_har(har, tmp_path / 'keep-static', keep_static=True)
     assert excinfo.value.rule_code == 'har-too-large'
+
+
+def test_import_keeps_bodyless_304s_without_static_media_indicators(tmp_path: Path) -> None:
+    root = 'https://app.example.test'
+    retained = [
+        har_entry(f'{root}/api/users/5', status=304),
+        har_entry(f'{root}/admin', status=304, response_headers=[('Content-Length', '900')]),
+        har_entry(f'{root}/static/app.js', status=304),
+        har_entry(f'{root}/cached.png', status=304, response_headers=[('Content-Type', 'text/html')]),
+    ]
+    static_media = har_entry(f'{root}/icon', status=304, content={'mimeType': 'image/png'})
+    har = write_har(tmp_path / 'warm-cache.har', [static_media, *retained])
+    out = tmp_path / 'bundle'
+    result = import_har(har, out)
+
+    assert result.dropped_reasons == {'not_modified': 1}
+    assert [item.http.request.url for item in load_bundle(out).evidence if isinstance(item, HttpEvidence)] == [
+        entry['request']['url'] for entry in retained
+    ]
 
 
 def test_import_keeps_responses_of_interest_on_static_paths(tmp_path: Path) -> None:
@@ -527,7 +549,7 @@ def test_cli_import_har(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> N
 def test_cli_import_har_keep_static(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     har = write_har(
         tmp_path / 'assets.har',
-        [har_entry('https://app.example.test/photo.jpg'), har_entry('https://app.example.test/cache', status=304)],
+        [har_entry('https://app.example.test/photo.jpg'), har_entry('https://app.example.test/cache.jpg', status=304)],
     )
     out = tmp_path / 'bundle'
     args = ('import-har', str(har), '--out', str(out))

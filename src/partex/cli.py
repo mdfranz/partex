@@ -292,7 +292,9 @@ def build_parser() -> argparse.ArgumentParser:
     import_har_cmd.add_argument(
         '--target', default=None, help='target origin entries must match (default: the most frequent request origin)'
     )
-    import_har_cmd.add_argument('--keep-static', action='store_true', help='include static media and bodyless 304s')
+    import_har_cmd.add_argument(
+        '--keep-static', action='store_true', help='include static media, including its bodyless 304 responses'
+    )
     import_har_cmd.set_defaults(handler=_cmd_import_har)
 
     export_bundle_cmd = subparsers.add_parser(
