@@ -9,7 +9,7 @@ Where a general coding assistant gives a model broad workspace, filesystem, and 
   - **Pydantic** enforces strict data contracts (`extra='forbid'`) across engagements, evidence, findings, and decision outputs.
   - **Pydantic AI** isolates four dedicated agent roles (tester, reviewer, web search, and decision classifier), frames untrusted target bytes, and loads Markdown playbooks as inert deferred capabilities.
   - **Pydantic AI Harness** provides `CodeMode`, loop detection (`DetectLoops`), tool-argument repair, and structured operator approval schemas.
-  - **Pax** runs the terminal UI with operator-only slash commands (`/scope`, `/method`, `/budget`, `/cred`, `/targets`, `/report`, `/secrets`) that never reach the model.
+  - **Pax** runs the terminal UI with operator-only slash commands (`/scope`, `/method`, `/budget`, `/cred`, `/targets`, `/status`, `/journey`, `/report`, `/secrets`) that never reach the model.
   - **Monty** executes model-written Python (`run_code`) inside an in-process sandbox with zero OS authority—exposing only pure read tools and a read-only mount of the current run's downloads.
   - **Logfire** records local-first `0600` JSONL traces by default (with opt-in remote export) while scrubbing credentials and keeping sensitive content out of spans.
 
@@ -28,7 +28,7 @@ Every package below resolves from PyPI through hash-pinned [`uv.lock`](uv.lock) 
 | **Pydantic** (`pydantic`) | Strict data contracts (`extra='forbid'`), discriminated `Evidence` union, `TypeAdapter`, dynamic decision schemas | [`models.py`](src/partex/models.py), [`engagement.py`](src/partex/engagement.py), [`bundle.py`](src/partex/bundle.py), [`storage.py`](src/partex/storage.py), [`decide.py`](src/partex/agent_adapter/decide.py) |
 | **Pydantic AI** (`pydantic-ai-slim[google]`) | Four role-isolated `Agent`s, deferred `Capability` playbooks, untrusted-data framing, `WebSearch(local=None)`, `WrapperModel`, calibrated Decisions | [`agent_adapter/`](src/partex/agent_adapter/__init__.py), [`models_config.py`](src/partex/models_config.py) |
 | **Pydantic AI Harness** (`pydantic-ai-harness[repair-tool-arguments]`) | `CodeMode`, `CodeModeResourceLimits`, `DetectLoops`, `ask_user` schemas, tool-argument repair | [`tester.py`](src/partex/agent_adapter/tester.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
-| **Pax** (`pydantic-ai-pax`, formerly `pydantic-clai2`) | Capability-aware terminal `chat()` loop, `Settings`/`SettingsStore`, operator-only `Plugin`s, `TerminalAnswerer` picker | [`agent_adapter/__init__.py`](src/partex/agent_adapter/__init__.py), [`scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py), [`targets_plugin.py`](src/partex/agent_adapter/targets_plugin.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
+| **Pax** (`pydantic-ai-pax`, formerly `pydantic-clai2`) | Capability-aware terminal `chat()` loop, `Settings`/`SettingsStore`, operator-only `Plugin`s, `TerminalAnswerer` picker | [`agent_adapter/__init__.py`](src/partex/agent_adapter/__init__.py), [`scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py), [`targets_plugin.py`](src/partex/agent_adapter/targets_plugin.py), [`status_plugin.py`](src/partex/agent_adapter/status_plugin.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
 | **Monty** (`pydantic-monty`, `-client`, `-runtime`) | In-process restricted Python subset sandbox (`run_code`) + read-only `/artifacts` `MountDir` | [`tester.py`](src/partex/agent_adapter/tester.py), [`sandboxes.py`](src/partex/sandboxes.py) |
 | **Logfire** (`logfire`) | Local mode-`0600` JSONL span log by default, opt-in `--logfire` remote export, `instrument_pydantic_ai()`, manual metadata spans | [`telemetry.py`](src/partex/telemetry.py), [`target.py`](src/partex/target.py), [`search.py`](src/partex/agent_adapter/search.py), [`decide.py`](src/partex/agent_adapter/decide.py) |
 | **httpx2** (`httpx2`, via the Pydantic AI stack) | `ScopedHttpClient` pinned-resolver transport with `follow_redirects=False` | [`target.py`](src/partex/target.py) |
@@ -42,8 +42,9 @@ Only [`src/partex/agent_adapter/`](src/partex/agent_adapter/__init__.py) imports
 ```mermaid
 flowchart TB
     Operator["Operator Terminal"] -->|"chat() loop"| Pax["Pax (pydantic-ai-pax)"]
-    Pax -->|"operator-only slash commands"| ScopePlug["ScopePlugin (/scope, /report, /secrets)"]
+    Pax -->|"operator-only slash commands"| ScopePlug["ScopePlugin (/scope, /method, /budget, /cred, /report, /secrets)"]
     Pax -->|"operator-only slash commands + status row"| TargetsPlug["TargetsPlugin (/targets + StatusSegment)"]
+    Pax -->|"operator-only slash commands"| StatusPlug["StatusPlugin (/status, /journey)"]
     ScopePlug -->|"binds TTY picker"| Picker["TerminalAnswerer (ask_user)"]
 
     Pax -->|"partex chat"| Reviewer["partex_reviewer_agent (Pydantic AI)"]
@@ -80,7 +81,7 @@ flowchart TB
 
 ### Rename & packaging background
 
-In the Pydantic ecosystem, `pydantic-clai2` was renamed to **`pydantic-ai-pax`** (`pydantic-clai2 0.76.0` is now a deprecated wrapper depending on `pydantic-ai-pax==0.76.0`). `partex` imports directly from `pydantic_ai_pax` across [`src/partex/agent_adapter/__init__.py`](src/partex/agent_adapter/__init__.py), [`scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py), [`targets_plugin.py`](src/partex/agent_adapter/targets_plugin.py), and [`approval.py`](src/partex/agent_adapter/approval.py), while keeping legacy directory/prefix names such as `<db>.clai2/` and `partex-clai2-` for state compatibility.
+In the Pydantic ecosystem, `pydantic-clai2` was renamed to **`pydantic-ai-pax`** (`uv.lock` on `main` pins `pydantic-ai-pax 1.0.0`, `pydantic-ai-harness 1.0.0`, and `pydantic-ai-slim 2.84.0`). `partex` imports directly from `pydantic_ai_pax` across [`src/partex/agent_adapter/__init__.py`](src/partex/agent_adapter/__init__.py), [`scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py), [`targets_plugin.py`](src/partex/agent_adapter/targets_plugin.py), [`status_plugin.py`](src/partex/agent_adapter/status_plugin.py), and [`approval.py`](src/partex/agent_adapter/approval.py), while keeping legacy directory/prefix names such as `<db>.clai2/` and `partex-clai2-` for state compatibility.
 
 ### Stock Pax vs. how `partex` embeds Pax
 
@@ -91,19 +92,22 @@ As described in [the Pax & Harness beta post](https://pydantic.dev/articles/pax-
 | Built-in `Coder` agent (`FileSystem`, shell, editor) | Replaced by bespoke `partex_reviewer_agent` (`chat`) or `partex_tester_agent` (`agent`) | Target responses are untrusted data; the model must never read/write arbitrary host files or run shell commands |
 | Workspace `CodeMode` & speculative reads | `CHAT_SETTINGS = Settings(model=None, code_mode=False, speculative_code_mode=False, session_namer=False)` | Prevents Pax's `WorkspaceCodeMode` from mounting the host CWD; `model=None` prevents saved Pax defaults from overriding `--model`; `session_namer=False` prevents 250-token reasoning-model failures and stops engagement text from being re-sent to a second LLM call |
 | User's global Pax config & drop-in plugins | `partex chat` uses `<db>.clai2/config.db` (`0o700`); `partex agent` uses an ephemeral `tempfile.TemporaryDirectory(prefix='partex-clai2-')` `SettingsStore` | Keeps the operator's personal Pax settings, MCP servers, and third-party plugins out of live engagements |
-| All default plugins enabled | Explicit `builtin_plugins=(...)` allowlist (`TargetsPlugin` for `chat`; `ScopePlugin` + `TargetsPlugin` for `agent`) | `load_plugins=True` is enabled *only* to load `partex`'s own audited plugins while keeping `partex.db.clai2/` isolated |
+| All default plugins enabled | Explicit `builtin_plugins=(...)` allowlist (`TargetsPlugin` + `StatusPlugin` for `chat`; `ScopePlugin` + `TargetsPlugin` + `StatusPlugin` for `agent`) | `load_plugins=True` is enabled *only* to load `partex`'s own audited plugins while keeping `partex.db.clai2/` isolated |
 | Pax CLI request limit | Explicit `usage_limits=UsageLimits(request_limit=request_limit)` (`DEFAULT_REQUEST_LIMIT = 200` in CLI, `40` in `partex.sh`) | `pydantic_ai_pax.chat()` does not apply Pax CLI's `request_limit` setting automatically, so pydantic-ai's default of 50 would otherwise stop long investigations mid-turn |
 
 > **Import-order subtlety:** In [`src/partex/agent_adapter/__init__.py`](src/partex/agent_adapter/__init__.py#L21-L23), `from pydantic_ai_pax import chat` is imported at module top level before any tool calls `frame_untrusted`. Pax registers its own framing tags at import time, and registering tags after escaping has started changes how earlier framed text renders.
 
 ### Operator-only Pax plugins (`Plugin`, `Command`, `StatusSegment`)
 
-In Pax, slash commands are intercepted by the terminal shell and **never sent to the model**. `partex` uses this channel to separate **operator authority** from **model authority**. Both plugins implement `get_capabilities()` returning `()`, guaranteeing that plugin state and cross-target data never enter model context.
+In Pax, slash commands are intercepted by the terminal shell and **never sent to the model**. `partex` uses this channel to separate **operator authority** from **model authority**. All three plugins implement `get_capabilities()` returning `()`, guaranteeing that plugin state and cross-target data never enter model context.
 
 1. **`ScopePlugin` (`partex_scope`)** — [`src/partex/agent_adapter/scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py)
    - `Plugin[NoSettings]`, bridged to the active `LiveSession` via `current_control: ContextVar[ScopeControl | None]`.
-   - Registers three operator-only commands:
-     - `/scope [add <host[:port]|url> | nmap <scan.xml> | confirm | cancel]`: A two-step stage/confirm state machine (`ScopeControl`) with tab completion (`SUBCOMMANDS`). `/scope add` and `/scope nmap` only preview additions and TLS warnings (`-k`); nothing takes effect until the operator explicitly types `/scope confirm`.
+   - Registers six operator-only commands:
+     - `/scope [add <host[:port]|url> | urls <file> [--recursive] | recursive | nmap <scan.xml> | confirm | cancel]`: A two-step stage/confirm state machine (`ScopeControl`) with tab completion (`SUBCOMMANDS`). `/scope add` and `/scope nmap` only preview additions and TLS warnings (`-k`); nothing takes effect until the operator explicitly types `/scope confirm`.
+     - `/method [read | write [N] | delete [N] | budget N | confirm | cancel]`: Stages and confirms live amendments to `scope.allowed_methods` and `scope.max_write_requests` (every write still passes `WriteGate`).
+     - `/budget [N | +N | unlimited | confirm | cancel]`: Stages and confirms live amendments to `scope.max_requests`.
+     - `/cred [set <NAME> | otp | clear <NAME> | list]`: Reads engagement credentials or single-use TOTP/MFA codes at a hidden prompt ([`cred_command.py`](src/partex/agent_adapter/cred_command.py)) into memory only, never echoing secret values into chat or CLI arguments.
      - `/report [path]`: Writes a secret-redacted Markdown report to `<db>.exports/<run_id>.report.md` (or `path`), printing only the path and counts.
      - `/secrets [path]`: Writes unredacted captured secrets to a mode-`0600` file without echoing any secret values into the chat transcript.
    - **Terminal write-approval binding:** Inside `get_capabilities()`, `ScopePlugin` sets `control.write_gate.ask = terminal_asker(self.host)` **only if `self.host.console.is_terminal` is true**. Headless or non-TTY sessions leave `write_gate.ask = None`, so every state-changing HTTP request fails closed.
@@ -116,6 +120,10 @@ In Pax, slash commands are intercepted by the terminal shell and **never sent to
      - **Standalone `pax`:** When `current_targets` is `None`, reads `TargetsPluginSettings.db` → `$PARTEX_DB` → `state_dir() / 'partex.db'`.
    - Registers `/targets [host | --all | --findings | --help]` with dynamic flag and target-host tab completion (`complete=control.completions`).
    - Implements `get_status_segments()` returning a synchronous, I/O-free `StatusSegment` badge (`bound.status_segment`) showing discovered origins, reachable origins, and finding counts in Pax's status bar when bound to a session.
+
+3. **`StatusPlugin` (`partex_status`)** — [`src/partex/agent_adapter/status_plugin.py`](src/partex/agent_adapter/status_plugin.py)
+   - `Plugin[StatusPluginSettings]`, bridged via `current_status: ContextVar[StatusControl | None]` across live `partex agent`, read-only `partex chat`, and standalone `pax` modes.
+   - Registers `/status [run_id | --all]` (checks run vs. unrun, loaded vs. offered skills, coverage ledger, and remaining gaps) and `/journey [run_id | --all]` (chronological Rich Markdown methodology timeline rendered from [`status.py`](src/partex/status.py)).
 
 ### Inline write-approval picker (`TerminalAnswerer` + `ask_user`)
 
@@ -135,16 +143,18 @@ Rather than adopting Harness's full `Coder` preset, `partex` cherry-picks three 
 
 | Harness primitive | Import & config | What it does in `partex` |
 | --- | --- | --- |
-| **`CodeMode` & `CodeModeResourceLimits`** | `pydantic_ai_harness.code_mode` (`code_mode_capability()` in [`tester.py`](src/partex/agent_adapter/tester.py#L657-L675)) | Exposes Monty-backed `run_code` directly on `partex_tester_agent` over the 10 read tools and read-only `/artifacts` mount |
-| **`DetectLoops`** | `pydantic_ai_harness.DetectLoops` ([`tester.py`](src/partex/agent_adapter/tester.py#L781)) | Attached in `capabilities=[DetectLoops(), code_mode_capability(artifacts_dir), *skills]` to detect and nudge repetitive probe loops before they burn `max_requests` or `request_limit` |
+| **`CodeMode` & `CodeModeResourceLimits`** | `pydantic_ai_harness.code_mode` (`code_mode_capability()` in [`tester.py`](src/partex/agent_adapter/tester.py#L816-L839)) | Exposes Monty-backed `run_code` directly on `partex_tester_agent` over the 10 read tools and read-only `/artifacts` mount |
+| **`DetectLoops`** | `pydantic_ai_harness.DetectLoops` ([`tester.py`](src/partex/agent_adapter/tester.py#L892)) | Attached in `capabilities=[DetectLoops(), code_mode_capability(artifacts_dir), *skills]` to detect and nudge repetitive probe loops before they burn `max_requests` or `request_limit` |
 | **`ask_user` contracts** | `AskUserRequest`, `AskUserResponse`, `Question`, `QuestionOption` from `pydantic_ai_harness.ask_user` ([`approval.py`](src/partex/agent_adapter/approval.py#L19)) | Typed schema shared between `WriteGate` and Pax's `TerminalAnswerer` for operator write approvals |
 | **`repair-tool-arguments` extra** | `pydantic-ai-harness[repair-tool-arguments]` in [`pyproject.toml`](pyproject.toml#L13) | Repairs malformed JSON tool-call arguments emitted by open-weights or fast models |
 
-### Open Harness roadmap items ([`RUNTIME.md`](RUNTIME.md))
+### Open Harness & multi-agent roadmap items ([`RUNTIME.md`](RUNTIME.md), [`docs/agent-architecture-review.md`](docs/agent-architecture-review.md))
 
-Two Harness enhancements are specified in [`RUNTIME.md`](RUNTIME.md#planned-and-deferred) as open M5 items:
-1. Attaching `CodeMode(tools=['list_findings', 'get_finding', 'lookup_evidence'], eager=True, mount=None, os_access=None)` directly onto `partex_reviewer_agent` (`partex chat`) while keeping Pax's workspace `CodeMode` disabled.
+Two reviewer Harness enhancements are specified in [`RUNTIME.md`](RUNTIME.md#planned-and-deferred) as open M5 items:
+1. Attaching `CodeMode(tools=['list_findings', 'get_finding', 'lookup_evidence'], eager=True, mount=None, os_access=None)` directly onto `partex_reviewer_agent` (`partex chat`, `#212`) while keeping Pax's workspace `CodeMode` disabled.
 2. Benchmarking opt-in **speculative execution** (`CodeMode(..., speculate=['list_findings', 'get_finding', 'lookup_evidence'])`) directly on `partex_reviewer_agent`, avoiding Pax's stock `SpeculativeExecution` allowlist (`SPECULATIVE_TOOLS`, which hardcodes `FileSystem` and `ClaiDocs`).
+
+For the full architectural baseline and phased multi-agent roadmap built on `pydantic-ai-slim 2.84.0`, `pydantic-ai-harness 1.0.0`, and `pydantic-ai-pax 1.0.0`—covering native `PlanMode` (`DENIED_IN_PLAN_MODE_METADATA_KEY`, `/plan` & `Shift+Tab`, opt-in `--plan`, `#441`), System-2 metacognition (`AdaptiveReasoning`, `--planner-model` `Advisor`, `EngagementBudgetReminder`, `TrajectoryJudge`, `#442`), `LiveSession` sub-budget concurrency (`#443`), and parallel specialist `SubAgents` / `DynamicWorkflow` (`#444`)—see [`docs/agent-architecture-review.md`](docs/agent-architecture-review.md).
 
 ---
 
@@ -168,7 +178,7 @@ Because `partex`'s analysis scripts do not need `git`, shell utilities, or arbit
 
 ### Exact sandbox configuration
 
-In [`code_mode_capability()`](src/partex/agent_adapter/tester.py#L652-L675):
+In [`code_mode_capability()`](src/partex/agent_adapter/tester.py#L816-L839):
 
 ```python
 ARTIFACTS_MOUNT = '/artifacts'
