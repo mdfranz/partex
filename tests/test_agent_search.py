@@ -774,13 +774,13 @@ async def test_run_agent_prints_repeated_content_filter_warning_to_the_operator(
     monkeypatch.setattr(agent_adapter, 'verify_search_model', skip_check)
     monkeypatch.setattr(agent_adapter, 'chat', fake_chat)
     config = SearchModelConfig(
-        spec='anthropic:fake-search',
+        spec='anthropic:fake-search[bold]tag[/bold]',
         provider='anthropic',
-        model_name='fake-search',
+        model_name='fake-search[bold]tag[/bold]',
         auth_mode='api_key',
         model=AlwaysBlockedSearchModel(),
     )
-    console = Console(record=True)
+    console = Console(record=True, width=160)
     await run_agent(
         _engagement(tmp_path, target_app),
         tmp_path / 'runs.db',
@@ -794,7 +794,8 @@ async def test_run_agent_prints_repeated_content_filter_warning_to_the_operator(
 
     output = console.export_text()
     assert output.count('web search warning:') == 1
-    assert 'anthropic:fake-search' in output
+    warning = next(line for line in output.splitlines() if line.startswith('web search warning:'))
+    assert config.spec in warning
     assert 'Live search-model switching is unavailable' in output
     assert './partex.sh --resume -S <provider:model>' in output
 
