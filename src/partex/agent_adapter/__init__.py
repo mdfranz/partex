@@ -41,6 +41,12 @@ from ..storage import RunReader, RunStore, run_artifact_dir
 from ..telemetry import run_span
 from .approval import WriteGate
 from .decide import ChoiceSpec, DecisionResult, DecisionRunner, frame_decision_excerpt
+from .plan_mode import (
+    PLAN_MODE_PLUGIN_FACTORY,
+    PLAN_MODE_PLUGIN_ID,
+    PlanModeControl,
+    current_plan_mode,
+)
 from .reviewer import BRIEFING_PROMPT, build_reviewer_agent
 from .scope_plugin import SCOPE_PLUGIN_FACTORY, SCOPE_PLUGIN_ID, ScopeControl, current_control
 from .search import WebSearcher, build_search_agent, verify_search_model
@@ -214,6 +220,7 @@ async def run_agent(
     decision_model: DecisionModelConfig | None = None,
     request_limit: int = DEFAULT_REQUEST_LIMIT,
     thinking: ThinkingLevel | None = None,
+    plan_mode: bool = False,
     console: Console | None = None,
 ) -> str:
     """Open a new live session on *engagement_path*, brief, then let the operator direct probes in Pax.
@@ -332,9 +339,13 @@ async def run_agent(
                 web_search_enabled=searcher is not None,
                 model_settings=_session_model_settings(tester_settings(safety, thinking)),
             )
+            if plan_mode:
+                console.print(
+                    '[dim]plan mode: active (read-only planning until you approve the plan or run /plan off)[/]'
+                )
             # The operator-only /scope command is a Pax plugin (slash commands exist only as plugins). A
             # private, empty settings store keeps the operator's saved and drop-in Pax plugins out, and
-            # only the partex plugin is declared, so the session loads nothing else (#64).
+            # only the partex plugins are declared, so the session loads nothing else (#64).
             with tempfile.TemporaryDirectory(prefix='partex-clai2-') as config_dir:
                 scope_token = current_control.set(ScopeControl(session, write_gate=write_gate))
                 targets_token = current_targets.set(TargetsControl.for_session(session))
@@ -343,6 +354,14 @@ async def run_agent(
                         session,
                         previous_run_id=from_run,
                         offered_skills=_offered_skill_names(skills),
+                    )
+                )
+                plan_token = current_plan_mode.set(
+                    PlanModeControl(
+                        session=session,
+                        store=store,
+                        start_active=plan_mode,
+                        plan_db_path=Path(config_dir) / 'plan.db',
                     )
                 )
                 try:
@@ -355,12 +374,14 @@ async def run_agent(
                             PluginSettings(id=SCOPE_PLUGIN_ID, factory=SCOPE_PLUGIN_FACTORY),
                             PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),
                             PluginSettings(id=STATUS_PLUGIN_ID, factory=STATUS_PLUGIN_FACTORY),
+                            PluginSettings(id=PLAN_MODE_PLUGIN_ID, factory=PLAN_MODE_PLUGIN_FACTORY),
                         ),
                         console=console,
                         settings=CHAT_SETTINGS,
                         usage_limits=UsageLimits(request_limit=request_limit),
                     )
                 finally:
+                    current_plan_mode.reset(plan_token)
                     current_status.reset(status_token)
                     current_targets.reset(targets_token)
                     current_control.reset(scope_token)

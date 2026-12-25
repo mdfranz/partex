@@ -527,9 +527,14 @@ async def test_run_agent_opens_pax_on_a_live_session(
     assert call['agent'].name == 'partex_tester_agent'
     assert call['agent'].model_settings == {'request_timeout': 240.0}
     assert call['settings'].code_mode is False
-    # Only partex's own /scope, /targets and /status plugins load, from a private settings store (never saved/drop-in ones).
+    # Only partex's own /scope, /targets, /status and plan-mode plugins load, from a private settings store (never saved/drop-in ones).
     assert call['load_plugins'] is True
-    assert [plugin.id for plugin in call['builtin_plugins']] == ['partex_scope', 'partex_targets', 'partex_status']
+    assert [plugin.id for plugin in call['builtin_plugins']] == [
+        'partex_scope',
+        'partex_targets',
+        'partex_status',
+        'partex_plan_mode',
+    ]
     assert 'partex-clai2-' in str(call['store'].path) and call['store'].path.name == 'config.db'
     assert call['deps'].run_id == run_id
     async with await RunStore.open(db) as store:

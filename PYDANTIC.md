@@ -125,6 +125,10 @@ In Pax, slash commands are intercepted by the terminal shell and **never sent to
    - `Plugin[StatusPluginSettings]`, bridged via `current_status: ContextVar[StatusControl | None]` across live `partex agent`, read-only `partex chat`, and standalone `pax` modes.
    - Registers `/status [run_id | --all]` (checks run vs. unrun, loaded vs. offered skills, coverage ledger, and remaining gaps) and `/journey [run_id | --all]` (chronological Rich Markdown methodology timeline rendered from [`status.py`](src/partex/status.py)).
 
+4. **`PlanModePlugin` (`partex_plan_mode`, #441)** — [`src/partex/agent_adapter/plan_mode.py`](src/partex/agent_adapter/plan_mode.py)
+   - Composes with Pax 1.0's built-in `SessionPlanMode` (`/plan`, `Shift+Tab`, footer indicator) without attaching a static `PlanModeGuard` that would disable those controls.
+   - Emits append-only `PartexPlanModeGuidance` (`InstructionPart(..., on_change='append')`) whenever a `PlanModeGuard` is active so toggling Plan Mode stays cache-prefix-safe; attaches `Planning(enable_subtasks=True)` backed by `SqlitePlanStore` + `PlanPanels` on opt-in `--plan` startup; binds `AskUser` and an auditing `ApprovalHandler` (recording secret-scrubbed `plan_approval` rows in `tool_calls`) only when `console.is_terminal` is true (omitted on non-TTY/headless runs so `DenyUnansweredInSession` fails closed).
+
 ### Inline write-approval picker (`TerminalAnswerer` + `ask_user`)
 
 State-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) in [`src/partex/agent_adapter/approval.py`](src/partex/agent_adapter/approval.py) combine Pax's inline terminal UI with Harness's typed question contracts:
@@ -145,6 +149,7 @@ Rather than adopting Harness's full `Coder` preset, `partex` cherry-picks three 
 | --- | --- | --- |
 | **`CodeMode` & `CodeModeResourceLimits`** | `pydantic_ai_harness.code_mode` (`code_mode_capability()` in [`tester.py`](src/partex/agent_adapter/tester.py)) | Exposes Monty-backed `run_code` directly on `partex_tester_agent` over the 10 read tools and read-only `/artifacts` mount |
 | **`DetectLoops`** | `pydantic_ai_harness.DetectLoops` (`build_tester_agent()` in [`tester.py`](src/partex/agent_adapter/tester.py)) | Attached in `capabilities=[DetectLoops(), code_mode_capability(artifacts_dir), *skills]` to detect and nudge repetitive probe loops before they burn `max_requests` or `request_limit` |
+| **`PlanMode`, `Planning`, `DENIED_IN_PLAN_MODE_METADATA_KEY`** | `pydantic_ai_harness.plan_mode`, `planning`, `_plan_mode_markers` ([`plan_mode.py`](src/partex/agent_adapter/plan_mode.py), [`tester.py`](src/partex/agent_adapter/tester.py)) | Marks `http_request`, `http_request_batch`, `download_asset`, `run_check`, `save_report`, and `web_search` denied in Plan Mode (zero-egress default); backs `--plan` startup with `Planning(enable_subtasks=True)` + `SqlitePlanStore` and secret-scrubbed `plan_approval` audit rows (#441) |
 | **`ask_user` contracts** | `AskUserRequest`, `AskUserResponse`, `Question`, `QuestionOption` from `pydantic_ai_harness.ask_user` (`approval_request()` in [`approval.py`](src/partex/agent_adapter/approval.py)) | Typed schema shared between `WriteGate` and Pax's `TerminalAnswerer` for operator write approvals |
 | **`repair-tool-arguments` extra** | `pydantic-ai-harness[repair-tool-arguments]` in [`pyproject.toml`](pyproject.toml) | Repairs malformed JSON tool-call arguments emitted by open-weights or fast models |
 

@@ -947,7 +947,7 @@ emits a passive-reviewable bundle from a live run's captures (redacted by defaul
 | `partex summarize <run-id>` | (re)generate the summary (M4) | `--model`, `--summary-timeout`, `--db` |
 | `partex checks` | list registered checks (kind, scope needs) and their skills | `--json`, `--skill-dir` |
 | `partex sandboxes` | detect which sandboxes (`monty`, `docker`, `podman`, `bubblewrap`) this host can run | `--json` |
-| `partex agent <engagement>` | deterministic `test` pipeline, then interactive agent or autonomous `--auto` loop | `--authorized` (required), `--model`, `--gateway-route`, `--checks`, `--from`, `--insecure`, `--user-agent`, `--allow-method`, `--max-writes` (#223), `--db` |
+| `partex agent <engagement>` | deterministic `test` pipeline, then interactive agent or autonomous `--auto` loop | `--authorized` (required), `--model`, `--gateway-route`, `--checks`, `--from`, `--plan` (#441), `--insecure`, `--user-agent`, `--allow-method`, `--max-writes` (#223), `--db` |
 | `partex browse <engagement>` | browser capture harness (M7): record and actively probe authenticated SPA flows as evidence | `--authorized` (required), `--attach <cdp-port>`, `--db` |
 | `partex chat <run-id>` | read-only review chat over a saved run | `--model`, `--gateway-route`, `--db`, `--no-briefing` |
 | `partex reports <run-id> [name]` | list or print Markdown saved with `save_report` | `--db`, `--json` |
@@ -1126,6 +1126,7 @@ Design rules:
   `Capability(id=skill.name, description=skill.description, instructions=skill.body, defer_loading=True)`.
   The model sees only the compact capability catalog initially and calls the framework-managed
   `load_capability` tool when a playbook is relevant. No tool reads arbitrary files from disk.
+- **Live-session Plan Mode (#441):** `partex agent` marks target-reaching (`http_request`, `http_request_batch`, `download_asset`), check (`run_check`), report-write (`save_report`), and external `web_search` tools with Harness's `DENIED_IN_PLAN_MODE_METADATA_KEY` so Plan Mode is strictly zero-egress (inspect and plan only) until the operator approves the plan or runs `/plan off` (read tools, `discover_js_assets`, `list_seed_surface`, Monty `run_code`, skills, and `Planning` tools stay usable). Pax's `SessionPlanMode` keeps owning `PlanModeGuard`, `/plan`, `Shift+Tab`, and the footer indicator; `PlanModePlugin` composes append-only `PartexPlanModeGuidance` (`InstructionPart(..., dynamic=True, name='partex_plan_mode', on_change='append')` so toggling never invalidates the static cache prefix), `Planning(enable_subtasks=True)` backed by `SqlitePlanStore` + `PlanPanels` when started with opt-in `--plan`, and TTY-only `AskUser` plus an auditing `ApprovalHandler` that records secret-scrubbed `plan_approval` rows in `tool_calls`. Non-TTY/headless sessions omit `AskUser` and the approval handler so Pax's `DenyUnansweredInSession` fails closed without hanging. Plan approval never pre-approves state-changing HTTP writes (`WriteGate` still approves every non-safe or `{{cred:...}}` request individually).
 - **Terminal behavior**: Esc cancels the current turn; failed/cancelled turns retain history
   (Pax semantics); committed findings are unaffected by construction.
 - The agent adapter module is the only file that imports `pydantic_ai_pax`. Tests drive both

@@ -74,6 +74,8 @@
 #                            [PARTEX_REQUEST_LIMIT, default 40]; raise it for a long investigation
 #   -T, --thinking LEVEL     reasoning effort of the tester model: minimal|low|medium|high|xhigh|max
 #                            [PARTEX_THINKING, default: the provider's]; lower is faster and cheaper
+#       --plan               start in zero-egress Plan Mode (read-only planning until plan approval or /plan off)
+#                            [PARTEX_PLAN=1]
 #       --no-tui             run `partex test` + show only [NO_TUI=1]
 #   -h, --help
 # Required for the chat step: PYDANTIC_AI_GATEWAY_API_KEY when the model goes through the Gateway (a bare model
@@ -108,6 +110,7 @@ RESUME=${CHAT_ONLY:+1}
 READ_ONLY=${CHAT_ONLY:+1}
 MAX_REQUESTS_SET=${PARTEX_MAX_REQUESTS:+1} MAX_RPS_SET=${PARTEX_MAX_RPS:+1}  # --resume: override the stored budget/rate
 NO_TUI=${NO_TUI:-}
+PLAN_MODE=${PARTEX_PLAN:+1}
 MAX_REQUESTS=${PARTEX_MAX_REQUESTS:-50}
 MAX_RPS=${PARTEX_MAX_RPS:-2}
 ALLOW_METHODS=(${PARTEX_ALLOW_METHODS:-})
@@ -147,6 +150,7 @@ while [[ $# -gt 0 ]]; do
     -W|--max-writes) MAX_WRITES=${2?$1 needs a value}; shift 2 ;;
     -L|--request-limit) REQUEST_LIMIT=${2?$1 needs a value}; shift 2 ;;
     -T|--thinking) THINKING=${2?$1 needs a value}; shift 2 ;;
+    --plan) PLAN_MODE=1; shift ;;
     --no-tui) NO_TUI=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
@@ -220,6 +224,7 @@ print(runs[-1]["id"] if runs else "")')
   fi
   if [[ -n $READ_ONLY ]]; then
     [[ -z $BUNDLE ]] || { echo "--read-only reviews a saved run; drop -b/--bundle (nothing is sent)" >&2; exit 2; }
+    [[ -z $PLAN_MODE ]] || { echo "--plan is only for live agent sessions; drop --plan with --read-only" >&2; exit 2; }
     exec uv run --quiet partex chat "$RUN_ID" --db "$DB" --model "$MODEL" ${ROUTE:+--gateway-route "$ROUTE"}
   fi
   [[ -z $TARGET_URL ]] || { echo "--resume continues the run's recorded target; drop $TARGET_URL (or start a new session without --resume)" >&2; exit 2; }
@@ -338,6 +343,7 @@ JSON
 fi
 
 if [[ -n $NO_TUI ]]; then
+  [[ -z $PLAN_MODE ]] || { echo "--plan needs the interactive agent session; drop --plan with --no-tui" >&2; exit 2; }
   rc=0
   result=$(partex test "$eng" --authorized --checks version-disclosure --db "$DB" ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive}) || rc=$?
   printf '%s\n' "$result"
@@ -352,5 +358,5 @@ if [[ -n $ROUTE || $MODEL == gateway/* || $MODEL != *:* ]] && [[ -z ${PYDANTIC_A
   exit 1
 fi
 echo "opening a partex agent session on $TARGET_URL (db: $DB)"
-uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" --request-limit "$REQUEST_LIMIT" ${THINKING:+--thinking "$THINKING"} ${ROUTE:+--gateway-route "$ROUTE"} \
+uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" --request-limit "$REQUEST_LIMIT" ${THINKING:+--thinking "$THINKING"} ${PLAN_MODE:+--plan} ${ROUTE:+--gateway-route "$ROUTE"} \
   ${SEARCH_MODEL:+--search-model "$SEARCH_MODEL"} ${DECISION_MODEL:+--decision-model "$DECISION_MODEL"} ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive} ${WRITE_ARGS[@]+"${WRITE_ARGS[@]}"} ${RUN_ID:+--from "$RUN_ID"}
