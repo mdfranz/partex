@@ -440,6 +440,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="tester model's reasoning effort (default: the provider's); lower is faster and cheaper",
     )
+    agent.add_argument(
+        '--plan',
+        action='store_true',
+        help='start in zero-egress Plan Mode (read-only planning until you approve the plan or run /plan off; #441)',
+    )
     agent.add_argument('--skill-dir', **SKILL_DIR_ARGS)
     agent.set_defaults(handler=_cmd_agent)
 
@@ -976,6 +981,7 @@ def _cmd_agent(args: argparse.Namespace) -> int:
             search_model=search_model,
             decision_model=decision_model,
             thinking=args.thinking,
+            plan_mode=bool(args.plan),
             **_request_limit_kwargs(args),
         )
     )
