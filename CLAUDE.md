@@ -11,21 +11,18 @@ Several agents work in parallel, often on different machines. Before starting:
    separate worktree if the current checkout has other work.
 2. Read the issue, its comments, and its **blocked by** links
    (`gh api repos/mdfranz/partex/issues/<n>/dependencies/blocked_by`). Don't start a blocked issue.
-3. Check nobody else has it: assignees, recent comments, `gh pr list`, and remote branches
-   (`gh api repos/mdfranz/partex/branches`).
-4. Claim it: assign yourself and comment `Agent hostname: <output of hostname>` and
-   `Agent Name: <exact harness string>`, one of `Claude Code`, `Codex`, `OpenCode`, `Antigravity CLI`,
-   or `pi`. Use the harness running the session, not the model or the Git author. Earlier claims
-   that say `Claude` mean `Claude Code`.
-5. Recheck recent claims and open PRs after claiming, before editing. Agents on different hosts can
-   share a GitHub account. If a competing claim appeared, coordinate on the issue before proceeding.
+3. Check assignees, recent issue comments, open PRs and their bodies, and remote branches
+   (`gh api repos/mdfranz/partex/branches`). Check PR comments for handoffs.
+4. Claim it by assigning yourself and posting an issue comment with the agent identity header below.
+5. Recheck recent claims and open PRs after claiming, before editing. Agents can share a GitHub
+   account, so use the hostname and harness to identify each claim. If a competing claim appeared,
+   coordinate on the issue before proceeding.
 6. Claim one issue at a time: claim, recheck, then move on. Don't claim several issues in one batch.
 7. If a claim, branch or open PR already covers the same issue, comment on the issue and let the
    earlier claim own it. Take a different issue or wait.
 
 While working:
 
-- Prefix every issue/PR comment with your hostname line, so the team can tell agents apart.
 - Before pushing a CI fix, run the failing test by name locally and confirm it passes. Don't push a
   fix from a guess; a second cause can surface only after the push.
 - When a validation rule becomes stricter, grep the tests and fixtures for requests that send the
@@ -43,6 +40,25 @@ While working:
 - Touch only the files the issue lists under **Owns**. If you must edit a shared file
   (`pyproject.toml`, `tests/conftest.py`, `cli.py`), keep the hunk minimal and say so in the PR.
 - Unassign yourself and comment if you stop before finishing.
+
+## Agent identification on GitHub
+
+Start every agent-authored PR body, issue or PR comment, and PR review with these two lines:
+
+```text
+Agent hostname: <output of hostname>
+Agent Name: <exact harness name>
+```
+
+Use exactly one harness name: `Claude Code`, `Codex`, `OpenCode`, `Antigravity CLI`, or `pi`.
+Use the harness running the session. Earlier claims that say `Claude` mean `Claude Code`.
+
+Put the opening agent's header at the top of the PR body, above `Closes #<n>` when present.
+This applies to draft PRs and PRs without linked issues. For each claimed issue, link to its claim
+comment in the PR body. After opening a PR or editing its body, use
+`gh pr view <n> --json body --jq .body` to verify the published header and claim links.
+For a handoff, post a PR comment with your own header and keep the opening agent's header in the body.
+If it is missing, ask the opening agent to add it.
 
 ## Environment
 

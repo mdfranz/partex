@@ -21,13 +21,15 @@ its current status.  Verification never deletes a finding: both transitions
 retain the original evidence and the replay evidence.
 """
 
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from .credentials import PLACEHOLDER
-from .engine import installed_checks
+from .credentials import PLACEHOLDER, CredentialStore
+from .engagement import ENV_VAR_PATTERN
+from .engine import CREDENTIAL_NAMES_TOOL, installed_checks
 from .errors import BudgetExhausted, PartexError, ScopeViolation, ValidationFailed
 from .ids import verification_id
 from .models import (
@@ -42,6 +44,7 @@ from .models import (
 )
 from .storage import RunStore
 from .target import RequestBudget, ScopedHttpClient
+from .telemetry import bind_session_secrets
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +117,21 @@ def _absolute_replay_url(path: str, origin: str) -> str:
     return f'{origin}{suffix}'
 
 
+async def _stored_credentials(store: RunStore, run_id: str) -> CredentialStore:
+    """Rebuild an in-memory :class:`CredentialStore` from the run's recorded ``PARTEX_*`` env-var names."""
+    var_names: set[str] = set()
+    for call in await store.tool_calls(run_id):
+        if call.tool != CREDENTIAL_NAMES_TOOL or not isinstance(call.args, Mapping):
+            continue
+        for section in ('credentials', 'roles'):
+            mapping = call.args.get(section)
+            if isinstance(mapping, Mapping):
+                var_names.update(
+                    value for value in mapping.values() if isinstance(value, str) and ENV_VAR_PATTERN.fullmatch(value)
+                )
+    return CredentialStore({name: os.environ.get(name, '') for name in sorted(var_names)})
+
+
 async def run_verification(
     run_id: str,
     finding_id: str,
@@ -178,108 +196,111 @@ async def run_verification(
     # another role's replay (#341), while sharing one budget and DNS pin table across the verification.
     budget = RequestBudget(engagement.scope.max_requests, engagement.scope.max_rps, engagement.scope.max_write_requests)
     pins: dict[str, str] = {}
-    try:
-        for request in recipe.requests:
-            if any(
-                PLACEHOLDER.search(part)
-                for part in (
-                    request.path,
-                    request.body or '',
-                    *request.headers.keys(),
-                    *request.headers.values(),
-                )
-            ):
-                raise PartexError('the recipe needs a credential, which verify does not substitute')
-            absolute = _absolute_replay_url(request.path, _origin_of(original))
-            async with ScopedHttpClient(
-                engagement,
-                source=f'capture:{run_id}:verify',
-                on_capture=on_capture,
-                budget=budget,
-                pins=pins,
-            ) as client:
-                await client.request(request.method, absolute, headers=request.headers, body=request.body)
-    except BudgetExhausted as exc:
-        return await _record(
-            store,
-            run_id,
-            finding,
-            replays,
-            verdict='inconclusive',
-            replayable=False,
-            detail=f'replay exhausted the engagement budget: {exc}',
-            counterevidence='budget exhaustion is a local limit, not evidence about the target',
-            requests_spent=budget.requests_spent,
-            transition=False,
-        )
-    except ScopeViolation as exc:
-        raise PartexError(
-            f'replay left the run scope (recipe or target drift): {exc}', rule_code='verify-scope'
-        ) from exc
-    except PartexError as exc:
-        return await _record(
-            store,
-            run_id,
-            finding,
-            replays,
-            verdict='inconclusive',
-            replayable=False,
-            detail=f'replay did not complete: {exc}',
-            counterevidence='no response was captured; unreachability is not evidence of a fix',
-            requests_spent=budget.requests_spent,
-            transition=False,
-        )
+    credentials = await _stored_credentials(store, run_id)
+    with bind_session_secrets(credentials.secrets):
+        try:
+            for request in recipe.requests:
+                if any(
+                    PLACEHOLDER.search(part)
+                    for part in (
+                        request.path,
+                        request.body or '',
+                        *request.headers.keys(),
+                        *request.headers.values(),
+                    )
+                ):
+                    raise PartexError('the recipe needs a credential, which verify does not substitute')
+                absolute = _absolute_replay_url(request.path, _origin_of(original))
+                async with ScopedHttpClient(
+                    engagement,
+                    source=f'capture:{run_id}:verify',
+                    on_capture=on_capture,
+                    budget=budget,
+                    pins=pins,
+                    credentials=credentials,
+                ) as client:
+                    await client.request(request.method, absolute, headers=request.headers, body=request.body)
+        except BudgetExhausted as exc:
+            return await _record(
+                store,
+                run_id,
+                finding,
+                replays,
+                verdict='inconclusive',
+                replayable=False,
+                detail=f'replay exhausted the engagement budget: {exc}',
+                counterevidence='budget exhaustion is a local limit, not evidence about the target',
+                requests_spent=budget.requests_spent,
+                transition=False,
+            )
+        except ScopeViolation as exc:
+            raise PartexError(
+                f'replay left the run scope (recipe or target drift): {exc}', rule_code='verify-scope'
+            ) from exc
+        except PartexError as exc:
+            return await _record(
+                store,
+                run_id,
+                finding,
+                replays,
+                verdict='inconclusive',
+                replayable=False,
+                detail=f'replay did not complete: {exc}',
+                counterevidence='no response was captured; unreachability is not evidence of a fix',
+                requests_spent=budget.requests_spent,
+                transition=False,
+            )
 
-    replay_exchanges = [item for item in replays if isinstance(item, HttpEvidence)]
-    if not replay_exchanges:
-        return await _record(
-            store,
-            run_id,
-            finding,
-            replays,
-            verdict='inconclusive',
-            replayable=False,
-            detail='replay captured no http exchange',
-            counterevidence='no response was captured; unreachability is not evidence of a fix',
-            requests_spent=budget.requests_spent,
-            transition=False,
+        replay_exchanges = [item for item in replays if isinstance(item, HttpEvidence)]
+        if not replay_exchanges:
+            return await _record(
+                store,
+                run_id,
+                finding,
+                replays,
+                verdict='inconclusive',
+                replayable=False,
+                detail='replay captured no http exchange',
+                counterevidence='no response was captured; unreachability is not evidence of a fix',
+                requests_spent=budget.requests_spent,
+                transition=False,
+            )
+        # #176: every captured replay goes to the matcher. Checks that predate the
+        # multi-replay seam keep their single-replay semantics via the first replay.
+        match_all = getattr(check, 'verify_match_all', None)
+        matched = (
+            bool(match_all(finding, original, replay_exchanges))
+            if match_all is not None
+            else bool(check.verify_match(finding, original, replay_exchanges[0]))
         )
-    # #176: every captured replay goes to the matcher. Checks that predate the
-    # multi-replay seam keep their single-replay semantics via the first replay.
-    match_all = getattr(check, 'verify_match_all', None)
-    matched = (
-        bool(match_all(finding, original, replay_exchanges))
-        if match_all is not None
-        else bool(check.verify_match(finding, original, replay_exchanges[0]))
-    )
-    status = replay_exchanges[0].http.response.status_code
-    if matched:
+        status = replay_exchanges[0].http.response.status_code
+        if matched:
+            return await _record(
+                store,
+                run_id,
+                finding,
+                replays,
+                verdict='confirmed',
+                replayable=True,
+                detail=f'replay still exhibits the finding ({finding.subject}); response status {status}',
+                counterevidence=f'the replay reached the target (HTTP {status}); scope, budget, and '
+                'reachability preconditions all held',
+                requests_spent=budget.requests_spent,
+                transition=True,
+            )
         return await _record(
             store,
             run_id,
             finding,
             replays,
-            verdict='confirmed',
+            verdict='not_reproduced',
             replayable=True,
-            detail=f'replay still exhibits the finding ({finding.subject}); response status {status}',
-            counterevidence=f'the replay reached the target (HTTP {status}); scope, budget, and '
-            'reachability preconditions all held',
+            detail=f'replay no longer exhibits the finding ({finding.subject}); response status {status}',
+            counterevidence=f'a clean response arrived (HTTP {status}), so absence is evidence of '
+            'absence, not unreachability',
             requests_spent=budget.requests_spent,
             transition=True,
         )
-    return await _record(
-        store,
-        run_id,
-        finding,
-        replays,
-        verdict='not_reproduced',
-        replayable=True,
-        detail=f'replay no longer exhibits the finding ({finding.subject}); response status {status}',
-        counterevidence=f'a clean response arrived (HTTP {status}), so absence is evidence of '
-        'absence, not unreachability',
-        requests_spent=budget.requests_spent,
-        transition=True,
-    )
 
 
 async def _load_cited(store: RunStore, run_id: str, finding: Finding) -> list[Evidence]:

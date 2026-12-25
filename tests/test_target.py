@@ -1017,24 +1017,31 @@ async def test_control_character_text_is_refused(target_server: FixtureServer) -
 async def test_default_scrubbing_redacts_unregistered_tokens_in_target_paths(
     target_server: FixtureServer, tmp_path: Path
 ) -> None:
-    """Route words survive, but runtime tokens that were never registered as secrets do not (#290 review)."""
+    """Route words survive, but runtime tokens that were never registered as secrets do not on remote Logfire (#290, #415)."""
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
     log_path = tmp_path / 'tokens.jsonl'
-    configure_telemetry(log_path=log_path, remote=False, service_version='test')
+    remote_exporter = InMemorySpanExporter()
+    configure_telemetry(
+        log_path=log_path,
+        remote=False,
+        service_version='test',
+        remote_processors=[SimpleSpanProcessor(remote_exporter)],
+    )
     jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl'
     try:
         async with _stub_client(target_server, lambda request: httpx2.Response(200, text='ok')) as client:
             await client.request('GET', _url(target_server, f'/api/session/{jwt}'))
             await client.request('GET', _url(target_server, '/app;jsessionid=8F3A2B9C1D'))
-        raw_log = log_path.read_text()
     finally:
         logfire.configure(send_to_logfire=False, console=False)
-    paths = [
-        json.loads(line)['attributes']['target_path']
-        for line in raw_log.splitlines()
-        if json.loads(line)['name'].startswith('target request ')
+    remote_spans = [
+        sp for sp in remote_exporter.get_finished_spans() if sp.name.startswith('target request ') and sp.attributes
     ]
+    paths = [str(sp.attributes['target_path']) for sp in remote_spans if sp.attributes is not None]
     assert paths == ['/api/session/[redacted]', '/app;[redacted]']
-    assert jwt not in raw_log and '8F3A2B9C1D' not in raw_log
+    dumped_remote = json.dumps([sp.to_json() for sp in remote_spans])
+    assert jwt not in dumped_remote and '8F3A2B9C1D' not in dumped_remote
 
 
 async def test_cancelled_request_is_not_marked_as_an_error(

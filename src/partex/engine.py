@@ -23,7 +23,7 @@ import os
 import ssl
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -697,6 +697,8 @@ async def run_test(
 
     seeded = 0
     seed_skipped = 0
+    stack = ExitStack()
+    stack.enter_context(bind_session_secrets(client.credentials.secrets))
     try:
         try:
             await client.request('GET', engagement.target.base_url)
@@ -843,6 +845,7 @@ async def run_test(
             seed_skipped=seed_skipped,
         )
     finally:
+        stack.close()
         for handle in role_client_handles.values():
             await handle.client.aclose()
         await client.aclose()
