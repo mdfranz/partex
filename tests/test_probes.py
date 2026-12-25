@@ -255,6 +255,21 @@ def test_surface_keeps_query_values_but_not_userinfo_fragments_or_headers(tmp_pa
         assert secret not in repr(surface)
 
 
+def test_bundle_inventory_and_seed_plan_omit_urls_marked_secret(tmp_path: Path) -> None:
+    base = 'https://app.example.test'
+    public = make_exchange(f'{base}/public')
+    private = make_exchange(f'{base}/private?token=fixture-secret').model_copy(
+        update={'secret_fields': ['$.http.request.url']}
+    )
+    bundle = load_bundle(write_bundle(tmp_path / 'bundle', [private, public]))
+    engagement = engagement_for(base)
+
+    assert [entry.url for entry in bundle_surface(bundle, engagement)] == [public.http.request.url]
+    plan = plan_seed_probes(bundle, engagement)
+    assert [candidate.url for candidate in plan.candidates] == [public.http.request.url]
+    assert plan.dropped_unreplayable == 1
+
+
 # ── run_test seeding: the live bridge over the fixture app ───────────────────
 
 

@@ -45,6 +45,7 @@ from partex.agent_adapter.tester import (
     _authorized_urls,
     _exchange_for_model,
     _requests_used,
+    _surface_context,
 )
 from partex.agent_adapter.tools import REVIEWER_TOOLS, ReviewDeps
 from partex.credentials import DEFAULT_OTP_NAME, CredentialStore
@@ -2617,6 +2618,35 @@ async def test_session_context_summarizes_the_surface_by_category(
     assert seen[0].count('[api, 200]') == 15
     assert '/chunk.js' not in seen[0]
     assert 'list_seed_surface' in seen[0]
+
+
+async def test_surface_scrubs_credentials_before_framing_json(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = engagement(tmp_path, target_app)
+    manifest_path = eng / 'engagement.json'
+    manifest = json.loads(manifest_path.read_text())
+    manifest['credentials'] = {'pin': 'PARTEX_CRED_SURFACE_PIN'}
+    manifest_path.write_text(json.dumps(manifest))
+    monkeypatch.setenv('PARTEX_CRED_SURFACE_PIN', '200')
+    surface = (
+        SurfaceEntry('GET', f'{target_app.base_url}/fixture?pin=%32%30%30', 'api', 200, None, None, 'ev_capture'),
+    )
+    snippet = """
+import json
+raw = await list_seed_surface()
+entry = json.loads(raw[raw.index('{') : raw.rindex('}') + 1])['entries'][0]
+assert entry['url'].endswith('?pin=<redacted>')
+assert entry['status_code'] == 200
+print('credential scrubbed')
+"""
+    async with live_session(eng, tmp_store, authorized=True, checks=()) as session:
+        out = await drive_code(session, tmp_store, [snippet], seed_surface=surface)
+        preview = _surface_context(surface, session)
+
+    assert 'credential scrubbed' in out[0]
+    assert 'pin=<redacted>' in preview
+    assert '%32%30%30' not in preview
 
 
 async def test_run_code_can_query_the_seed_surface(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:

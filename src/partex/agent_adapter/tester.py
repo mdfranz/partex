@@ -844,6 +844,7 @@ async def list_seed_surface(
         raise ToolFailed('offset must be 0 or more and limit 1 or more')
     limit = min(limit, SURFACE_MAX_LIMIT)
     probed = await _probed_routes(ctx)
+    secrets = _session_secrets(ctx.deps.session)
     matches: list[dict[str, Any]] = []
     for entry in ctx.deps.seed_surface:
         if category not in (None, entry.category) or (method is not None and method.upper() != entry.method):
@@ -852,16 +853,20 @@ async def list_seed_surface(
         if not (unprobed_only and was_probed):
             matches.append({**asdict(entry), 'probed_in_session': was_probed})
     end = offset + limit
-    framed = frame_untrusted(
+    # Scrub strings before framing so credentials cannot cause edits to JSON syntax or numeric metadata.
+    entries = [
+        {key: scrub_secrets(value, secrets) if isinstance(value, str) else value for key, value in entry.items()}
+        for entry in matches[offset:end]
+    ]
+    return frame_untrusted(
         'seed_surface',
         {
             'total': len(matches),
             'offset': offset,
             'next_offset': end if end < len(matches) else None,
-            'entries': matches[offset:end],
+            'entries': entries,
         },
     )
-    return _scrub_credentials(framed, ctx.deps.session)[0]
 
 
 def _surface_context(surface: tuple[SurfaceEntry, ...], session: LiveSession) -> str:

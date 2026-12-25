@@ -54,6 +54,8 @@ __all__ = [
 SEED_METHODS = frozenset({'GET', 'HEAD', 'OPTIONS'})
 """Methods a seeded probe may use (state-changing methods need #65's approval path)."""
 
+_REQUEST_URL_SECRET_PATH = '$.http.request.url'
+
 
 @dataclass(frozen=True, slots=True)
 class ProbeCandidate:
@@ -113,7 +115,7 @@ def plan_seed_probes(bundle: LoadedBundle, engagement: Engagement, *, limit: int
         if method not in SEED_METHODS:
             methods += 1
             continue
-        if not is_replayable(item):
+        if _REQUEST_URL_SECRET_PATH in item.secret_fields or not is_replayable(item):
             unreplayable += 1
             continue
         url = item.http.request.url
@@ -256,7 +258,7 @@ def bundle_surface(bundle: LoadedBundle, engagement: Engagement) -> tuple[Surfac
     """
     entries: dict[tuple[str, str], SurfaceEntry] = {}
     for item in bundle.evidence:
-        if not isinstance(item, HttpEvidence):
+        if not isinstance(item, HttpEvidence) or _REQUEST_URL_SECRET_PATH in item.secret_fields:
             continue
         method = item.http.request.method.upper()
         if method not in SEED_METHODS | WRITE_METHODS:
