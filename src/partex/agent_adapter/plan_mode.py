@@ -98,7 +98,7 @@ PLAN_MODE_ALLOWED_TOOLS: frozenset[str] = frozenset(
         'lookup_research',
         'list_reports',
         'read_report',
-        'list_seed_surface',
+        'list_surface',
         'discover_js_assets',
     }
 )
@@ -110,7 +110,7 @@ _PLAN_MODE_INSTRUCTIONS_PREFIX = (
     '(http_request, http_request_batch, download_asset, run_check, save_report, web_search) '
     'are disabled in code until the operator approves the plan or turns plan mode off (/plan off). '
     'Inspect baseline findings, coverage gaps, captured evidence and /artifacts '
-    '(read tools, discover_js_assets, list_seed_surface, and Monty run_code remain available). '
+    '(read tools, discover_js_assets, list_surface, and Monty run_code remain available). '
     'When scope or testing-track choices materially affect the plan and ask_user_question is available, '
     'ask concise clarifying questions before finalizing. '
 )

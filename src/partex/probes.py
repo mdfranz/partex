@@ -26,6 +26,7 @@ automatically.
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal, get_args
@@ -46,6 +47,10 @@ __all__ = [
     'SurfaceCategory',
     'SurfaceEntry',
     'bundle_surface',
+    'classify_route',
+    'display_url',
+    'media_type',
+    'parse_media_type',
     'plan_seed_probes',
     'route_key',
     'seed_lines',
@@ -200,13 +205,18 @@ class SurfaceEntry:
     source_id: str
 
 
-def _media_type(headers: list[tuple[str, str]]) -> str | None:
-    """The ``type/subtype`` of ``Content-Type``, or ``None``; free text from the target never gets through."""
-    value = (get_header(headers, 'content-type') or '').split(';', 1)[0].strip().lower()
+def parse_media_type(raw: str | None) -> str | None:
+    """The ``type/subtype`` of a ``Content-Type`` header value, or ``None``; free text never gets through."""
+    value = (raw or '').split(';', 1)[0].strip().lower()
     return value if _MEDIA_TYPE.fullmatch(value) else None
 
 
-def _display_url(url: str) -> str:
+def media_type(headers: Sequence[tuple[str, str]]) -> str | None:
+    """The ``type/subtype`` of ``Content-Type`` in *headers*, or ``None``."""
+    return parse_media_type(get_header(headers, 'content-type'))
+
+
+def display_url(url: str) -> str:
     """:func:`_line_safe` scheme, host, non-default port, path and query."""
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
@@ -224,11 +234,11 @@ def _line_safe(part: str) -> str:
 
 
 def route_key(method: str, url: str) -> tuple[str, str]:
-    """What makes two exchanges the same route: method and decoded :func:`_display_url`."""
-    return method.upper(), unquote(_display_url(url))
+    """What makes two exchanges the same route: method and decoded :func:`display_url`."""
+    return method.upper(), unquote(display_url(url))
 
 
-def _category(method: str, url: str, response_type: str | None) -> SurfaceCategory:
+def classify_route(method: str, url: str, response_type: str | None) -> SurfaceCategory:
     """Deterministic class of a route: the method, then the observed media type, then the path."""
     if method in WRITE_METHODS:
         return 'state_changing'
@@ -247,6 +257,11 @@ def _category(method: str, url: str, response_type: str | None) -> SurfaceCatego
     if path.suffix == '.json' or _API_SEGMENTS.intersection(path.parts):
         return 'api'
     return 'document'
+
+
+_media_type = media_type
+_display_url = display_url
+_category = classify_route
 
 
 def bundle_surface(bundle: LoadedBundle, engagement: Engagement) -> tuple[SurfaceEntry, ...]:

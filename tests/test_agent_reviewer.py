@@ -5,6 +5,7 @@ Driven headlessly with a scripted ``FunctionModel``; the Pax terminal itself is 
 """
 
 import ast
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
@@ -26,6 +27,7 @@ from partex.ids import evidence_id, finding_id
 from partex.models import (
     ConfigEvidence,
     ConfigExcerpt,
+    CoverageEntry,
     Evidence,
     Finding,
     HttpEvidence,
@@ -122,6 +124,7 @@ def test_agent_is_named_and_needs_no_credentials_to_build() -> None:
         'list_reports',
         'list_research',
         'list_runs',
+        'list_surface',
         'lookup_evidence',
         'lookup_research',
         'read_report',
@@ -220,11 +223,13 @@ def test_reviewer_has_no_write_or_network_tools() -> None:
         '_same_target_runs',
         '_report_run_id',
         '_frame_run',
+        '_active_secrets',
         'bundle_run_note',
         'list_runs',
         'list_findings',
         'get_finding',
         'list_coverage',
+        'list_surface',
         'list_evidence',
         'lookup_evidence',
         '_research_summary',
@@ -561,3 +566,98 @@ async def test_list_evidence_shows_what_a_clean_run_captured(tmp_path: Path) -> 
     assert '"status": 200' in listed and 'nginx/1.24.0' in listed and '"body_bytes": 23' in listed
     assert SECRET not in listed and 'large page' not in listed
     assert '"path": "app.ini"' in listed and 'debug=1' not in listed  # excerpt listed, content omitted
+
+
+async def test_list_surface_reads_current_previous_and_bundle_runs_with_openapi_and_coverage(
+    tmp_path: Path,
+) -> None:
+    """#447: reviewer list_surface works across current, --from, and bundle runs, redacts secrets, and validates args."""
+    db = tmp_path / 'partex.db'
+    spec = json.dumps(
+        {
+            'openapi': '3.0.3',
+            'info': {'title': 'T', 'version': '1.0'},
+            'servers': [{'url': 'https://app.example.test'}],
+            'paths': {
+                '/api/ok': {'get': {'responses': {'200': {'description': 'ok'}}}},
+                '/api/unprobed/{id}': {'get': {'responses': {'200': {'description': 'ok'}}}},
+            },
+        }
+    )
+    cfg = ConfigEvidence(
+        id='',
+        source='openapi.json',
+        config=ConfigExcerpt(path='/openapi.json', format='openapi', content=spec, revision='1.0'),
+    )
+    cfg = cfg.model_copy(update={'id': evidence_id(cfg)})
+    ok_hit = _http('/api/ok?filter=open', secret=True)
+    bundle_hit = _http('/api/from-bundle?tok=bundle-cred-value')
+
+    async with await RunStore.open(db) as store:
+        prev_run = await _seed(store, [_http('/api/prev-only')], [])
+        bundle_run = await _seed(store, [bundle_hit], [])
+        cur_run = await store.create_run(
+            input_kind='bundle', input_ref='b', input_sha256='sha', engine_version='0.1.0', selected_checks=['c']
+        )
+        await store.commit_passive(
+            cur_run,
+            [cfg, ok_hit],
+            [],
+            coverage=[
+                CoverageEntry(
+                    surface='GET /api/ok',
+                    risk_area='api-contract-conformance',
+                    outcome='no_issue_found',
+                    source='check_observed',
+                    evidence_ids=[ok_hit.id],
+                    reason='conforms',
+                ),
+                CoverageEntry(
+                    surface='GET /api/unprobed/{id}',
+                    risk_area='api-contract-conformance',
+                    outcome='needs_follow_up',
+                    source='check_observed',
+                    evidence_ids=[cfg.id],
+                    reason='unobserved',
+                ),
+            ],
+        )
+
+    async with await RunReader.open(db) as reader:
+        deps = ReviewDeps(
+            run_id=cur_run,
+            reader=reader,
+            previous_run_id=prev_run,
+            bundle_run_id=bundle_run,
+            bundle_secrets=lambda: ('bundle-cred-value',),
+        )
+        model = _scripted(
+            [
+                ('list_surface', {'uncovered_only': True}),
+                ('list_surface', {'run': 'previous'}),
+                ('list_surface', {'run': 'bundle'}),
+                ('list_surface', {'category': 'not-a-category'}),
+                ('list_surface', {'offset': -1}),
+            ]
+        )
+        result = await build_reviewer_agent('test').run('surface', deps=deps, model=model)
+
+    returns = _returns(result.all_messages())
+    uncovered_raw, prev_raw, bundle_raw = (str(returns[i].content) for i in range(3))
+    for raw in (uncovered_raw, prev_raw, bundle_raw):
+        assert raw.startswith(f'<{UNTRUSTED_TAG} kind="surface">')
+
+    uncovered_payload = json.loads(uncovered_raw[uncovered_raw.index('{') : uncovered_raw.rindex('}') + 1])
+    assert uncovered_payload['total'] == 1
+    (unprobed_entry,) = uncovered_payload['entries']
+    assert unprobed_entry['path_template'] == '/api/unprobed/{id}'
+    assert unprobed_entry['observed'] is False
+    assert unprobed_entry['sources'] == ['openapi']
+
+    prev_payload = json.loads(prev_raw[prev_raw.index('{') : prev_raw.rindex('}') + 1])
+    assert [e['path'] for e in prev_payload['entries']] == ['/api/prev-only']
+
+    assert 'bundle-cred-value' not in bundle_raw
+    assert 'tok=<redacted>' in bundle_raw
+    assert getattr(returns[3], 'outcome', None) == 'failed'
+    assert getattr(returns[4], 'outcome', None) == 'failed'

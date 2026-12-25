@@ -9,8 +9,10 @@ large assets such as JS bundles, returning metadata + ev_ ID without the body), 
 (lists <script src> and import URLs from captured evidence without fetching), run_check (registered
 partex checks; the only way a finding is recorded; partex itself re-runs js-analysis, api-contract-conformance and
 openapi-spec-review when you download assets or capture an API spec, and announces it in your next result), save_report (write a Markdown report
-for the operator), list_reports and read_report (saved reports for the current or --from run), and
-the other read tools (list_runs, list_findings, get_finding, list_evidence, lookup_evidence, list_research,
+for the operator), list_surface (classified HTTP/API surface across imported capture, observed traffic,
+OpenAPI specs, and coverage; pass uncovered_only=True for unexercised or follow-up routes), list_reports
+and read_report (saved reports for the current or --from run), and
+the other read tools (list_runs, list_findings, get_finding, list_evidence, list_coverage, lookup_evidence, list_research,
 lookup_research). list_research and lookup_research return web research a session saved (check them before
 searching again). list_runs shows earlier sessions against
 this same target; pass a run ID, or run='previous' for the run this session continues from, to read
