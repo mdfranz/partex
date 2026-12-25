@@ -494,13 +494,20 @@ def _secrets_pattern(secrets: tuple[str, ...], alternate_json: bool = False) -> 
     return re.compile('|'.join(''.join(_char_pattern(c) for c in secret) for secret in unique))
 
 
+_MAX_JSON_SCRUB_DEPTH = 4
+
+
 def _scrub_json(text: str, pattern: re.Pattern[str], depth: int = 0) -> tuple[str, int] | None:
-    """Decode each JSON string at its own escape depth before deciding what to redact."""
+    """Decode each JSON string at its own escape depth before deciding what to redact.
+
+    Matched JSON number or keyword literals are replaced with ``"<redacted>"`` strings so valid JSON structure
+    is preserved while preventing leaks.
+    """
     if not text.lstrip().startswith(('{', '[', '"')):
         return None
     try:
         json.loads(text, parse_int=str)
-    except ValueError, RecursionError:
+    except (ValueError, RecursionError):  # fmt: skip
         return None
 
     count = 0
@@ -514,7 +521,7 @@ def _scrub_json(text: str, pattern: re.Pattern[str], depth: int = 0) -> tuple[st
             count += 1
             return json.dumps(REDACTED)
         value: str = json.loads(token)
-        nested = _scrub_json(value, pattern, depth + 1) if depth == 0 else None
+        nested = _scrub_json(value, pattern, depth + 1) if depth < _MAX_JSON_SCRUB_DEPTH else None
         scrubbed, removed = nested if nested is not None else pattern.subn(REDACTED, value)
         count += removed
         return json.dumps(scrubbed) if removed else token

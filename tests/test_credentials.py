@@ -140,6 +140,18 @@ def test_scrub_counts_alternate_and_plain_credentials_in_the_same_json() -> None
     assert count == 2
 
 
+def test_scrub_alternate_json_in_deeply_nested_json() -> None:
+    # 3-level JSON-in-JSON (e.g. OTel message history -> tool result JSON -> target JSON body),
+    # preserving a literal preceding backslash before a leading-slash credential.
+    inner = r'{"value":"\\\/path","tok":"ab\/cd","user":"caf\u00E9-pw"}'
+    three_levels = json.dumps({'messages': json.dumps({'tool_result': inner})})
+    secrets = ('/path', 'ab/cd', 'café-pw')
+    assert carries_secret(three_levels, secrets)
+    scrubbed_three = scrub_secrets(three_levels, secrets)
+    unwrapped = json.loads(json.loads(json.loads(scrubbed_three)['messages'])['tool_result'])
+    assert unwrapped == {'value': '\\' + REDACTED, 'tok': REDACTED, 'user': REDACTED}
+
+
 def test_credential_store_secrets_orders_longest_first_and_retains_retired_and_otp() -> None:
     store = CredentialStore({'PARTEX_CRED_API': 'tok-base'})
     store.set('PARTEX_CRED_API', 'tok-base/extended "v2"')
