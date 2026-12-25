@@ -14,7 +14,7 @@ Each ``http_request`` / ``run_check`` call is recorded in ``tool_calls`` without
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import lru_cache, partial
 from importlib.resources import files
@@ -25,9 +25,10 @@ from urllib.parse import urljoin
 import anyio
 import anyio.to_thread
 from pydantic import BaseModel
-from pydantic_ai import Agent, ModelRetry, RunContext, Tool, ToolFailed
+from pydantic_ai import Agent, ModelRetry, RunContext, Tool, ToolFailed, ToolReturn
 from pydantic_ai.capabilities import AgentCapability, HandleDeferredToolCalls
 from pydantic_ai.framing import wrap
+from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition
@@ -860,8 +861,86 @@ REPEAT_REFUSED_TOOLS: frozenset[str] = frozenset(
 )
 """Direct tools whose exact repeated calls within one run are refused by ``ToolBudgets`` (#210)."""
 
+_HARNESS_RERUN_NOTE = '; rerun the original tool for the full output'
+_TRUNCATED_MARKER_RE = re.compile(r'(\[truncated: [^\]]*)' + re.escape(_HARNESS_RERUN_NOTE) + r'(\])')
+_EVIDENCE_RECOVERY_NOTE = (
+    '; do not repeat this call: use bounded list_evidence() in run_code to find omitted evidence IDs '
+    'and lookup_evidence() to inspect them'
+)
+
+TRUNCATION_RECOVERY_NOTES: dict[str, str] = {
+    'http_request': _EVIDENCE_RECOVERY_NOTE,
+    'http_request_batch': _EVIDENCE_RECOVERY_NOTE,
+    'download_asset': _EVIDENCE_RECOVERY_NOTE,
+    'run_check': (
+        '; do not repeat this call: inspect saved results with list_findings() and list_coverage() in run_code '
+        '(or pass refresh=True to re-probe)'
+    ),
+    'web_search': (
+        '; do not repeat this call: inspect saved results with list_research() and lookup_research() in run_code'
+    ),
+}
+"""Saved-evidence recovery notes replacing Harness's rerun hint on repeat-refused tools (#210)."""
+
 GOAL_REANCHOR_INTERVAL = 5
 """Model-step interval for firing ``GoalReanchor`` as a request-scoped reminder (#210)."""
+
+
+def _rewrite_recovery_note(text: str, note: str) -> str:
+    return _TRUNCATED_MARKER_RE.sub(lambda match: f'{match.group(1)}{note}{match.group(2)}', text, count=1)
+
+
+@dataclass
+class _PartexToolOutputLimits[DepsT](ToolOutputLimits[DepsT]):
+    """``ToolOutputLimits`` that points repeat-refused tools at saved evidence instead of rerunning (#210)."""
+
+    @classmethod
+    def get_serialization_name(cls) -> str | None:
+        return None
+
+    async def after_tool_execute(
+        self,
+        ctx: RunContext[DepsT],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+        result: Any,
+    ) -> Any:
+        reduced = await super().after_tool_execute(ctx, call=call, tool_def=tool_def, args=args, result=result)
+        if reduced is result or (note := TRUNCATION_RECOVERY_NOTES.get(call.tool_name)) is None:
+            return reduced
+        if isinstance(reduced, str):
+            return _rewrite_recovery_note(reduced, note)
+        if isinstance(reduced, ToolReturn):
+            new_value = (
+                _rewrite_recovery_note(reduced.return_value, note)
+                if isinstance(reduced.return_value, str)
+                else reduced.return_value
+            )
+            new_content = (
+                _rewrite_recovery_note(reduced.content, note) if isinstance(reduced.content, str) else reduced.content
+            )
+            return replace(reduced, return_value=new_value, content=new_content)
+        return reduced
+
+
+def _tester_tool_output_limits() -> _PartexToolOutputLimits[TesterDeps]:
+    """Configure ``ToolOutputLimits`` with room for rewritten recovery notes within ``TOOL_OUTPUT_LIMIT_CHARS``."""
+    per_tool: dict[str, list[Band]] = {
+        name: [
+            Band(
+                over=TOOL_OUTPUT_LIMIT_CHARS,
+                action=Truncate(max_chars=TOOL_OUTPUT_LIMIT_CHARS - max(0, len(note) - len(_HARNESS_RERUN_NOTE))),
+            )
+        ]
+        for name, note in TRUNCATION_RECOVERY_NOTES.items()
+    }
+    return _PartexToolOutputLimits(
+        bands=[Band(over=TOOL_OUTPUT_LIMIT_CHARS, action=Truncate(max_chars=TOOL_OUTPUT_LIMIT_CHARS))],
+        per_tool=per_tool,
+        tools=_model_facing_tool_output,
+    )
 
 
 def _model_facing_tool_output(ctx: RunContext[Any], _tool_def: ToolDefinition) -> bool:
@@ -970,10 +1049,7 @@ def build_tester_agent(
     # target-reaching, check, report-write, and web_search tools also carry Plan Mode denial markers (#441).
     tools = tuple(_wrap_tester_tool(tool) for tool in raw_tools)
     capabilities: list[AgentCapability[TesterDeps]] = [
-        ToolOutputLimits(
-            bands=[Band(over=TOOL_OUTPUT_LIMIT_CHARS, action=Truncate(max_chars=TOOL_OUTPUT_LIMIT_CHARS))],
-            tools=_model_facing_tool_output,
-        ),
+        _tester_tool_output_limits(),
         ToolBudgets(refuse_repeats=REPEAT_REFUSED_TOOLS),
         DetectLoops(action='nudge'),
         SystemReminders(dynamic_reminders=[_periodic_goal_reanchor()]),

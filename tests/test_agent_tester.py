@@ -43,9 +43,11 @@ from partex.agent_adapter.tester import (
     HANDOFF_NUDGE,
     MAX_CREDENTIAL_REFUSALS,
     MODEL_BODY_CHARS,
+    REPEAT_REFUSED_TOOLS,
     TESTER_INSTRUCTIONS,
     TESTER_TOOLS,
     TOOL_OUTPUT_LIMIT_CHARS,
+    TRUNCATION_RECOVERY_NOTES,
     _authorized_urls,
     _exchange_for_model,
     _requests_used,
@@ -2819,6 +2821,10 @@ async def test_tool_output_limits_truncates_oversized_return_with_marker(
     assert '[truncated:' in code_text
     assert len(batch_text) <= TOOL_OUTPUT_LIMIT_CHARS
     assert '[truncated:' in batch_text
+    assert 'rerun the original tool' not in batch_text
+    assert 'list_evidence' in batch_text
+    assert 'lookup_evidence' in batch_text
+    assert set(TRUNCATION_RECOVERY_NOTES) == REPEAT_REFUSED_TOOLS
     assert batch_text.startswith('<partex_untrusted_data kind="http_exchange_batch">')
     assert batch_text.endswith('</partex_untrusted_data>')
 
