@@ -59,7 +59,14 @@ from ..scope import check_url
 from ..storage import RunStore, run_reports_dir, write_report
 from ..target import LIVE_VISIBLE_RESPONSE_HEADERS, preview_credentials, preview_request_headers
 from .approval import WriteAction, WriteGate, scrub_secrets, scrub_secrets_counted
-from .plan_mode import PartexPlanModeGuidance, partex_plan_mode, session_secrets, tool_plan_mode_metadata
+from .plan_mode import (
+    PartexPlanModeGuidance,
+    PlanModeControl,
+    build_agent_plan_mode_guard,
+    partex_plan_mode,
+    session_secrets,
+    tool_plan_mode_metadata,
+)
 from .search import WebSearcher
 from .tools import BRIEFING_TAG, REVIEWER_TOOLS, UNTRUSTED_TAG, ReviewDeps, frame_untrusted
 
@@ -966,6 +973,7 @@ def build_tester_agent(
     plan_mode: bool = False,
     plan_store: PlanStore | None = None,
     plan_approver: PlanApprover | None = None,
+    plan_mode_control: PlanModeControl | None = None,
     ask_user: AskUser[TesterDeps] | None = None,
 ) -> Agent[TesterDeps, str]:
     """Construct the tester for *model*; *briefing* (shown at session start) is added as framed context.
@@ -996,6 +1004,9 @@ def build_tester_agent(
         PartexPlanModeGuidance[TesterDeps](),
         *skills,
     ]
+    if plan_mode_control is not None:
+        # Bound on the agent itself so a failed PlanModePlugin startup can never unload the fail-closed guard.
+        capabilities.append(build_agent_plan_mode_guard(plan_mode_control))
     if ask_user is not None:
         capabilities.append(ask_user)
     if plan_mode:

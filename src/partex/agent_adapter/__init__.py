@@ -331,22 +331,28 @@ async def run_agent(
             await _pause_on(summary, console)
             artifacts = run_artifact_dir(store.path, session.run_id)
             artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
-            agent = build_tester_agent(
-                recorded,
-                briefing=summary,
-                skills=skills,
-                artifacts_dir=artifacts,
-                web_search_enabled=searcher is not None,
-                model_settings=_session_model_settings(tester_settings(safety, thinking)),
-            )
-            if plan_mode:
-                console.print(
-                    '[dim]plan mode: active (read-only planning until you approve the plan or run /plan off)[/]'
-                )
             # The operator-only /scope command is a Pax plugin (slash commands exist only as plugins). A
             # private, empty settings store keeps the operator's saved and drop-in Pax plugins out, and
             # only the partex plugins are declared, so the session loads nothing else (#64).
+            # PlanModeControl is shared between the agent-level fail-closed guard (never unloaded even if
+            # PlanModePlugin startup raises) and PlanModePlugin (which prints "plan mode: active" only
+            # after confirmed activation).
             with tempfile.TemporaryDirectory(prefix='partex-clai2-') as config_dir:
+                plan_control = PlanModeControl(
+                    session=session,
+                    store=store,
+                    start_active=plan_mode,
+                    plan_db_path=Path(config_dir) / 'plan.db',
+                )
+                agent = build_tester_agent(
+                    recorded,
+                    briefing=summary,
+                    skills=skills,
+                    artifacts_dir=artifacts,
+                    web_search_enabled=searcher is not None,
+                    model_settings=_session_model_settings(tester_settings(safety, thinking)),
+                    plan_mode_control=plan_control,
+                )
                 scope_token = current_control.set(ScopeControl(session, write_gate=write_gate))
                 targets_token = current_targets.set(TargetsControl.for_session(session))
                 status_token = current_status.set(
@@ -356,14 +362,7 @@ async def run_agent(
                         offered_skills=_offered_skill_names(skills),
                     )
                 )
-                plan_token = current_plan_mode.set(
-                    PlanModeControl(
-                        session=session,
-                        store=store,
-                        start_active=plan_mode,
-                        plan_db_path=Path(config_dir) / 'plan.db',
-                    )
-                )
+                plan_token = current_plan_mode.set(plan_control)
                 try:
                     await chat(
                         agent,

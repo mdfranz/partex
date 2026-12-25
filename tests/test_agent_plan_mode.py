@@ -4,7 +4,7 @@ import importlib.util
 import io
 import json
 import subprocess
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -20,6 +20,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai_harness.ask_user import TOOL_NAME as ASK_USER_TOOL_NAME
 from pydantic_ai_harness.ask_user import AskUser
 from pydantic_ai_harness.plan_mode import (
     PlanApprovalDecision,
@@ -30,16 +31,31 @@ from pydantic_ai_harness.plan_mode import (
 from pydantic_ai_harness.planning import Planning, SqlitePlanStore
 from pydantic_ai_pax.builtin_plugins.planning import PlanPanels
 from pydantic_ai_pax.commands import Command, Commands
-from pydantic_ai_pax.plugins import NoSettings, PluginHost, SessionStart
+from pydantic_ai_pax.config.project_settings import ProjectSettings
+from pydantic_ai_pax.plugins import (
+    CommandEnd,
+    ConversationChanged,
+    NoSettings,
+    PluginHost,
+    SessionStart,
+    TurnStart,
+)
 from pydantic_ai_pax.runtime.permissions import ApprovalHandler, DenyUnansweredInSession
 from pydantic_ai_pax.runtime.plan_mode import SessionPlanMode, has_plan_mode_guard
+from pydantic_ai_pax.runtime.session_runtime import create_shell
 from rich.console import Console
 
+import partex.agent_adapter
+import partex.agent_adapter.plan_mode as plan_mode_mod
+from partex.agent_adapter import run_agent
 from partex.agent_adapter.approval import Decision, WriteAction, WriteGate
 from partex.agent_adapter.plan_mode import (
     PARTEX_PLAN_MODE_INSTRUCTIONS,
+    PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC,
+    PLAN_MODE_ALLOWED_TOOLS,
     PLAN_MODE_DENIED_TOOLS,
     UNATTENDED_PLAN_DENIAL,
+    PartexPlanModeGuard,
     PartexPlanModeGuidance,
     PlanModeControl,
     PlanModePlugin,
@@ -51,10 +67,11 @@ from partex.agent_adapter.plan_mode import (
     tool_plan_mode_metadata,
 )
 from partex.agent_adapter.skills import SkillCapability
-from partex.agent_adapter.tester import TesterDeps, build_tester_agent
+from partex.agent_adapter.tester import TESTER_TOOLS, TesterDeps, build_tester_agent, web_search
 from partex.cli import build_parser
 from partex.engine import live_session
 from partex.models import REDACTED
+from partex.status import RunStatusInput, build_status_rollup, render_journey
 from partex.storage import RunStore, run_reports_dir
 
 _TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
@@ -150,6 +167,38 @@ def _tool_returns(messages: list[ModelMessage]) -> dict[str, list[ToolReturnPart
     return by_name
 
 
+def _with_real_shell(
+    monkeypatch: pytest.MonkeyPatch,
+    body: Callable[[Any, Agent[TesterDeps, str], TesterDeps], Awaitable[None]],
+    *,
+    force_terminal: bool = True,
+) -> None:
+    """Patch ``partex.agent_adapter.chat`` to construct and load a real Pax ``SessionRuntime``."""
+
+    async def fake_chat(agent: Agent[TesterDeps, str], **kwargs: Any) -> None:
+        shell = create_shell(
+            agent,
+            deps=kwargs['deps'],
+            plugins=(),
+            usage_limits=kwargs['usage_limits'],
+            console=kwargs['console'],
+            settings=kwargs['settings'],
+            store=kwargs['store'],
+            builtin_plugins=kwargs['builtin_plugins'],
+            project=ProjectSettings(),
+            headless=not force_terminal,
+            load_plugins=kwargs['load_plugins'],
+            signals=False,
+        )
+        try:
+            await shell.loader.load_all()
+            await body(shell, agent, kwargs['deps'])
+        finally:
+            await shell.process.aclose()
+
+    monkeypatch.setattr(partex.agent_adapter, 'chat', fake_chat)
+
+
 class _SpySearcher:
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -159,21 +208,16 @@ class _SpySearcher:
         return f'unexpected search: {query}'
 
 
-def test_denied_tools_have_plural_plan_mode_markers() -> None:
-    expected = {
-        'http_request',
-        'http_request_batch',
-        'download_asset',
-        'run_check',
-        'save_report',
-        'web_search',
-    }
-    assert set(PLAN_MODE_DENIED_TOOLS) == expected
+def test_every_tester_tool_is_explicitly_classified_for_plan_mode() -> None:
+    all_names = {tool.__name__ for tool in (*TESTER_TOOLS, web_search)}
+    denied_names = set(PLAN_MODE_DENIED_TOOLS)
+    allowed_names = set(PLAN_MODE_ALLOWED_TOOLS)
+    assert denied_names.isdisjoint(allowed_names)
+    assert denied_names | allowed_names == all_names
     for name, phrase in PLAN_MODE_DENIED_TOOLS.items():
-        meta = tool_plan_mode_metadata(name)
-        assert meta == {'denied_in_plan_mode': phrase}
-    assert tool_plan_mode_metadata('list_findings') is None
-    assert tool_plan_mode_metadata('discover_js_assets') is None
+        assert tool_plan_mode_metadata(name) == {'denied_in_plan_mode': phrase}
+    for name in PLAN_MODE_ALLOWED_TOOLS:
+        assert tool_plan_mode_metadata(name) is None
 
 
 def test_plan_mode_blocks_egress_checks_reports_and_search(tmp_path: Path, target_app: Any) -> None:
@@ -308,12 +352,10 @@ def test_read_analysis_skill_and_subtask_planning_work_in_plan_mode(tmp_path: Pa
             assert 'Inspect baseline findings' in str(returns['get_available_tasks'][0].content)
             assert 'Review response headers' in str(returns['read_plan'][0].content)
 
-            # Plan persists in SqlitePlanStore across runs.
             reopened = SqlitePlanStore(str(plan_db), session='conv-1')
             items = await reopened.get_items()
             assert any(item.content == 'Review response headers' for item in items)
 
-            # Read-only analysis sent zero network traffic.
             assert session.requests_spent == 0
             assert target_app.requests == []
 
@@ -388,10 +430,8 @@ def test_exit_plan_mode_revise_then_approve_and_scrubbed_audit(
             result = await agent.run('plan then run', deps=deps)
             returns = _tool_returns(result.all_messages())
 
-            # First exit_plan_mode returned revision feedback and kept Plan Mode active.
             assert any('Focus on auth' in text for text in seen_feedback)
             assert 'Plan mode is active: target HTTP requests are disabled' in str(returns['http_request'][0].content)
-            # Second exit_plan_mode approved and unlocked GET /.
             assert '200' in str(returns['http_request'][1].content)
             assert session.requests_spent == 1
 
@@ -412,7 +452,7 @@ def test_exit_plan_mode_revise_then_approve_and_scrubbed_audit(
     anyio.run(go)
 
 
-def test_dynamic_guidance_is_append_only_and_deduplicated(tmp_path: Path, target_app: Any) -> None:
+def test_shared_history_append_only_guidance_and_deduplication(tmp_path: Path, target_app: Any) -> None:
     eng = _engagement(tmp_path, target_app)
     db = tmp_path / 'partex.db'
 
@@ -426,46 +466,64 @@ def test_dynamic_guidance_is_append_only_and_deduplicated(tmp_path: Path, target
             external_plan = PlanMode[TesterDeps](active=lambda _ctx: state['active'], planning=False)
             guidance = PartexPlanModeGuidance[TesterDeps]()
 
-            def record_instructions(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-                del messages, info
+            seen_instructions: list[str] = []
+            seen_contexts: list[list[str]] = []
+
+            def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+                seen_instructions.append(info.instructions or '')
+                seen_contexts.append(
+                    [
+                        str(getattr(part, 'content', ''))
+                        for msg in messages
+                        for part in getattr(msg, 'parts', ())
+                        if 'capability:partex_plan_mode_guidance:partex_plan_mode' in str(getattr(part, 'content', ''))
+                    ]
+                )
                 return ModelResponse(parts=[TextPart('ok')])
 
             agent = Agent(
-                _streaming(record_instructions),
+                _streaming(respond),
                 deps_type=TesterDeps,
                 instructions='STATIC_PREFIX',
                 capabilities=[external_plan, guidance],
             )
 
-            # Off -> emit empty part, no Partex plan instructions.
-            res_off = await agent.run('turn 1', deps=deps)
-            req_off = res_off.all_messages()[0]
-            text_off = str(getattr(req_off, 'instructions', ''))
-            assert 'STATIC_PREFIX' in text_off
-            assert PARTEX_PLAN_MODE_INSTRUCTIONS not in text_off
-
-            # On -> append-only guidance appears while static prefix stays intact.
+            # Turn 1 (off) -> Turn 2 (on) -> Turn 3 (off), sharing message_history across all turns.
+            res1 = await agent.run('turn 1', deps=deps)
             state['active'] = True
-            res_on = await agent.run('turn 2', deps=deps)
-            req_on = res_on.all_messages()[0]
-            text_on = str(getattr(req_on, 'instructions', ''))
-            assert text_on.startswith('STATIC_PREFIX')
-            assert PARTEX_PLAN_MODE_INSTRUCTIONS in text_on
-            assert text_on.count(PARTEX_PLAN_MODE_INSTRUCTIONS) == 1
+            res2 = await agent.run('turn 2', deps=deps, message_history=res1.all_messages())
+            state['active'] = False
+            res3 = await agent.run('turn 3', deps=deps, message_history=res2.all_messages())
+
+            # Initial ModelRequest and static instructions stay identical across toggles (cache-prefix-safe).
+            assert res2.all_messages()[0] == res1.all_messages()[0]
+            assert res3.all_messages()[0] == res1.all_messages()[0]
+            assert seen_instructions == ['STATIC_PREFIX', 'STATIC_PREFIX', 'STATIC_PREFIX']
+            assert seen_contexts[0] == []
+            assert len(seen_contexts[1]) == 1
+            assert PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC in seen_contexts[1][0]
+            assert 'add_subtask' not in seen_contexts[1][0]
+            assert len(seen_contexts[2]) == 2
+            assert 'withdrawn' in seen_contexts[2][1].lower()
 
             # Standalone partex_plan_mode() + PartexPlanModeGuidance does NOT duplicate instructions.
+            standalone_seen: list[str] = []
+
+            def record_standalone(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+                del messages
+                standalone_seen.append(info.instructions or '')
+                return ModelResponse(parts=[TextPart('ok')])
+
             standalone_agent = Agent(
-                _streaming(record_instructions),
+                _streaming(record_standalone),
                 deps_type=TesterDeps,
                 instructions='STATIC_PREFIX',
                 capabilities=[partex_plan_mode(active=True), PartexPlanModeGuidance[TesterDeps]()],
             )
-            res_standalone = await standalone_agent.run('turn 3', deps=deps)
-            req_standalone = res_standalone.all_messages()[0]
-            text_standalone = str(getattr(req_standalone, 'instructions', ''))
-            assert text_standalone.count(PARTEX_PLAN_MODE_INSTRUCTIONS) == 1
+            await standalone_agent.run('turn 4', deps=deps)
+            assert standalone_seen[0].count(PARTEX_PLAN_MODE_INSTRUCTIONS) == 1
 
-            # Verify the emitted InstructionPart contract directly.
+            # Verify InstructionPart contract directly.
             part_fn = guidance.get_instructions()
             fake_guard = PlanModeGuard[TesterDeps](active=True)
             dummy_ctx = type(
@@ -483,7 +541,328 @@ def test_dynamic_guidance_is_append_only_and_deduplicated(tmp_path: Path, target
             assert isinstance(emitted, InstructionPart)
             assert emitted.dynamic is True
             assert emitted.on_change == 'append'
-            assert emitted.content == PARTEX_PLAN_MODE_INSTRUCTIONS
+            assert emitted.content == PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC
+
+    anyio.run(go)
+
+
+def test_real_session_mid_turn_toggle_blocks_same_turn(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = _engagement(tmp_path, target_app)
+    db = tmp_path / 'partex.db'
+
+    async def body(shell: Any, agent: Agent[TesterDeps, str], deps: TesterDeps) -> None:
+        assert shell.plan_mode.active is False
+        seen_tools_off: list[set[str]] = []
+
+        step = 0
+        # Toggle Plan Mode on mid-turn (simulating Shift+Tab between step 0 and step 1).
+        toggled = False
+
+        def respond_and_toggle(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            nonlocal step, toggled
+            del messages
+            if step == 0:
+                seen_tools_off.append({tool.name for tool in info.function_tools})
+                step += 1
+                return ModelResponse(parts=[ToolCallPart(tool_name='discover_js_assets', args={}, tool_call_id='c1')])
+            if step == 1:
+                step += 1
+                toggled = True
+                shell.plan_mode.toggle()
+                # Step 2 (SAME turn, before Pax binds its guard on the next prompt) attempts GET and run_check.
+                return ModelResponse(
+                    parts=[
+                        ToolCallPart(tool_name='http_request', args={'method': 'GET', 'path': '/'}, tool_call_id='c2'),
+                        ToolCallPart(tool_name='run_check', args={'check_id': 'version-disclosure'}, tool_call_id='c3'),
+                    ]
+                )
+            return ModelResponse(parts=[TextPart('done')])
+
+        baseline_spent = deps.session.requests_spent
+        baseline_reqs = len(target_app.requests)
+
+        with shell.plan_mode.turn(bound=False):
+            result = await agent.run(
+                'go',
+                deps=deps,
+                model=_streaming(respond_and_toggle),
+                capabilities=shell.run_plugins(),
+            )
+
+        assert toggled is True
+        assert shell.plan_mode.active is True
+        # ask_user_question is hidden outside Plan Mode on interactive TTYs.
+        assert ASK_USER_TOOL_NAME not in seen_tools_off[0]
+
+        returns = _tool_returns(result.all_messages())
+        assert 'Plan mode is active: target HTTP requests are disabled' in str(returns['http_request'][0].content)
+        assert 'Plan mode is active: security check executions are disabled' in str(returns['run_check'][0].content)
+        assert deps.session.requests_spent == baseline_spent
+        assert len(target_app.requests) == baseline_reqs
+
+    _with_real_shell(monkeypatch, body, force_terminal=True)
+    anyio.run(
+        lambda: run_agent(
+            eng,
+            db,
+            _streaming(lambda m, i: ModelResponse(parts=[TextPart('ok')])),
+            authorized=True,
+            checks=(),
+            briefing=False,
+            plan_mode=False,
+            console=Console(file=io.StringIO(), force_terminal=True),
+        )
+    )
+
+
+def test_real_session_plan_flag_fails_closed_when_activation_raises(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = _engagement(tmp_path, target_app)
+    db = tmp_path / 'partex.db'
+    buf = io.StringIO()
+
+    def boom(path: Path) -> None:
+        del path
+        raise OSError('No space left on device')
+
+    monkeypatch.setattr(plan_mode_mod, '_create_private', boom)
+
+    async def body(shell: Any, agent: Agent[TesterDeps, str], deps: TesterDeps) -> None:
+        out = buf.getvalue()
+        assert 'plan mode: active' not in out
+        assert 'fail closed' in out
+
+        baseline_spent = deps.session.requests_spent
+        baseline_reqs = len(target_app.requests)
+
+        model = _scripted(
+            [
+                [
+                    ('http_request', {'method': 'GET', 'path': '/'}),
+                    ('run_check', {'check_id': 'version-disclosure'}),
+                ]
+            ]
+        )
+        result = await agent.run('try sending', deps=deps, model=model, capabilities=shell.run_plugins())
+        returns = _tool_returns(result.all_messages())
+        assert 'fail closed' in str(returns['http_request'][0].content)
+        assert 'fail closed' in str(returns['run_check'][0].content)
+        assert deps.session.requests_spent == baseline_spent
+        assert len(target_app.requests) == baseline_reqs
+
+    _with_real_shell(monkeypatch, body, force_terminal=True)
+    anyio.run(
+        lambda: run_agent(
+            eng,
+            db,
+            _streaming(lambda m, i: ModelResponse(parts=[TextPart('ok')])),
+            authorized=True,
+            checks=(),
+            briefing=False,
+            plan_mode=True,
+            console=Console(file=buf, force_terminal=True),
+        )
+    )
+
+
+def test_real_session_new_under_plan_flag_reenters_plan_mode(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = _engagement(tmp_path, target_app)
+    db = tmp_path / 'partex.db'
+
+    async def body(shell: Any, agent: Agent[TesterDeps, str], deps: TesterDeps) -> None:
+        assert shell.plan_mode.active is True
+        await shell.commands.execute_async('/new')
+        assert shell.plan_mode.active is True
+
+        baseline_spent = deps.session.requests_spent
+        baseline_reqs = len(target_app.requests)
+
+        model = _scripted([[('http_request', {'method': 'GET', 'path': '/'})]])
+        result = await agent.run('after /new', deps=deps, model=model, capabilities=shell.run_plugins())
+        returns = _tool_returns(result.all_messages())
+        assert 'Plan mode is active: target HTTP requests are disabled' in str(returns['http_request'][0].content)
+        assert deps.session.requests_spent == baseline_spent
+        assert len(target_app.requests) == baseline_reqs
+
+    _with_real_shell(monkeypatch, body, force_terminal=True)
+    anyio.run(
+        lambda: run_agent(
+            eng,
+            db,
+            _streaming(lambda m, i: ModelResponse(parts=[TextPart('ok')])),
+            authorized=True,
+            checks=(),
+            briefing=False,
+            plan_mode=True,
+            console=Console(file=io.StringIO(), force_terminal=True),
+        )
+    )
+
+
+def test_real_session_basic_vs_subtask_instructions_and_ask_user_gating(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = _engagement(tmp_path, target_app)
+    db_basic = tmp_path / 'basic.db'
+    db_sub = tmp_path / 'sub.db'
+
+    # Case 1: without --plan, /plan on gives basic instructions (no subtask-only tools).
+    async def body_basic(shell: Any, agent: Agent[TesterDeps, str], deps: TesterDeps) -> None:
+        captured: list[tuple[str, set[str]]] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            del messages
+            captured.append((info.instructions or '', {t.name for t in info.function_tools}))
+            return ModelResponse(parts=[TextPart('ok')])
+
+        await agent.run('off', deps=deps, model=_streaming(respond), capabilities=shell.run_plugins())
+        assert ASK_USER_TOOL_NAME not in captured[-1][1]
+
+        await shell.commands.execute_async('/plan on')
+        assert shell.plan_mode.active is True
+        await agent.run('on', deps=deps, model=_streaming(respond), capabilities=shell.run_plugins())
+        inst, tools = captured[-1]
+        assert PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC in inst
+        assert 'add_subtask' not in inst
+        assert 'set_dependency' not in inst
+        assert 'get_available_tasks' not in inst
+        assert 'add_subtask' not in tools
+        assert ASK_USER_TOOL_NAME in tools
+
+    _with_real_shell(monkeypatch, body_basic, force_terminal=True)
+    anyio.run(
+        lambda: run_agent(
+            eng,
+            db_basic,
+            _streaming(lambda m, i: ModelResponse(parts=[TextPart('ok')])),
+            authorized=True,
+            checks=(),
+            briefing=False,
+            plan_mode=False,
+            console=Console(file=io.StringIO(), force_terminal=True),
+        )
+    )
+
+    # Case 2: with --plan, subtask tools are bound and advertised.
+    async def body_sub(shell: Any, agent: Agent[TesterDeps, str], deps: TesterDeps) -> None:
+        captured: list[tuple[str, set[str]]] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            del messages
+            captured.append((info.instructions or '', {t.name for t in info.function_tools}))
+            return ModelResponse(parts=[TextPart('ok')])
+
+        await agent.run('on', deps=deps, model=_streaming(respond), capabilities=shell.run_plugins())
+        inst, tools = captured[-1]
+        assert PARTEX_PLAN_MODE_INSTRUCTIONS in inst
+        for name in ('add_subtask', 'set_dependency', 'get_available_tasks'):
+            assert name in inst
+            assert name in tools
+        assert ASK_USER_TOOL_NAME in tools
+
+    _with_real_shell(monkeypatch, body_sub, force_terminal=True)
+    anyio.run(
+        lambda: run_agent(
+            eng,
+            db_sub,
+            _streaming(lambda m, i: ModelResponse(parts=[TextPart('ok')])),
+            authorized=True,
+            checks=(),
+            briefing=False,
+            plan_mode=True,
+            console=Console(file=io.StringIO(), force_terminal=True),
+        )
+    )
+
+
+def test_skip_audit_and_journey_rendering(tmp_path: Path, target_app: Any) -> None:
+    eng = _engagement(tmp_path, target_app)
+    db = tmp_path / 'partex.db'
+
+    async def go() -> None:
+        async with (
+            await RunStore.open(db) as store,
+            live_session(eng, store, authorized=True, initial_pass=False) as session,
+        ):
+            session_plan = SessionPlanMode[Any](
+                conversation_id=lambda: 'conv-audit',
+                database=tmp_path / 'plan.db',
+                managed_externally=lambda: False,
+            )
+            commands = Commands()
+            commands.register(Command(name='plan', description='plan toggle', handler=session_plan.command))
+            tty = Console(file=io.StringIO(), force_terminal=True)
+            host = PluginHost[Any](name='partex_plan_mode', console=tty, settings={}, commands=commands)
+            host.status.plan_mode = lambda: session_plan.active
+
+            token = current_plan_mode.set(
+                PlanModeControl(session=session, store=store, start_active=False, plan_db_path=tmp_path / 'plan.db')
+            )
+            try:
+                plugin = PlanModePlugin(host, NoSettings())
+            finally:
+                current_plan_mode.reset(token)
+
+            # /plan on -> /plan off records decision='skipped' with trigger='/plan off'.
+            session_plan.command(['on'])
+            await plugin.on_command_end(CommandEnd(text='/plan on'))
+            session_plan.command(['off'])
+            await plugin.on_command_end(CommandEnd(text='/plan off'))
+
+            # Shift+Tab on -> off (no /plan command) records decision='skipped' on next turn start.
+            session_plan.toggle()
+            await plugin.on_turn_start(TurnStart(text='first'))
+            session_plan.toggle()
+            await plugin.on_turn_start(TurnStart(text='second'))
+
+            # Approved exit_plan_mode clears seen_active so no duplicate 'skipped' row is written.
+            session_plan.toggle()
+            await plugin.on_turn_start(TurnStart(text='third'))
+
+            async def approve_now(request: PlanApprovalRequest) -> PlanApprovalDecision:
+                del request
+                return PlanApprovalDecision(approved=True)
+
+            real_approver = auditing_plan_approver(
+                approve_now,
+                store=store,
+                run_id=session.run_id,
+                on_approved=plugin._mark_approved,
+            )
+            await real_approver(
+                PlanApprovalRequest(call=ToolCallPart(tool_name='exit_plan_mode', args={}), summary='wave 1')
+            )
+            session_plan.active = False
+            await plugin.on_turn_start(TurnStart(text='fourth'))
+
+            rows = [row for row in await store.tool_calls(session.run_id) if row.tool == 'plan_approval']
+            assert [(r.result['decision'], r.args.get('trigger')) for r in rows] == [
+                ('skipped', '/plan off'),
+                ('skipped', 'toggle'),
+                ('approved', None),
+            ]
+
+            run = await store.get_run(session.run_id)
+            rollup = build_status_rollup(
+                RunStatusInput(
+                    run=run,
+                    evidence=(),
+                    findings=(),
+                    coverage=(),
+                    tool_calls=rows,
+                )
+            )
+            journey = render_journey(rollup)
+            assert 'Plan approval:' in journey
+            assert '`skipped`' in journey
+            assert '`/plan off`' in journey
+            assert '`approved`' in journey
+            assert 'wave 1' in journey
 
     anyio.run(go)
 
@@ -508,11 +887,11 @@ def test_non_tty_plugin_and_headless_approver_fail_closed(tmp_path: Path, target
                 current_plan_mode.reset(token)
 
             caps = plugin.get_capabilities()
+            assert any(isinstance(cap, PartexPlanModeGuard) for cap in caps)
             assert any(isinstance(cap, PartexPlanModeGuidance) for cap in caps)
             assert not any(isinstance(cap, AskUser) for cap in caps)
             assert not any(isinstance(cap, ApprovalHandler) for cap in caps)
 
-            # Headless approver returns revise immediately without hanging and audits.
             approver = headless_plan_approver(store=store, run_id=session.run_id)
             decision = await approver(
                 PlanApprovalRequest(call=ToolCallPart(tool_name='exit_plan_mode', args={}), summary='plan')
@@ -524,7 +903,6 @@ def test_non_tty_plugin_and_headless_approver_fail_closed(tmp_path: Path, target
             assert rows[0].result['decision'] == 'revise'
             assert rows[0].result['unattended'] is True
 
-            # Pax's DenyUnansweredInSession also fails closed on exit_plan_mode without hanging.
             deps = TesterDeps(run_id=session.run_id, reader=store, session=session, store=store)
             model = _scripted(
                 [[('exit_plan_mode', {'summary': 'unattended'})], [('http_request', {'method': 'GET', 'path': '/'})]]
@@ -563,8 +941,8 @@ def test_tty_plan_mode_plugin_composes_with_session_plan_mode(tmp_path: Path, ta
             commands.register(Command(name='plan', description='plan toggle', handler=session_plan.command))
             tty = Console(file=io.StringIO(), force_terminal=True)
             host = PluginHost[Any](name='partex_plan_mode', console=tty, settings={}, commands=commands)
+            host.status.plan_mode = lambda: session_plan.active
 
-            # start_active=True (--plan): provides Planning(enable_subtasks=True), PlanPanels, AskUser, ApprovalHandler.
             token = current_plan_mode.set(
                 PlanModeControl(session=session, store=store, start_active=True, plan_db_path=tmp_path / 'plan.db')
             )
@@ -575,6 +953,7 @@ def test_tty_plan_mode_plugin_composes_with_session_plan_mode(tmp_path: Path, ta
 
             caps = plugin.get_capabilities()
             assert not has_plan_mode_guard(caps)
+            assert any(isinstance(cap, PartexPlanModeGuard) for cap in caps)
             assert any(isinstance(cap, PartexPlanModeGuidance) for cap in caps)
             assert any(isinstance(cap, Planning) and cap.enable_subtasks for cap in caps)
             assert any(isinstance(cap, PlanPanels) for cap in caps)
@@ -585,6 +964,12 @@ def test_tty_plan_mode_plugin_composes_with_session_plan_mode(tmp_path: Path, ta
             await plugin.on_session_start(SessionStart(agent=cast(Any, dummy_agent)))
             assert session_plan.active is True
             assert (tmp_path / 'plan.db').exists()
+
+            # Simulate /new conversation switch: re-activates Plan Mode automatically under --plan.
+            session_plan.reset()
+            assert session_plan.active is False
+            await plugin.on_conversation_changed(ConversationChanged(conversation_id='conv-new', title=None))
+            assert session_plan.active is True
 
             # start_active=False (default): omits Planning/PlanPanels and leaves session_plan inactive.
             session_plan_default = SessionPlanMode[Any](
@@ -597,6 +982,7 @@ def test_tty_plan_mode_plugin_composes_with_session_plan_mode(tmp_path: Path, ta
                 Command(name='plan', description='plan toggle', handler=session_plan_default.command)
             )
             host_default = PluginHost[Any](name='partex_plan_mode', console=tty, settings={}, commands=commands_default)
+            host_default.status.plan_mode = lambda: session_plan_default.active
             token = current_plan_mode.set(
                 PlanModeControl(
                     session=session, store=store, start_active=False, plan_db_path=tmp_path / 'plan-default.db'
@@ -611,6 +997,7 @@ def test_tty_plan_mode_plugin_composes_with_session_plan_mode(tmp_path: Path, ta
             assert not has_plan_mode_guard(default_caps)
             assert not any(isinstance(cap, Planning) for cap in default_caps)
             assert not any(isinstance(cap, PlanPanels) for cap in default_caps)
+            assert any(isinstance(cap, PartexPlanModeGuard) for cap in default_caps)
             assert any(isinstance(cap, PartexPlanModeGuidance) for cap in default_caps)
             assert any(isinstance(cap, AskUser) for cap in default_caps)
             assert any(isinstance(cap, ApprovalHandler) for cap in default_caps)
@@ -628,11 +1015,9 @@ def test_cli_and_partex_sh_plan_flag_parsing(tmp_path: Path) -> None:
     parsed_default = parser.parse_args(['agent', str(tmp_path), '--authorized', '--model', 'openai:test'])
     assert parsed_default.plan is False
 
-    # partex.sh syntax check
     syntax = subprocess.run(['bash', '-n', str(_PARTEX_SH)], capture_output=True, text=True, check=False)
     assert syntax.returncode == 0, syntax.stderr
 
-    # partex.sh rejects --plan with --no-tui
     no_tui = subprocess.run(
         ['bash', str(_PARTEX_SH), '--plan', '--no-tui', '-a', 'test auth', 'http://127.0.0.1:8080/'],
         capture_output=True,
