@@ -143,10 +143,10 @@ Rather than adopting Harness's full `Coder` preset, `partex` cherry-picks three 
 
 | Harness primitive | Import & config | What it does in `partex` |
 | --- | --- | --- |
-| **`CodeMode` & `CodeModeResourceLimits`** | `pydantic_ai_harness.code_mode` (`code_mode_capability()` in [`tester.py`](src/partex/agent_adapter/tester.py#L816-L839)) | Exposes Monty-backed `run_code` directly on `partex_tester_agent` over the 10 read tools and read-only `/artifacts` mount |
-| **`DetectLoops`** | `pydantic_ai_harness.DetectLoops` ([`tester.py`](src/partex/agent_adapter/tester.py#L892)) | Attached in `capabilities=[DetectLoops(), code_mode_capability(artifacts_dir), *skills]` to detect and nudge repetitive probe loops before they burn `max_requests` or `request_limit` |
-| **`ask_user` contracts** | `AskUserRequest`, `AskUserResponse`, `Question`, `QuestionOption` from `pydantic_ai_harness.ask_user` ([`approval.py`](src/partex/agent_adapter/approval.py#L19)) | Typed schema shared between `WriteGate` and Pax's `TerminalAnswerer` for operator write approvals |
-| **`repair-tool-arguments` extra** | `pydantic-ai-harness[repair-tool-arguments]` in [`pyproject.toml`](pyproject.toml#L13) | Repairs malformed JSON tool-call arguments emitted by open-weights or fast models |
+| **`CodeMode` & `CodeModeResourceLimits`** | `pydantic_ai_harness.code_mode` (`code_mode_capability()` in [`tester.py`](src/partex/agent_adapter/tester.py)) | Exposes Monty-backed `run_code` directly on `partex_tester_agent` over the 10 read tools and read-only `/artifacts` mount |
+| **`DetectLoops`** | `pydantic_ai_harness.DetectLoops` (`build_tester_agent()` in [`tester.py`](src/partex/agent_adapter/tester.py)) | Attached in `capabilities=[DetectLoops(), code_mode_capability(artifacts_dir), *skills]` to detect and nudge repetitive probe loops before they burn `max_requests` or `request_limit` |
+| **`ask_user` contracts** | `AskUserRequest`, `AskUserResponse`, `Question`, `QuestionOption` from `pydantic_ai_harness.ask_user` (`approval_request()` in [`approval.py`](src/partex/agent_adapter/approval.py)) | Typed schema shared between `WriteGate` and Pax's `TerminalAnswerer` for operator write approvals |
+| **`repair-tool-arguments` extra** | `pydantic-ai-harness[repair-tool-arguments]` in [`pyproject.toml`](pyproject.toml) | Repairs malformed JSON tool-call arguments emitted by open-weights or fast models |
 
 ### Open Harness & multi-agent roadmap items ([`RUNTIME.md`](RUNTIME.md), [`docs/agent-architecture-review.md`](docs/agent-architecture-review.md))
 
@@ -154,7 +154,7 @@ Two reviewer Harness enhancements are specified in [`RUNTIME.md`](RUNTIME.md#pla
 1. Attaching `CodeMode(tools=['list_findings', 'get_finding', 'lookup_evidence'], eager=True, mount=None, os_access=None)` directly onto `partex_reviewer_agent` (`partex chat`, `#212`) while keeping Pax's workspace `CodeMode` disabled.
 2. Benchmarking opt-in **speculative execution** (`CodeMode(..., speculate=['list_findings', 'get_finding', 'lookup_evidence'])`) directly on `partex_reviewer_agent`, avoiding Pax's stock `SpeculativeExecution` allowlist (`SPECULATIVE_TOOLS`, which hardcodes `FileSystem` and `ClaiDocs`).
 
-For the full architectural baseline and phased multi-agent roadmap built on `pydantic-ai-slim 2.84.0`, `pydantic-ai-harness 1.0.0`, and `pydantic-ai-pax 1.0.0`—covering native `PlanMode` (`DENIED_IN_PLAN_MODE_METADATA_KEY`, `/plan` & `Shift+Tab`, opt-in `--plan`, `#441`), System-2 metacognition (`AdaptiveReasoning`, `--planner-model` `Advisor`, `EngagementBudgetReminder`, `TrajectoryJudge`, `#442`), `LiveSession` sub-budget concurrency (`#443`), and parallel specialist `SubAgents` / `DynamicWorkflow` (`#444`)—see [`docs/agent-architecture-review.md`](docs/agent-architecture-review.md).
+For the full architectural baseline and phased multi-agent roadmap built on `pydantic-ai-slim 2.84.0`, `pydantic-ai-harness 1.0.0`, and `pydantic-ai-pax 1.0.0`—covering read-time `list_surface` (`#447`) and `record_coverage` (`#448`), zero-egress `PlanMode` (`DENIED_IN_PLAN_MODE_METADATA_KEY`, `/plan` & `Shift+Tab`, opt-in `--plan`, `#441`), System-2 metacognition (`AdaptiveReasoning` + `EngagementBudgetReminder` `#442`, `--planner-model` `Advisor` `#449`, `--judge-model` `TrajectoryJudge` `#450`), `LiveSession` two-pool sub-budget concurrency (`#443`), and toolset-isolated specialist `SubAgents` (`#444`, `#451`, and optional `DynamicWorkflow` `#452`)—see [`docs/agent-architecture-review.md`](docs/agent-architecture-review.md).
 
 ---
 
@@ -178,7 +178,7 @@ Because `partex`'s analysis scripts do not need `git`, shell utilities, or arbit
 
 ### Exact sandbox configuration
 
-In [`code_mode_capability()`](src/partex/agent_adapter/tester.py#L816-L839):
+In `code_mode_capability()` ([`tester.py`](src/partex/agent_adapter/tester.py)):
 
 ```python
 ARTIFACTS_MOUNT = '/artifacts'
