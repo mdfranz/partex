@@ -655,3 +655,38 @@ def test_partex_sh_loads_exported_credential_names_but_never_values(tmp_path: Pa
     assert '"credentials": {"PARTEX_CRED_PASSWORD": "PARTEX_CRED_PASSWORD"}' in recorded
     assert 'fake-launcher-secret' not in recorded + result.stdout + result.stderr
     assert 'PARTEX_CRED_EMPTY' not in recorded
+
+
+def test_resume_without_an_id_skips_a_sessions_offline_bundle_run(tmp_path: Path) -> None:
+    """#433: a refused session leaves its bundle run newest; the latest resumable run is still picked."""
+    db = _resume_db(tmp_path)
+    runs = [
+        {'id': RESUME_RUN, 'state': 'checks_complete', 'input_kind': 'engagement'},
+        {'id': 'run_' + 'b' * 32, 'state': 'checks_complete', 'input_kind': 'bundle'},
+    ]
+    listing = tmp_path / 'runs.json'
+    listing.write_text(json.dumps(runs))
+    stub = tmp_path / 'uv'
+    log = tmp_path / 'agent.log'
+    stub.write_text(
+        '#!/bin/sh\n'
+        f'if [ "$3" = python ]; then shift 3; exec "{sys.executable}" "$@"; fi\n'
+        f'if [ "$4" = runs ]; then cat "{listing}"; fi\n'
+        f'if [ "$4" = agent ]; then echo "$@" > "{log}"; fi\n'
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith('PARTEX_')},
+        'PATH': f'{tmp_path}{os.pathsep}{os.environ["PATH"]}',
+        'PYDANTIC_AI_GATEWAY_API_KEY': 'k',
+    }
+    result = subprocess.run(
+        ['bash', str(SCRIPT), '-d', str(db), '--resume'],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f'--from {RESUME_RUN}' in log.read_text()

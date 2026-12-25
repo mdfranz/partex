@@ -58,7 +58,7 @@ from ..storage import RunStore, run_reports_dir, write_report
 from ..target import LIVE_VISIBLE_RESPONSE_HEADERS, preview_credentials, preview_request_headers
 from .approval import WriteAction, WriteGate, scrub_secrets, scrub_secrets_counted
 from .search import WebSearcher
-from .tools import BRIEFING_TAG, REVIEWER_TOOLS, UNTRUSTED_TAG, ReviewDeps, frame_untrusted
+from .tools import BRIEFING_TAG, REVIEWER_TOOLS, UNTRUSTED_TAG, ReviewDeps, bundle_run_note, frame_untrusted
 
 MAX_REQUEST_BODY_CHARS = 64 * 1024
 """Largest request body ``http_request`` sends (#65)."""
@@ -692,7 +692,7 @@ async def _unknown_cited_ids(ctx: RunContext[TesterDeps], content: str) -> list[
         return []
     store = ctx.deps.store
     known: set[str] = set()
-    for run_id in filter(None, (ctx.deps.run_id, ctx.deps.previous_run_id)):
+    for run_id in filter(None, (ctx.deps.run_id, ctx.deps.previous_run_id, ctx.deps.bundle_run_id)):
         known.update(item.id for item in await store.evidence(run_id))
         known.update(finding.id for finding in await store.findings(run_id))
         known.update(record.id for record in await store.web_research(run_id))
@@ -827,8 +827,8 @@ async def list_seed_surface(
     """List the routes in the operator's imported capture, highest-signal categories first. Sends nothing.
 
     Each entry has the method, URL, category, the status and media
-    types seen in the capture, the capture's evidence ID (not evidence of this run: do not cite it), and
-    ``probed_in_session``. State-changing routes are listed so you know they exist; sending one still needs an
+    types seen in the capture, the capture's evidence ID (read it with ``lookup_evidence`` and ``run='bundle'``; it is
+    not a live observation of this session), and ``probed_in_session``. State-changing routes are listed so you know they exist; sending one still needs an
     authorized method and the operator's approval.
 
     Args:
@@ -988,7 +988,7 @@ def build_tester_agent(
     )
 
     @agent.instructions
-    def session_context(ctx: RunContext[TesterDeps]) -> str:
+    async def session_context(ctx: RunContext[TesterDeps]) -> str:
         session = ctx.deps.session
         scope = session.engagement.scope
         previous = f'; continues from {ctx.deps.previous_run_id}' if ctx.deps.previous_run_id else ''
@@ -1003,6 +1003,7 @@ def build_tester_agent(
                 'PARTEX_CRED_<NAME>) rather than attempting to authenticate. '
             )
         seed = _surface_context(ctx.deps.seed_surface, session)
+        seed += await bundle_run_note(ctx.deps)
         return (
             f'Session run {session.run_id}{previous}. Target {session.engagement.target.base_url}; '
             f'{posture}'

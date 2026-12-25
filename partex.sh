@@ -214,6 +214,7 @@ if [[ -n $RESUME ]]; then  # an earlier run: --read-only reviews it (no traffic)
   if [[ -z ${RUN_ID:-} ]]; then  # default to the most recent usable run in the DB
     RUN_ID=$(partex runs --db "$DB" --json | python3 -c 'import json, sys
 runs = [r for r in json.load(sys.stdin) if r["state"] != "invalid"]
+runs = [r for r in runs if r["input_kind"] != "bundle"] or runs  # a session has its own offline bundle run (#433)
 print(runs[-1]["id"] if runs else "")')
     [[ -n $RUN_ID ]] || { echo "no runs in $DB to resume" >&2; exit 1; }
     echo "resuming $RUN_ID (pick another with --resume RUN_ID)"

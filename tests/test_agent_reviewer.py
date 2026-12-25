@@ -219,6 +219,8 @@ def test_reviewer_has_no_write_or_network_tools() -> None:
         '_target_key',
         '_same_target_runs',
         '_report_run_id',
+        '_frame_run',
+        'bundle_run_note',
         'list_runs',
         'list_findings',
         'get_finding',

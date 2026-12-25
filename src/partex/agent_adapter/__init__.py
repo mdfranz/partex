@@ -8,6 +8,7 @@ new live session, adding ``partex_scope`` and the tester's scoped ``http_request
 
 import tempfile
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,7 @@ from .scope_plugin import SCOPE_PLUGIN_FACTORY, SCOPE_PLUGIN_ID, ScopeControl, c
 from .search import WebSearcher, build_search_agent, verify_search_model
 from .status_plugin import STATUS_PLUGIN_FACTORY, STATUS_PLUGIN_ID, StatusControl, current_status
 from .targets_plugin import TARGETS_PLUGIN_FACTORY, TARGETS_PLUGIN_ID, TargetsControl, current_targets
-from .tester import TesterDeps, build_tester_agent
+from .tester import TesterDeps, _session_secrets, build_tester_agent
 from .tools import ReviewDeps
 from .usage import UsageRecordingModel
 
@@ -112,6 +113,23 @@ async def brief(
 def _load_seed_bundle(path: Path) -> LoadedBundle:
     """Validate the operator's seed bundle before any store or socket opens (fail fast, #76)."""
     return load_bundle(path)
+
+
+async def _review_bundle(path: Path, store: RunStore, console: Console) -> str | None:
+    """Run every installed passive check over the bundle at *path* (no traffic); its run ID, or ``None``."""
+    registry = engine.installed_checks()
+    checks = [check_id for check_id, check in registry.items() if callable(getattr(check, 'review', None))]
+    if not checks:
+        return None
+    result = await engine.run_review(path, store, checks, registry=registry)
+    if result.state != 'checks_complete':
+        console.print(f'[yellow]passive review of the bundle failed ({result.run_id}); continuing without it[/]')
+        return None
+    console.print(
+        f'[dim]passive review of the bundle: {len(result.findings)} findings, '
+        f'{result.evidence_count} exchanges ({result.run_id})[/]'
+    )
+    return result.run_id
 
 
 async def _pause_on(summary: str | None, console: Console) -> None:
@@ -225,7 +243,9 @@ async def run_agent(
     With *bundle*, the imported capture's surface (scope-filtered against this engagement, #76) is
     exposed to the session read-only: the GET/HEAD/OPTIONS candidates are recorded as a
     ``seed_surface`` audit row, and the classified inventory, state-changing routes included, backs the
-    agent's context and ``list_seed_surface`` (#434); nothing is sent automatically.
+    agent's context and ``list_seed_surface`` (#434); nothing is sent automatically. An authorized session
+    also reviews the bundle offline with every installed passive check first, as its own passive run that the
+    read tools and briefing reach as ``run='bundle'`` (#433).
     *thinking* sets the tester model's reasoning effort (None leaves the provider default).
     Returns the session's run ID.
     """
@@ -246,6 +266,10 @@ async def run_agent(
     async with await RunStore.open(db_path) as store:
         if from_run is not None:
             await store.get_run(from_run)  # unknown run → StoreError(run-not-found) before any socket
+        # Before the live run, so that run stays the newest one (``--resume`` picks the newest).
+        bundle_run_id = None
+        if bundle is not None and authorized:
+            bundle_run_id = await _review_bundle(bundle, store, console)
         async with engine.live_session(
             engagement_path,
             store,
@@ -311,6 +335,8 @@ async def run_agent(
                 run_id=session.run_id,
                 reader=store,
                 previous_run_id=from_run,
+                bundle_run_id=bundle_run_id,
+                bundle_secrets=partial(_session_secrets, session),
                 session=session,
                 store=store,
                 seed_surface=surface,
@@ -318,7 +344,14 @@ async def run_agent(
                 write_gate=write_gate,
             )
             briefing_deps = (
-                ReviewDeps(run_id=from_run, reader=store) if from_run is not None and not initial_pass else deps
+                ReviewDeps(
+                    run_id=from_run,
+                    reader=store,
+                    bundle_run_id=bundle_run_id,
+                    bundle_secrets=deps.bundle_secrets,
+                )
+                if from_run is not None and not initial_pass
+                else deps
             )
             summary = await brief(recorded, briefing_deps, console, model_settings=safety) if briefing else None
             await _pause_on(summary, console)
