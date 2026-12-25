@@ -12,6 +12,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+import anyio
 import logfire
 import pytest
 from google.auth.credentials import AnonymousCredentials
@@ -37,6 +38,7 @@ from rich.console import Console
 
 from partex import agent_adapter, cli
 from partex.agent_adapter import TesterDeps, WebSearcher, build_search_agent, build_tester_agent, run_agent
+from partex.agent_adapter import search as search_module
 from partex.agent_adapter.search import (
     SEARCH_ANTHROPIC_MAX_USES,
     SEARCH_ANTHROPIC_SETTINGS,
@@ -948,6 +950,87 @@ async def _new_run(store: RunStore) -> str:
     )
 
 
+async def test_search_timeout_cancels_and_audits_without_saving_research(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    query = 'public documentation'
+    marker = 'unsaved-provider-answer-marker'
+    cancelled = anyio.Event()
+
+    class SlowFirstSearch(FakeNativeSearchModel):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            result = await super().request(messages, model_settings, model_request_parameters)
+            if len(self.calls) == 1:
+                try:
+                    await anyio.sleep_forever()
+                finally:
+                    cancelled.set()
+            return result
+
+    model = SlowFirstSearch(answer=marker, sources_content=[])
+    config = SearchModelConfig(
+        spec='anthropic:fake', provider='anthropic', model_name='fake', auth_mode='api_key', model=model
+    )
+    log_path = tmp_path / 'search-timeout.jsonl'
+    monkeypatch.setattr(Agent, '_instrument_default', Agent._instrument_default)  # restored after the test
+    configure_telemetry(log_path=log_path, remote=False, service_version='test')
+
+    async with await RunStore.open(tmp_path / 'runs.db') as store:
+        run_id = await _new_run(store)
+        recorded_model = UsageRecordingModel(model, store=store, run_id=run_id, role='search')
+        searcher = WebSearcher(
+            config=config, agent=build_search_agent(recorded_model, provider=config.provider), max_calls=2
+        )
+        record = partial(store.add_web_research, run_id)
+
+        async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+            await store.record_tool_call(run_id, tool, args, result)
+
+        with monkeypatch.context() as timeout_patch:
+            timeout_patch.setattr(search_module, 'SEARCH_TIMEOUT', 0.2)
+            with (
+                anyio.fail_after(5),
+                pytest.raises(ToolFailed, match=r'timed out after 0\.2s.*Continue without search') as failed,
+            ):
+                await searcher.search(query, secrets=(), audit=audit, record=record)
+        assert cancelled.is_set()
+        assert len(model.calls) == searcher.calls_used == 1
+        run = await store.get_run(run_id)
+        assert (run.model_calls, run.input_tokens, run.output_tokens) == (1, 0, 0)
+        assert run.model is None
+        assert marker not in str(failed.value)
+        assert query not in str(failed.value)
+        assert failed.value.__cause__ is None
+        assert await store.web_research(run_id) == []
+        (call,) = await store.tool_calls(run_id)
+        assert call.tool == 'web_search'
+        assert call.args == {'query': query, 'provider': 'anthropic', 'auth_mode': 'api_key'}
+        assert call.result == {'error': 'timeout'}
+
+        raw_log = log_path.read_text()
+        assert marker not in raw_log
+        spans = [json.loads(line) for line in raw_log.splitlines()]
+        (span,) = [item for item in spans if item['name'] == 'partex.web_search']
+        assert span['attributes']['error'] == 'timeout'
+        assert span['attributes']['search_query'] == query
+        assert 'research_id' not in span['attributes']
+
+        framed = await searcher.search('follow-up documentation', secrets=(), audit=audit, record=record)
+        (entry,) = await store.web_research(run_id)
+        assert _inner(framed, 'web_search')['research_id'] == entry.id
+        assert entry.answer == marker
+        with pytest.raises(ToolFailed, match='session cap reached'):
+            await searcher.search('third query', secrets=(), audit=audit, record=record)
+        assert len(model.calls) == searcher.calls_used == 2
+        run = await store.get_run(run_id)
+        assert (run.model_calls, run.input_tokens, run.output_tokens) == (2, 42, 18)
+
+
 async def test_sources_are_capped_and_the_cut_is_counted_everywhere(tmp_path: Path) -> None:
     total = SEARCH_MAX_SOURCES + 7
     expected = [f'https://advisories.example/{i}' for i in range(SEARCH_MAX_SOURCES)]  # first-seen order kept
@@ -1177,7 +1260,7 @@ async def test_non_empty_content_filter_responses_count_and_warn_without_saving_
     assert marker not in json.dumps(audited)
 
 
-@pytest.mark.parametrize('finish_reason', ['content_filter', None, 'http_error', 'stop'])
+@pytest.mark.parametrize('finish_reason', ['content_filter', None, 'http_error', 'provider_timeout', 'stop'])
 async def test_search_telemetry_keeps_the_query_and_drops_response_bodies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finish_reason: Any
 ) -> None:
@@ -1195,6 +1278,8 @@ async def test_search_telemetry_keeps_the_query_and_drops_response_bodies(
                 raise UnexpectedModelBehavior('unreadable search response', body=marker)
             if finish_reason == 'http_error':
                 raise ModelHTTPError(status_code=404, model_name='fake', body=marker)
+            if finish_reason == 'provider_timeout':
+                raise TimeoutError(marker)
             parts = [TextPart(content=marker)] if finish_reason == 'stop' else []
             return ModelResponse(
                 parts=parts, finish_reason=finish_reason, provider_details={'refusal': marker}, model_name='fake'
@@ -1210,8 +1295,12 @@ async def test_search_telemetry_keeps_the_query_and_drops_response_bodies(
     configure_telemetry(log_path=log_path, remote=False, service_version='test')
     searcher = _searcher_with_sources(0)
     searcher.agent = build_search_agent(MarkedSearchModel(), provider='google')
-    with contextlib.suppress(ToolFailed):
+    try:
         await searcher.search(query, secrets=(), audit=audit)
+    except ToolFailed as exc:
+        if finish_reason == 'provider_timeout':
+            assert 'web search provider timed out' in str(exc)
+            assert marker not in str(exc)
 
     raw_log = log_path.read_text()
     spans = [json.loads(line) for line in raw_log.splitlines()]
@@ -1229,12 +1318,15 @@ async def test_search_telemetry_keeps_the_query_and_drops_response_bodies(
         'content_filter': 'content-filter',
         None: 'unreadable search response',
         'http_error': 'ModelHTTPError',
+        'provider_timeout': 'provider-timeout',
         'stop': None,
     }
     assert attributes.get('error') == expected[finish_reason]
     if finish_reason == 'http_error':
         assert attributes['status_code'] == 404
         assert audited == [{'error': 'HTTP 404', 'status_code': 404}]
+    if finish_reason == 'provider_timeout':
+        assert audited == [{'error': 'provider-timeout'}]
 
 
 async def test_run_agent_gives_a_google_search_model_its_safety_settings(
