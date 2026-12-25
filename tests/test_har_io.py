@@ -256,6 +256,104 @@ def test_import_body_and_cap_handling(tmp_path: Path) -> None:
     assert len(big_body.encode()) == 256 * 1024
 
 
+def test_import_filters_spa_capture_before_bundle_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv('PARTEX_MAX_EVIDENCE_FILES', raising=False)
+    root = 'https://app.example.test'
+    entries = [
+        *[har_entry(f'{root}/images/{i}.PNG?v=2') for i in range(100)],
+        *[har_entry(f'{root}/font/{i}', content={'mimeType': ' Font/WOFF2; param=value '}) for i in range(100)],
+        *[
+            har_entry(f'{root}/cache/{i}.png', status=304, response_headers=[('Content-Length', '900')])
+            for i in range(100)
+        ],
+        *[har_entry(f'{root}/api/{i}') for i in range(250)],
+    ]
+    har = write_har(tmp_path / 'spa.har', entries)
+    out = tmp_path / 'bundle'
+    result = import_har(har, out)
+    assert result.evidence_count == 250
+    assert result.dropped_reasons == {'static_asset': 200, 'not_modified': 100}
+    assert result.dropped_oversize == 0
+    notes = load_bundle(out).manifest.target.notes
+    assert notes is not None
+    assert 'filtered 300 in-scope (not_modified 100, static_asset 200)' in notes
+
+    with pytest.raises(ValidationFailed, match='550 in-scope entries exceeds the bundle cap of 500') as excinfo:
+        import_har(har, tmp_path / 'keep-static', keep_static=True)
+    assert excinfo.value.rule_code == 'har-too-large'
+
+
+def test_import_keeps_bodyless_304s_without_static_media_indicators(tmp_path: Path) -> None:
+    root = 'https://app.example.test'
+    retained = [
+        har_entry(f'{root}/api/users/5', status=304),
+        har_entry(f'{root}/admin', status=304, response_headers=[('Content-Length', '900')]),
+        har_entry(f'{root}/static/app.js', status=304),
+        har_entry(f'{root}/cached.png', status=304, response_headers=[('Content-Type', 'text/html')]),
+    ]
+    static_media = har_entry(f'{root}/icon', status=304, content={'mimeType': 'image/png'})
+    har = write_har(tmp_path / 'warm-cache.har', [static_media, *retained])
+    out = tmp_path / 'bundle'
+    result = import_har(har, out)
+
+    assert result.dropped_reasons == {'not_modified': 1}
+    assert [item.http.request.url for item in load_bundle(out).evidence if isinstance(item, HttpEvidence)] == [
+        entry['request']['url'] for entry in retained
+    ]
+
+
+def test_import_keeps_responses_of_interest_on_static_paths(tmp_path: Path) -> None:
+    root = 'https://app.example.test'
+    retained = [
+        har_entry(f'{root}/cookie.png', status=304, response_headers=[('set-COOKIE', 'sid=fixture')]),
+        har_entry(f'{root}/error.png', status=404),
+        har_entry(f'{root}/redirect.png', status=302),
+        har_entry(f'{root}/upload.png', method='POST'),
+        har_entry(f'{root}/map.js.map', content={'mimeType': 'image/png'}),
+        har_entry(f'{root}/spec.yaml', content={'mimeType': 'font/woff2'}),
+        har_entry(f'{root}/body.png', status=304, content={'text': 'cached body'}),
+        har_entry(f'{root}/mislabeled.png', content={'mimeType': 'image/png', 'text': '<html>app</html>'}),
+        har_entry(
+            f'{root}/mislabeled-b64.png',
+            content={
+                'mimeType': 'image/png',
+                'encoding': 'base64',
+                'text': base64.b64encode(b'const data = { flag: true };').decode(),
+            },
+        ),
+        *[
+            har_entry(
+                f'{root}/content-{i}.png',
+                response_headers=[('CONTENT-TYPE', mime)],
+                content={'mimeType': 'image/png'},
+            )
+            for i, mime in enumerate(
+                (
+                    'text/HTML; charset=UTF-8',
+                    'application/problem+json',
+                    'image/svg+xml',
+                    'application/graphql',
+                    'application/x-javascript',
+                    'application/vnd.oai.openapi+yaml',
+                )
+            )
+        ],
+    ]
+    media = har_entry(f'{root}/sound', response_headers=[('Content-Type', 'audio/mpeg')])
+    binary_image = har_entry(
+        f'{root}/image',
+        content={'mimeType': 'image/png', 'encoding': 'base64', 'text': 'iVBORw0KGgo='},
+    )
+    har = write_har(tmp_path / 'media.har', [media, binary_image, *retained])
+    out = tmp_path / 'bundle'
+    result = import_har(har, out)
+    assert result.dropped_reasons == {'static_asset': 2}
+    assert result.evidence_count == len(retained)
+    assert [item.http.request.url for item in load_bundle(out).evidence if isinstance(item, HttpEvidence)] == [
+        entry['request']['url'] for entry in retained
+    ]
+
+
 def test_import_marks_credential_headers_secret(tmp_path: Path) -> None:
     """Import blanket-marks request Cookie/Authorization and response Set-Cookie values."""
     har = write_har(
@@ -446,6 +544,25 @@ def test_cli_import_har(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> N
     code, _out, err = _run_cli(capsys, 'import-har', str(bad), '--out', str(tmp_path / 'b2'))
     assert code == 1
     assert 'partex: har-parse' in err
+
+
+def test_cli_import_har_keep_static(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    har = write_har(
+        tmp_path / 'assets.har',
+        [har_entry('https://app.example.test/photo.jpg'), har_entry('https://app.example.test/cache.jpg', status=304)],
+    )
+    out = tmp_path / 'bundle'
+    args = ('import-har', str(har), '--out', str(out))
+    code, _, err = _run_cli(capsys, *args)
+    assert code == 1
+    assert 'har-empty' in err and 'not_modified 1, static_asset 1' in err
+
+    code, stdout, _ = _run_cli(capsys, *args, '--keep-static')
+    assert code == 0
+    result = json.loads(stdout)
+    assert result['dropped_reasons'] == {}
+    assert result['evidence_count'] == 2
+    assert len(load_bundle(out).evidence) == 2
 
 
 def test_cli_import_har_respects_bundle_limit_override(
@@ -740,7 +857,7 @@ def test_import_exporter_corpus_is_byte_comparable_and_deterministic(tmp_path: P
         if exporter == 'chrome':
             assert res.dropped_reasons == {'invalid_status': 1}
             manifest = json.loads((out_a / MANIFEST_NAME).read_text())
-            assert '1 unusable (invalid_status 1)' in manifest['target']['notes']
+            assert '1 in-scope (invalid_status 1)' in manifest['target']['notes']
         else:
             assert res.dropped_reasons == {}
         evidence_by_exporter[exporter] = {
@@ -787,7 +904,7 @@ def test_import_drop_reason_histogram_and_cli_summary(
     }
     manifest = json.loads((bundle_dir / MANIFEST_NAME).read_text())
     assert (
-        '5 unusable (invalid_method 1, invalid_status 1, malformed_headers 1, oversize_url 1, too_many_headers 1)'
+        '5 in-scope (invalid_method 1, invalid_status 1, malformed_headers 1, oversize_url 1, too_many_headers 1)'
         in (manifest['target']['notes'])
     )
 
@@ -800,7 +917,7 @@ def test_import_drop_reason_histogram_and_cli_summary(
     code, text_out, _err = _run_cli(capsys, 'import-har', str(har), '--out', str(tmp_path / 'cli-text'))
     assert code == 0
     assert (
-        '5 unusable (invalid_method 1, invalid_status 1, malformed_headers 1, oversize_url 1, too_many_headers 1)'
+        '5 in-scope (invalid_method 1, invalid_status 1, malformed_headers 1, oversize_url 1, too_many_headers 1)'
         in text_out
     )
 
