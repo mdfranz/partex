@@ -976,6 +976,26 @@ def _format_tool_step(
             headline=f'**Check:** {_md_code(cid)}{note_suffix} → {err}',
         )
 
+    if call.tool == 'plan_approval':
+        decision = sanitize_text(str(result.get('decision', 'unknown')))
+        trigger = sanitize_text(str(args.get('trigger', '')))
+        trigger_note = f' (via {_md_code(trigger)})' if trigger else ''
+        unattended_note = ' [unattended]' if result.get('unattended') else ''
+        details = []
+        summary = sanitize_text(str(args.get('summary', '')))
+        if summary:
+            details.append(f'Summary: {_md_text(_truncate(summary, 110))}')
+        feedback = sanitize_text(str(result.get('feedback', '')))
+        if feedback:
+            details.append(f'Feedback: {_md_text(_truncate(feedback, 110))}')
+        return JourneyStep(
+            timestamp=timestamp,
+            offset=offset,
+            label='plan_approval',
+            headline=f'**Plan approval:** {_md_code(decision)}{trigger_note}{unattended_note}',
+            details=tuple(details),
+        )
+
     if call.tool == 'write_approval':
         method = sanitize_text(str(args.get('method', ''))).upper()
         path = _clean_path(str(args.get('url', '/')), primary_origin, limit=_DEFAULT_PATH_LIMIT)
