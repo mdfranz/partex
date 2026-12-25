@@ -433,6 +433,9 @@ class Engagement(BaseModel):
 # ── Secret paths and redaction ───────────────────────────────────────────────
 
 REDACTED = '<redacted>'
+_JSON_ESCAPE_VARIANT = re.compile(r'\\/|\\u[0-9a-fA-F]{0,3}[A-F]')
+_JSON_UNICODE_ESCAPE = re.compile(r'(\\+u[0-9a-f]{4})')
+_JSON_TOKEN = re.compile(r'"(?:[^"\\]++|\\.)*+"|true|false|null|-?[0-9]++(?:\.[0-9]++)?(?:[eE][+-]?[0-9]++)?')
 
 
 def _json_forms(value: str) -> tuple[str, str]:
@@ -461,36 +464,108 @@ def _char_pattern(char: str) -> str:
     return f'(?:{"|".join(alternatives)})'
 
 
+def _escaped_form_pattern(form: str) -> str:
+    """Match alternate slash escapes and either case in Unicode escape digits."""
+    backslash = _char_pattern('\\')
+    escaped_slash = rf'{backslash}{{0,3}}{_char_pattern("/")}'
+    parts = []
+    for index, part in enumerate(_JSON_UNICODE_ESCAPE.split(form)):
+        if index % 2:
+            parts.extend(_char_pattern(char) for char in part[:-4])
+            parts.extend(
+                f'(?:{_char_pattern(char)}|{_char_pattern(char.upper())})' if char.isalpha() else _char_pattern(char)
+                for char in part[-4:]
+            )
+        else:
+            parts.extend(escaped_slash if char == '/' else _char_pattern(char) for char in part)
+    return ''.join(parts)
+
+
 @lru_cache(maxsize=32)
-def _secrets_pattern(secrets: tuple[str, ...]) -> re.Pattern[str] | None:
+def _secrets_pattern(secrets: tuple[str, ...], alternate_json: bool = False) -> re.Pattern[str] | None:
     """One pattern for every secret (raw and JSON-escaped), longest first, each character raw or encoded."""
     unique = expand_secrets(secrets)
     if not unique:
         return None
+    if alternate_json:
+        if not any('/' in secret or _JSON_UNICODE_ESCAPE.search(secret) for secret in unique):
+            return None
+        return re.compile('|'.join(_escaped_form_pattern(secret) for secret in unique))
     return re.compile('|'.join(''.join(_char_pattern(c) for c in secret) for secret in unique))
+
+
+_MAX_JSON_SCRUB_DEPTH = 4
+
+
+def _scrub_json(text: str, pattern: re.Pattern[str], depth: int = 0) -> tuple[str, int] | None:
+    """Decode each JSON string at its own escape depth before deciding what to redact.
+
+    Matched JSON number or keyword literals are replaced with ``"<redacted>"`` strings so valid JSON structure
+    is preserved while preventing leaks.
+    """
+    if not text.lstrip().startswith(('{', '[', '"')):
+        return None
+    try:
+        json.loads(text, parse_int=str)
+    except (ValueError, RecursionError):  # fmt: skip
+        return None
+
+    count = 0
+
+    def scrub_token(match: re.Match[str]) -> str:
+        nonlocal count
+        token = match[0]
+        if not token.startswith('"'):
+            if pattern.search(token) is None:
+                return token
+            count += 1
+            return json.dumps(REDACTED)
+        value: str = json.loads(token)
+        nested = _scrub_json(value, pattern, depth + 1) if depth < _MAX_JSON_SCRUB_DEPTH else None
+        scrubbed, removed = nested if nested is not None else pattern.subn(REDACTED, value)
+        count += removed
+        return json.dumps(scrubbed) if removed else token
+
+    return _JSON_TOKEN.sub(scrub_token, text), count
+
+
+def _scrub_json_variants(text: str, secrets: tuple[str, ...], pattern: re.Pattern[str]) -> tuple[str, int] | None:
+    if '\\' not in text:
+        return None
+    alternate = _secrets_pattern(secrets, alternate_json=True)
+    if alternate is None or not _JSON_ESCAPE_VARIANT.search(text):
+        return None
+    scrubbed = _scrub_json(text, pattern)
+    return scrubbed if scrubbed is not None else alternate.subn(REDACTED, text)
 
 
 def scrub_secrets_counted(text: str, secrets: Iterable[str]) -> tuple[str, int]:
     """:func:`scrub_secrets`, also returning how many occurrences were replaced."""
-    pattern = _secrets_pattern(tuple(s for s in secrets if s))
+    values = tuple(s for s in secrets if s)
+    pattern = _secrets_pattern(values)
     if pattern is None:
         return text, 0
-    return pattern.subn(REDACTED, text)
+    scrubbed = _scrub_json_variants(text, values, pattern)
+    return scrubbed if scrubbed is not None else pattern.subn(REDACTED, text)
 
 
 def scrub_secrets(text: str, secrets: Iterable[str]) -> str:
     """Replace every non-empty secret in *secrets* with ``<redacted>``, longest first.
 
-    A secret matches however it is written: raw, JSON-escaped, percent-encoded in either hex case, ``+`` for a
-    space, or any mix of them (httpx keeps ``/`` raw in a query while ``quote`` encodes it, for example).
+    A secret matches however it is written: raw, JSON-escaped (including escaped slashes and either hex case),
+    percent-encoded in either hex case, ``+`` for a space, or any mix of them.
     """
     return scrub_secrets_counted(text, secrets)[0]
 
 
 def carries_secret(text: str, secrets: Iterable[str]) -> bool:
     """Return whether the credential matcher finds a secret in the text."""
-    pattern = _secrets_pattern(tuple(s for s in secrets if s))
-    return pattern is not None and pattern.search(text) is not None
+    values = tuple(s for s in secrets if s)
+    pattern = _secrets_pattern(values)
+    if pattern is None:
+        return False
+    scrubbed = _scrub_json_variants(text, values, pattern)
+    return scrubbed[1] > 0 if scrubbed is not None else pattern.search(text) is not None
 
 
 def scrub_url(url: str, secrets: Iterable[str]) -> str:
