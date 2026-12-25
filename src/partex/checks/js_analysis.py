@@ -26,7 +26,7 @@ from ..scope import ScopeViolation, check_url
 
 CHECK_ID = 'js-analysis'
 JS_ANALYSIS_RISK = CHECK_ID
-CHECK_VERSION = '0.6'
+CHECK_VERSION = '0.7'
 CHECK_TITLE = 'JavaScript Bundle Analysis'
 CHECK_DESCRIPTION = (
     'Analyze downloaded or captured JavaScript offline with tree-sitter for API endpoints, '
@@ -36,7 +36,19 @@ CHECK_DESCRIPTION = (
 
 _JS_LANGUAGE = tree_sitter.Language(tree_sitter_javascript.language())
 
-_API_PATH_RE = re.compile(r'^/(?:api|v\d+|graphql|auth|oauth|admin|internal)(?:/[A-Za-z0-9_./{}:-]+)?$')
+_STATIC_MOUNT_PREFIX = (
+    r'(?:static|assets|img|images|fonts|media|css|js|dist|build|chunks|vendor|node_modules|src|components)/'
+)
+_STATIC_EXT_SUFFIX = r'\.(?:[cm]?js|[jt]sx?|css|scss|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot)$'
+_API_SEGMENT = (
+    r'(?:(?:[A-Za-z0-9]+[-_])+api|api(?:[-_][A-Za-z0-9]+)*|v\d+|graphql|auth|oauth2?|'
+    r'login|sign[-_]?in|logout|sso|mfa|2fa|token|session|admin|internal|\.well-known)'
+)
+_API_PATH_RE = re.compile(
+    rf'^(?!.*{_STATIC_EXT_SUFFIX})/(?:(?!{_STATIC_MOUNT_PREFIX})[A-Za-z0-9_-]{{1,32}}/)?'
+    rf'{_API_SEGMENT}(?:/[A-Za-z0-9_./{{}}:-]*)?$',
+    re.IGNORECASE,
+)
 _SECRET_KEY_RE = re.compile(
     r'(?:api_?key|secret|token|password|passwd|private_?key|auth_?token|client_?secret|access_?key)',
     re.IGNORECASE,
@@ -70,8 +82,14 @@ _CHUNK_URL_RE = re.compile(r'\.chunk\.(?:js|mjs)$')
 """Webpack chunk outputs (``/static/js/admin.chunk.js``) — a feature/route lead in minified bundles."""
 _BASE64_TOKEN_RE = re.compile(r'^[A-Za-z0-9+/=_-]{20,512}$')
 _HEX40_RE = re.compile(r'^[0-9a-fA-F]{40}$')
-_NON_SECRET_KEY_RE = re.compile(r'(?:integrity|hash|checksum|digest|etag|nonce|chunk)', re.IGNORECASE)
-"""Keys whose long random-looking value is an integrity/cache token, not a credential (SRI, content hashes)."""
+_UUID_TOKEN_RE = re.compile(
+    r'^(?:[A-Za-z]{2,16}-){0,3}[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+)
+"""UUIDs and short-prefixed bundler debug-ID UUIDs (``sentry-dbid-<uuid>``): build metadata on innocuous names."""
+_NON_SECRET_KEY_RE = re.compile(
+    r'(?:integrity|hash|checksum|digest|etag|nonce|chunk|debug_?id|site_?key)', re.IGNORECASE
+)
+"""Keys whose long random-looking value is an integrity, cache, debug-ID, or public widget site key, not a secret."""
 _HASH_PREFIX_RE = re.compile(r'^(?:sha(?:1|224|256|384|512)|md5)-', re.IGNORECASE)
 """Subresource-integrity style values (``sha384-<base64>``): high entropy by construction, never secrets."""
 _VENDOR_SOURCE_RE = re.compile(
@@ -97,6 +115,31 @@ _AUTH_HEADER_RE = re.compile(
 """Header names that carry a credential or anti-CSRF value. Only the names are ever recorded (#397)."""
 _AUTH_STORAGE_KEY_RE = re.compile(r'auth|token|session|jwt|csrf|xsrf|credential|login|user', re.IGNORECASE)
 """Web-storage key names that plausibly hold a session; the key name is recorded, never what it holds."""
+_CHALLENGE_FIELD_RE = re.compile(
+    r'^(?:cf-turnstile-response|g-recaptcha-response|h-captcha-response|altcha)$',
+    re.IGNORECASE,
+)
+"""Form or payload field names carrying a CAPTCHA / proof-of-work token (recorded as lowercase names only)."""
+_CHALLENGE_HEADER_RE = re.compile(
+    r'^(?:x-(?:[a-z]{1,20}-)?)?captcha-(?:rejection|token|response|challenge|error|required)$',
+    re.IGNORECASE,
+)
+"""Response or request header names naming a CAPTCHA / bot-challenge rejection or token (closed vocabulary, no digits)."""
+_CHALLENGE_SITE_KEY_RE = re.compile(
+    r'^(?:turnstile|recaptcha|hcaptcha|captcha|altcha)[_-]?(?:site[_-]?key|challenge[_-]?url)$',
+    re.IGNORECASE,
+)
+"""Config property or variable names holding a CAPTCHA site key or challenge URL (key name only, never value)."""
+_CHALLENGE_LOADERS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ('challenges.cloudflare.com', re.compile(r'challenges\.cloudflare\.com', re.IGNORECASE)),
+    ('/turnstile/v0/api.js', re.compile(r'/turnstile/v0/api\.js', re.IGNORECASE)),
+    (
+        'recaptcha/api.js',
+        re.compile(r'(?:google\.com|recaptcha\.net)/recaptcha/(?:api|enterprise)\.js', re.IGNORECASE),
+    ),
+    ('hcaptcha.com/1/api.js', re.compile(r'hcaptcha\.com/1/api\.js|js\.hcaptcha\.com', re.IGNORECASE)),
+)
+"""Fixed loader labels matched against JS string literals so query-string site keys are never echoed."""
 
 
 def _canonical_header(name: str) -> str:
@@ -276,7 +319,12 @@ def _high_entropy_token(value: str) -> bool:
         return False
     if not any(ch.isdigit() for ch in value) or not any(ch.isalpha() for ch in value):
         return False
-    if _HEX40_RE.fullmatch(value) or _HASH_PREFIX_RE.match(value) or _is_public_client_token(value):
+    if (
+        _HEX40_RE.fullmatch(value)
+        or _UUID_TOKEN_RE.fullmatch(value)
+        or _HASH_PREFIX_RE.match(value)
+        or _is_public_client_token(value)
+    ):
         return False
     return _entropy(value) >= _HIGH_ENTROPY_MIN_BITS
 
@@ -479,14 +527,11 @@ def _analyze(source: bytes) -> JsAnalysisResult:
                 # A key name is not a value, but one shaped like a secret is left out so none can pass this way.
                 if _AUTH_STORAGE_KEY_RE.search(first_arg) and not _LONG_RUN_RE.search(first_arg):
                     auth_hints.add(('storage-key', f'{obj}: {first_arg}'))
-            elif (
-                prop in _HEADER_ACCESSORS
-                and obj is not None
-                and 'header' in obj.lower()
-                and first_arg is not None
-                and _AUTH_HEADER_RE.fullmatch(first_arg)
-            ):
-                header_names.add(_canonical_header(first_arg))
+            elif prop in _HEADER_ACCESSORS and obj is not None and 'header' in obj.lower() and first_arg is not None:
+                if _AUTH_HEADER_RE.fullmatch(first_arg):
+                    header_names.add(_canonical_header(first_arg))
+                elif _CHALLENGE_HEADER_RE.fullmatch(first_arg):
+                    auth_hints.add(('challenge-gate', _canonical_header(first_arg)))
             if args and ((obj in _HTTP_CALL_CALLEES and prop is None) or (obj == 'axios' and prop in _AXIOS_METHODS)):
                 if url := _unquote_string(args[0], source):
                     endpoints.add(_clean_endpoint(url))
@@ -520,6 +565,12 @@ def _analyze(source: bytes) -> JsAnalysisResult:
             # Router path literals (React/Vue route tables) are endpoints the /api/ regex misses.
             if key and _AUTH_HEADER_RE.fullmatch(key):
                 header_names.add(_canonical_header(key))
+            elif key and _CHALLENGE_FIELD_RE.fullmatch(key):
+                auth_hints.add(('challenge-gate', key.lower()))
+            elif key and _CHALLENGE_HEADER_RE.fullmatch(key):
+                auth_hints.add(('challenge-gate', _canonical_header(key)))
+            elif key and _CHALLENGE_SITE_KEY_RE.fullmatch(key):
+                auth_hints.add(('challenge-gate', key))
             mode_node = node.child_by_field_name('value')
             mode = _unquote_string(mode_node, source) if mode_node is not None else None
             if key == 'withCredentials' and mode_node is not None and _node_text(mode_node, source) == 'true':
@@ -536,9 +587,10 @@ def _analyze(source: bytes) -> JsAnalysisResult:
                 endpoints.add(_clean_endpoint(val))
 
         elif ntype == 'variable_declarator':
-            check_key_value(
-                _key_name(node.child_by_field_name('name') or node, source), node.child_by_field_name('value'), line
-            )
+            var_key = _key_name(node.child_by_field_name('name') or node, source)
+            check_key_value(var_key, node.child_by_field_name('value'), line)
+            if var_key and _CHALLENGE_SITE_KEY_RE.fullmatch(var_key):
+                auth_hints.add(('challenge-gate', var_key))
 
         elif ntype == 'assignment_expression':
             left = node.child_by_field_name('left')
@@ -548,7 +600,10 @@ def _analyze(source: bytes) -> JsAnalysisResult:
                 if prop is not None and _node_text(prop, source) in {'innerHTML', 'outerHTML'}:
                     sinks.append((_node_text(prop, source), line))
             if left is not None:
-                check_key_value(_key_name(left, source), right, line)
+                lhs_key = _key_name(left, source)
+                check_key_value(lhs_key, right, line)
+                if lhs_key and _CHALLENGE_SITE_KEY_RE.fullmatch(lhs_key):
+                    auth_hints.add(('challenge-gate', lhs_key))
             # ``withCredentials = true`` written as an assignment, as axios defaults often are (#397).
             if (
                 left is not None
@@ -564,9 +619,16 @@ def _analyze(source: bytes) -> JsAnalysisResult:
                 endpoints.add(_clean_endpoint(val))
             if _SECRET_VALUE_RE.match(val):
                 add_secret('token-literal', line, val)
-            # Login and session hints (#397): a header name or an authentication scheme, never a value.
+            # Login, session, and human-gate hints (#397, #440): names or fixed loader labels only, never a value.
             if _AUTH_HEADER_RE.fullmatch(val):
                 header_names.add(_canonical_header(val))
+            elif _CHALLENGE_FIELD_RE.fullmatch(val):
+                auth_hints.add(('challenge-gate', val.lower()))
+            elif _CHALLENGE_HEADER_RE.fullmatch(val):
+                auth_hints.add(('challenge-gate', _canonical_header(val)))
+            for loader_label, loader_re in _CHALLENGE_LOADERS:
+                if loader_re.search(val):
+                    auth_hints.add(('challenge-gate', loader_label))
             if val.startswith('Bearer ') or val == 'Bearer':
                 seen_schemes.add('Bearer')
             if val.startswith('Basic ') or val == 'Basic':

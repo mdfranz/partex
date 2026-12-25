@@ -6,17 +6,18 @@
   `your_api_key`, `todo`, `null`, `undefined`, `test`, and `dummy` are excluded from
   embedded-secret findings.
 - **Short values:** Secret-key assignments with fewer than 6 characters are ignored.
-- **Entropy, not just names (#193):** a long (20–512 char), high-entropy token in the
+- **Entropy, not just names (#193, #440):** a long (20–512 char), high-entropy token in the
   base64/url-safe alphabet (Shannon entropy ≥ 4.5 bits/char) is flagged even on an
-  innocuous identifier. Forty-char hex strings are excluded (they are commit/build
-  SHAs, ~4.0 bits/char), so hashes stay out while random base64 secrets are caught.
-  Known token prefixes (`sk-`, `ghp_`, `AKIA…`, `AIza…`, JWT `eyJ…`) match by structure
-  regardless of identifier and are reported once (`token-literal`).
-- **Integrity and cache values are not secrets.** Subresource-integrity values
+  innocuous identifier. Forty-char hex strings (commit/build SHAs, ~4.0 bits/char) and
+  UUID / `*-dbid-<uuid>` bundler debug identifiers are excluded so build metadata stays out
+  while random base64 secrets are caught. Known token prefixes (`sk-`, `ghp_`, `AKIA…`,
+  `AIza…`, JWT `eyJ…`) match by structure regardless of identifier and are reported once
+  (`token-literal`).
+- **Integrity, cache, and debug-ID values are not secrets.** Subresource-integrity values
   (`sha384-<base64>`, `sha512-…`, `md5-…`) and values under keys such as `integrity`, `hash`,
-  `contentHash`, `checksum`, `digest`, `etag`, `nonce` or `chunk…` are high-entropy by
-  construction; the entropy rule skips them. A secret-named key (`apiKey`, `passwordHash`) is
-  still judged by the name-based rule.
+  `contentHash`, `checksum`, `digest`, `etag`, `nonce`, `chunk…`, or `debugId` / `_debugIds`
+  are high-entropy by construction; the entropy rule skips them. A secret-named key
+  (`apiKey`, `passwordHash`) is still judged by the name-based rule.
 - **Vendor / minified bundles & DOM-XSS source→sink triage (`WSTG-CLNT-01`, `WSTG-CLNT-11`, CWE-79):**
   High-volume minified bundles legitimately contain DOM sinks (`innerHTML`, `outerHTML`,
   `document.write`, `eval`, `postMessage`) inside framework internals (React, Vue, webpack

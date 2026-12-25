@@ -431,3 +431,66 @@ def test_each_artifact_is_read_once_per_pass_and_scanned_only_to_the_limit(
     assert page.file_path is not None
     Path(page.file_path).unlink()
     assert 'tracker:sentry' not in _subjects(evidence)
+
+
+def test_csp_headers_and_split_captcha_providers_report_without_echoing_keys() -> None:
+    """#439: CSP headers, relative Turnstile paths, token fields, and site-key config fields report per provider."""
+    site_key = '0x4AAAAAAABkMYinukE_S3cr3tSiteKey99'
+    html_with_csp = HttpEvidence(
+        id='placeholder',
+        source='test',
+        http=HttpExchange(
+            request=HttpRequest(method='GET', url='https://app.test/', headers=[]),
+            response=HttpResponse(
+                status_code=200,
+                headers=[
+                    ('Content-Type', 'text/html; charset=utf-8'),
+                    (
+                        'Content-Security-Policy',
+                        "default-src 'self'; script-src 'self' https://challenges.cloudflare.com https://js.hcaptcha.com",
+                    ),
+                ],
+                body='<html><body><div id="root"></div></body></html>',
+            ),
+        ),
+    )
+    html_with_csp.id = evidence_id(html_with_csp)
+
+    config_json = _http(
+        f'{{"turnstile_site_key": "{site_key}", "recaptchaSiteKey": "{site_key}"}}',
+        url='https://app.test/ui-api/platform-config/',
+        content_type='application/json',
+    )
+    bundle_rel = _http(
+        'const loader = "/turnstile/v0/api.js"; const f = "cf-turnstile-response"; turnstile.render("#el", {});',
+        url='https://app.test/assets/main.js',
+    )
+
+    assert check.applies_to([html_with_csp]) is True
+    drafts = {d.subject: d for d in check.review([html_with_csp, config_json, bundle_rel])}
+    assert set(drafts) == {
+        'tracker:google-recaptcha',
+        'tracker:hcaptcha',
+        'tracker:cloudflare-turnstile',
+    }
+    assert 'consent:no-cmp-signal' not in drafts
+    assert drafts['tracker:cloudflare-turnstile'].evidence_ids == sorted(
+        [html_with_csp.id, config_json.id, bundle_rel.id]
+    )
+    assert 'Turnstile challenge host' in drafts['tracker:cloudflare-turnstile'].description
+    assert 'Turnstile loader path' in drafts['tracker:cloudflare-turnstile'].description
+    assert 'Turnstile token field' in drafts['tracker:cloudflare-turnstile'].description
+    assert 'Turnstile site-key field' in drafts['tracker:cloudflare-turnstile'].description
+    assert 'turnstile call' in drafts['tracker:cloudflare-turnstile'].description
+    for draft in drafts.values():
+        assert site_key not in f'{draft.title}\n{draft.description}\n{draft.remediation}'
+
+
+def test_bare_captcha_or_turnstile_words_and_weak_calls_alone_do_not_fire() -> None:
+    """#439: prose mentions of 'captcha'/'turnstile', lookalike hosts, and bare SDK calls without a strong marker stay silent."""
+    prose = _http('/* Subway turnstile counter and generic captcha error message */ var turnstileCount = 1;')
+    weak_only = _http('turnstile.reset(); hcaptcha.reset(); grecaptcha.ready(fn);')
+    lookalike_host = _http(
+        'fetch("https://not-hcaptcha.com/1/api.js"); fetch("https://evil-challenges.cloudflare.com");'
+    )
+    assert check.review([prose, weak_only, lookalike_host]) == []

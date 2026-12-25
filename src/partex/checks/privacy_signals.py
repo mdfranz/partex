@@ -30,7 +30,7 @@ from ..models import ArtifactEvidence, Evidence, FindingDraft, HttpEvidence, Sev
 from .js_analysis import _is_js_evidence, iter_js_sources
 
 CHECK_ID = 'privacy-signals'
-CHECK_VERSION = '1.2'
+CHECK_VERSION = '1.3'
 CHECK_TITLE = 'Privacy Signals: Trackers and Consent'
 CHECK_DESCRIPTION = (
     'Flag third-party tracker, analytics, session-replay, error-monitoring, advertising, support-chat and CAPTCHA '
@@ -229,16 +229,34 @@ TRACKERS: tuple[Tracker, ...] = (
         'Google reCAPTCHA',
         'captcha',
         (
-            _m('reCAPTCHA loader', r'google\.com/recaptcha/(?:api|enterprise)\.js|recaptcha\.net/recaptcha'),
+            _m(
+                'reCAPTCHA host or loader',
+                r'(?:google\.com|recaptcha\.net)/recaptcha(?:/(?:api|enterprise)\.js)?\b',
+            ),
+            _m('reCAPTCHA token field', r'\bg-recaptcha-response\b'),
+            _m('reCAPTCHA site-key field', r'(?i)\brecaptcha[_-]?site[_-]?key\b'),
             _m('grecaptcha call', r'\bgrecaptcha\.(?:execute|render|ready)\(', strong=False),
         ),
     ),
     Tracker(
-        'hCaptcha / Turnstile',
+        'hCaptcha',
         'captcha',
         (
-            _m('hCaptcha loader', r'hcaptcha\.com/1/api\.js'),
-            _m('Turnstile loader', r'challenges\.cloudflare\.com/turnstile'),
+            _m('hCaptcha host or loader', r'(?<![A-Za-z0-9-])(?:[a-z0-9-]+\.)*hcaptcha\.com(?:/1/api\.js)?\b'),
+            _m('hCaptcha token field', r'\bh-captcha-response\b'),
+            _m('hCaptcha site-key field', r'(?i)\bhcaptcha[_-]?site[_-]?key\b'),
+            _m('hcaptcha call', r'\bhcaptcha\.(?:execute|render|reset)\(', strong=False),
+        ),
+    ),
+    Tracker(
+        'Cloudflare Turnstile',
+        'captcha',
+        (
+            _m('Turnstile challenge host', r'(?<![A-Za-z0-9-])challenges\.cloudflare\.com\b'),
+            _m('Turnstile loader path', r'/turnstile/v0/api\.js\b'),
+            _m('Turnstile token field', r'\bcf-turnstile-response\b'),
+            _m('Turnstile site-key field', r'(?i)\bturnstile[_-]?site[_-]?key\b'),
+            _m('turnstile call', r'\bturnstile\.(?:render|execute|reset|getResponse)\(', strong=False),
         ),
     ),
 )
@@ -330,13 +348,32 @@ def _scan_text(data: bytes) -> str:
     return data[: MAX_SCAN_CHARS * 4].decode('utf-8', 'replace')[:MAX_SCAN_CHARS]
 
 
+_CSP_HEADERS = frozenset({'content-security-policy', 'content-security-policy-report-only'})
+
+
+def _csp_text(headers: Sequence[tuple[str, str]]) -> str:
+    values = [value for name, value in headers if name.lower() in _CSP_HEADERS and value.strip()]
+    return '\n'.join(values)[:MAX_SCAN_CHARS]
+
+
 def _sources(evidence: Sequence[Evidence]) -> Iterator[_Source]:
-    """Every readable body worth scanning: JS sources, 2xx text/JSON/HTML/XML artifacts, and 2xx HTTP bodies."""
+    """Every readable body or CSP header worth scanning: JS sources, 2xx text/JSON/HTML/XML artifacts, and 2xx HTTP."""
     # JavaScript belongs to iter_js_sources whether or not it could be read, so no file is tried twice.
-    seen = {item.id for item in evidence if _is_js_evidence(item)}
+    js_items = {item.id: item for item in evidence if _is_js_evidence(item)}
+    seen = set(js_items)
     for evidence_id, url, data in iter_js_sources(evidence):
         if data:
             yield _Source(evidence_id, url, _scan_text(data))
+            item = js_items.get(evidence_id)
+            headers = (
+                item.artifact.headers
+                if isinstance(item, ArtifactEvidence)
+                else item.http.response.headers
+                if isinstance(item, HttpEvidence)
+                else ()
+            )
+            if csp := _csp_text(headers):
+                yield _Source(evidence_id, url, csp)
     for item in evidence:
         if item.id in seen:
             continue
@@ -347,17 +384,25 @@ def _sources(evidence: Sequence[Evidence]) -> Iterator[_Source]:
             if data and (_media_type(item) not in _GENERIC_MEDIA_TYPES or _looks_like_text(data)):
                 seen.add(item.id)
                 yield _Source(item.id, item.artifact.url, _scan_text(data))
+                if csp := _csp_text(item.artifact.headers):
+                    yield _Source(item.id, item.artifact.url, csp)
             continue
         if not isinstance(item, HttpEvidence):
             continue
         response = item.http.response
-        if not 200 <= response.status_code < 300 or not response.body:
+        if not 200 <= response.status_code < 300:
             continue
         content_type = (get_header(response.headers, 'content-type') or '').lower()
         if content_type and not any(kind in content_type for kind in _TEXT_CONTENT_KINDS):
             continue
+        csp = _csp_text(response.headers)
+        if not response.body and not csp:
+            continue
         seen.add(item.id)
-        yield _Source(item.id, item.http.request.url, response.body[:MAX_SCAN_CHARS])
+        if response.body:
+            yield _Source(item.id, item.http.request.url, response.body[:MAX_SCAN_CHARS])
+        if csp:
+            yield _Source(item.id, item.http.request.url, csp)
 
 
 def _evidence_key(evidence: Sequence[Evidence]) -> tuple[tuple[str, str | None], ...]:
