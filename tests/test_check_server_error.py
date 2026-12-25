@@ -3,6 +3,8 @@
 Hermetic: the check is a pure function over validated evidence.
 """
 
+import pytest
+
 from partex.checks.server_error import CHECK_ID, ServerErrorCheck, discloses_internals, path_pattern
 from partex.ids import evidence_id
 from partex.models import ConfigEvidence, HttpEvidence, HttpExchange, HttpRequest, HttpResponse
@@ -62,10 +64,72 @@ def test_bare_whitelabel_error_page_stays_low_until_stack_trace_present() -> Non
     assert 'CWE-209' in trace_draft.description
 
 
-def test_gateway_statuses_are_info_unless_debug_body() -> None:
-    [plain] = check.review([_http(status=503)])
-    [debug] = check.review([_http(status=502, body='Werkzeug Debugger')])
+@pytest.mark.parametrize('status', [502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530])
+def test_gateway_statuses_are_info_unless_debug_body(status: int) -> None:
+    [plain] = check.review([_http(status=status)])
+    [debug] = check.review([_http(status=status, body='Werkzeug Debugger')])
     assert (plain.severity, debug.severity) == ('info', 'medium')
+    assert 'gateway availability' in plain.description
+    assert 'CWE-209' in debug.description
+
+
+@pytest.mark.parametrize('statuses', [(503, 503), (522, 522), (503, 522)])
+def test_rolls_up_gateway_failures_across_all_captured_paths(statuses: tuple[int, int]) -> None:
+    root = _http('https://api.test/', status=statuses[0])
+    robots = _http('https://api.test/robots.txt', status=statuses[1])
+    robots_again = _http('https://api.test/robots.txt?variant=1', status=statuses[1])
+    other_host = _http('https://other.test/', status=200)
+    config = ConfigEvidence.model_construct(id='ev_x', source='test')
+
+    [draft] = check.review([root, other_host, robots, config, robots_again])
+    assert (draft.subject, draft.severity) == ('host:api.test', 'info')
+    assert draft.evidence_ids == [root.id, robots.id, robots_again.id]
+    assert 'All 3 captured responses' in draft.description
+    assert '2 distinct path' in draft.description
+    assert all(str(status) in draft.description for status in statuses)
+
+
+def test_gateway_rollup_keeps_ipv6_literals_and_ports_distinct() -> None:
+    first = 'https://[2001:db8::1]:443'
+    second = 'https://[2001:db8::1:443]'
+    captures = [_http(f'{host}/{path}', status=522) for host in (first, second) for path in ('health', 'status')]
+
+    assert [(draft.subject, draft.evidence_ids) for draft in check.review(captures)] == [
+        ('host:[2001:db8::1]:443', [captures[0].id, captures[1].id]),
+        ('host:[2001:db8::1:443]', [captures[2].id, captures[3].id]),
+    ]
+
+
+@pytest.mark.parametrize('status', [200, 302, 404, 500, 527])
+def test_non_gateway_response_keeps_gateway_findings_at_route_level(status: int) -> None:
+    root = _http('https://api.test/', status=status)
+    route = _http('https://api.test/api/items/1', status=522)
+    other_route = _http('https://api.test/robots.txt', status=522)
+    drafts = check.review([route, root, other_route])
+    by_subject = {draft.subject: draft for draft in drafts}
+    assert by_subject['route:api.test/api/items/{id}'].evidence_ids == [route.id]
+    assert by_subject['route:api.test/api/items/{id}'].severity == 'info'
+    assert by_subject['route:api.test/robots.txt'].evidence_ids == [other_route.id]
+    if status >= 500:
+        assert by_subject['route:api.test/'].severity == 'low'
+    assert len(drafts) == (3 if status >= 500 else 2)
+
+
+def test_debug_bearing_gateway_response_prevents_host_rollup() -> None:
+    quiet = _http('https://api.test/', status=522)
+    debug = _http('https://api.test/api/items/1', status=522, body='Werkzeug Debugger')
+    drafts = check.review([quiet, debug])
+    assert [(draft.subject, draft.severity) for draft in drafts] == [
+        ('route:api.test/', 'info'),
+        ('route:api.test/api/items/{id}', 'medium'),
+    ]
+
+
+def test_invalid_non_error_url_does_not_hide_gateway_findings() -> None:
+    invalid = _http('https://bad.test:invalid/', status=200)
+    route = _http('https://api.test/', status=522)
+    [draft] = check.review([invalid, route])
+    assert draft.evidence_ids == [route.id]
 
 
 def test_groups_by_host_and_path_pattern() -> None:
