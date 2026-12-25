@@ -443,6 +443,7 @@ def _seed_session(
     stub.write_text(
         '#!/bin/sh\n'
         f'echo "$@" >> {log}\n'
+        f'if [ -n "${{PARTEX_MAX_EVIDENCE_FILES:-}}" ]; then echo "$4 cap=$PARTEX_MAX_EVIDENCE_FILES" >> {log}; fi\n'
         'if [ "$4" = import-har ]; then\n'  # $7 is --out: `uv run --quiet partex import-har <har> --out <dir>`
         '  mkdir -p "$7"\n'
         '  printf \'{"target": {"base_url": "http://127.0.0.1:9/"}}\' > "$7/bundle.json"\n'
@@ -492,6 +493,25 @@ def test_bundle_recognises_an_uppercase_har_suffix(tmp_path: Path) -> None:
     result, log = _seed_session(tmp_path, '-b', str(har), 'http://127.0.0.1:9/')
     assert result.returncode == 0, result.stderr
     assert f'import-har {har} --out ' in log
+
+
+def test_bundle_limit_flag_overrides_environment_for_import_and_session(tmp_path: Path) -> None:
+    har = tmp_path / 'capture.har'
+    har.write_text('{}')
+    result, log = _seed_session(
+        tmp_path, '-b', str(har), '--max-evidence-files', '600', env={'PARTEX_MAX_EVIDENCE_FILES': '500'}
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'import-har cap=600' in log.splitlines()
+    assert 'agent cap=600' in log.splitlines()
+
+
+@pytest.mark.parametrize('values', [(), ('0',), ('invalid',)])
+def test_bundle_limit_flag_rejects_invalid_values(tmp_path: Path, values: tuple[str, ...]) -> None:
+    result, log = _seed_session(tmp_path, '--max-evidence-files', *values)
+    assert result.returncode == 2
+    assert '--max-evidence-files requires a positive integer' in result.stderr
+    assert not log
 
 
 def test_bundle_passes_a_bundle_directory_through_without_importing(tmp_path: Path) -> None:
@@ -611,6 +631,7 @@ def test_partex_sh_help_mentions_the_bundle_flag() -> None:
     assert proc.returncode == 0
     assert '-b, --bundle PATH' in proc.stdout
     assert 'PARTEX_BUNDLE' in proc.stdout
+    assert '--max-evidence-files N' in proc.stdout
 
 
 def test_partex_sh_loads_exported_credential_names_but_never_values(tmp_path: Path) -> None:

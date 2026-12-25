@@ -54,6 +54,8 @@
 #                            target — the authorization prompt confirms it before anything is sent. In the session the
 #                            surface is read-only: the model directs probes itself; under --no-tui the bundle's
 #                            GET/HEAD/OPTIONS surface is sent automatically as seeded probes under the session budget.
+#       --max-evidence-files N
+#                            cap evidence files per bundle, including HAR imports [PARTEX_MAX_EVIDENCE_FILES, default 500]
 #       --logfire            also send traces to Logfire [PARTEX_LOGFIRE=1]; needs LOGFIRE_TOKEN (local log is always kept)
 #       --logfire-content    keep prompts and tool I/O out of the secret scrubber in traces [PARTEX_LOGFIRE_CONTENT=1];
 #                            raw tool results can then carry secrets, so use it on non-sensitive targets only
@@ -127,6 +129,10 @@ while [[ $# -gt 0 ]]; do
     -u|--urls-file) URLS_FILE=${2?$1 needs a value}; shift 2 ;;
     -N|--nmap-file) NMAP_FILE=${2?$1 needs a value}; shift 2 ;;
     -b|--bundle) BUNDLE=${2?$1 needs a value}; shift 2 ;;
+    --max-evidence-files)
+      [[ ${2:-} =~ ^0*[1-9][0-9]*$ ]] || { echo "--max-evidence-files requires a positive integer" >&2; exit 2; }
+      export PARTEX_MAX_EVIDENCE_FILES=$2
+      shift 2 ;;
     -k|--insecure) INSECURE=1; shift ;;
     --logfire) export PARTEX_LOGFIRE=1; shift ;;
     --logfire-content) export PARTEX_LOGFIRE_CONTENT=1; shift ;;
