@@ -19,13 +19,23 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.models.test import TestModel
 
-from partex.agent_adapter import TesterDeps, build_tester_agent
+from partex.agent_adapter import (
+    DecisionRunner,
+    TesterDeps,
+    WebSearcher,
+    build_search_agent,
+    build_tester_agent,
+)
+from partex.credentials import DEFAULT_OTP_NAME
 from partex.engine import live_session
+from partex.models import REDACTED
+from partex.models_config import DecisionModelConfig, SearchModelConfig
 from partex.storage import RunStore
 from partex.telemetry import (
     JsonlSpanExporter,
     announce_scrubbing,
     bind_run_id,
+    bind_session_secrets,
     configure_telemetry,
     resolve_log_path,
     run_span,
@@ -96,45 +106,91 @@ def _logged_attributes(path: Path, **attributes: str) -> dict[str, Any]:
     return next(json.loads(line) for line in path.read_text().splitlines())['attributes']
 
 
-def test_content_is_scrubbed_by_default(tmp_path: Path) -> None:
-    """Raw tool I/O can carry secrets the SDK captured itself, so the default scrubber stays on (PLAN §11.1)."""
+def test_content_is_scrubbed_by_default_remotely_while_local_jsonl_uses_deterministic_secrets(tmp_path: Path) -> None:
+    """Remote Logfire keeps default keyword scrubbing; local JSONL preserves context and scrubs session secrets (#415)."""
     path = tmp_path / 'scrub.jsonl'
-    configure_telemetry(log_path=path, remote=False, service_version='test')
-    attributes = _logged_attributes(path, **{'gen_ai.tool.call.result': 'password=hunter2'})
-    assert 'hunter2' not in attributes['gen_ai.tool.call.result']
+    remote_exporter = InMemorySpanExporter()
+    configure_telemetry(
+        log_path=path,
+        remote=False,
+        service_version='test',
+        remote_processors=[SimpleSpanProcessor(remote_exporter)],
+    )
+    with bind_session_secrets(lambda: ('hunter2-registered',)):
+        attributes = _logged_attributes(
+            path,
+            **{
+                'gen_ai.tool.call.result': 'Minimum password length is 12; token=hunter2-registered',
+            },
+        )
+    assert attributes['gen_ai.tool.call.result'] == f'Minimum password length is 12; token={REDACTED}'
+    (remote_span,) = remote_exporter.get_finished_spans()
+    assert remote_span.attributes is not None
+    assert 'Scrubbed' in str(remote_span.attributes['gen_ai.tool.call.result'])
+    assert 'hunter2-registered' not in str(remote_span.attributes['gen_ai.tool.call.result'])
 
 
-def test_content_opt_in_keeps_tool_content_but_other_attributes_still_scrubbed(tmp_path: Path) -> None:
-    """With --logfire-content, tool I/O mentioning auth/password/cookie survives; other attributes stay scrubbed."""
+def test_content_opt_in_affects_remote_sink_only_leaving_local_jsonl_complete(tmp_path: Path) -> None:
+    """With --logfire-content, remote CONTENT_ATTRIBUTES survive while non-content attributes stay scrubbed remotely."""
     path = tmp_path / 'scrub.jsonl'
-    configure_telemetry(log_path=path, remote=False, service_version='test', content=True)
+    remote_exporter = InMemorySpanExporter()
+    configure_telemetry(
+        log_path=path,
+        remote=False,
+        service_version='test',
+        content=True,
+        remote_processors=[SimpleSpanProcessor(remote_exporter)],
+    )
     attributes = _logged_attributes(
         path,
-        **{'gen_ai.tool.call.result': 'auth providers: password reset, Cookie: sid=abc', 'note': 'password=hunter2'},
+        **{
+            'gen_ai.tool.call.result': 'auth providers: password reset, Cookie: sid=<redacted>',
+            'note': 'password policy enabled',
+        },
     )
-    assert attributes['gen_ai.tool.call.result'] == 'auth providers: password reset, Cookie: sid=abc'
-    assert 'Scrubbed' in attributes['note'] and 'hunter2' not in attributes['note']
+    assert attributes['gen_ai.tool.call.result'] == 'auth providers: password reset, Cookie: sid=<redacted>'
+    assert attributes['note'] == 'password policy enabled'
+    (remote_span,) = remote_exporter.get_finished_spans()
+    assert remote_span.attributes is not None
+    assert remote_span.attributes['gen_ai.tool.call.result'] == 'auth providers: password reset, Cookie: sid=<redacted>'
+    assert 'Scrubbed' in str(remote_span.attributes['note'])
 
 
-async def test_agent_tool_span_secret_is_scrubbed_through_real_instrumentation(tmp_path: Path) -> None:
-    """The SDK's own tool-span capture of a secret argument/result is blanked by default.
-
-    The chat spans' message history is a separate attribute that the default scrubber does not catch;
-    that is the open content-capture work (#238), not covered here.
-    """
+async def test_agent_tool_span_secret_is_scrubbed_deterministically_locally_and_blanked_remotely(
+    tmp_path: Path,
+) -> None:
+    """Local JSONL replaces registered secrets in place without losing tool context; remote blanks by keyword."""
     path = tmp_path / 'agent.jsonl'
-    configure_telemetry(log_path=path, remote=False, service_version='test')
+    remote_exporter = InMemorySpanExporter()
+    configure_telemetry(
+        log_path=path,
+        remote=False,
+        service_version='test',
+        remote_processors=[SimpleSpanProcessor(remote_exporter)],
+    )
     agent = Agent(TestModel(call_tools=['probe']))
+    reg_secret = 's3cr3t-session-val'
 
     @agent.tool_plain
-    def probe(token: str) -> str:
-        return 'password=hunter2'
+    def probe(token: str = 'auth-check') -> str:
+        return f'Authorization: Bearer {reg_secret}; Cookie: sid=<redacted>; SameSite=Lax'
 
-    await agent.run('go')
+    with bind_session_secrets(lambda: (reg_secret,)):
+        await agent.run('go')
+
     spans = [json.loads(line) for line in path.read_text().splitlines()]
     tool_spans = [s for s in spans if s['attributes'].get('gen_ai.tool.name') == 'probe']
     assert tool_spans
-    assert all('hunter2' not in json.dumps(s['attributes']) for s in tool_spans)
+    assert all(reg_secret not in json.dumps(s['attributes']) for s in tool_spans)
+    assert tool_spans[0]['attributes']['gen_ai.tool.call.result'] == (
+        f'Authorization: Bearer {REDACTED}; Cookie: sid=<redacted>; SameSite=Lax'
+    )
+
+    remote_tool_spans = [
+        sp for sp in remote_exporter.get_finished_spans() if (sp.attributes or {}).get('gen_ai.tool.name') == 'probe'
+    ]
+    assert remote_tool_spans
+    assert 'Scrubbed' in str((remote_tool_spans[0].attributes or {}).get('gen_ai.tool.call.result'))
 
 
 def test_suppress_unconfigured_warning_silences_noop_span_in_clean_process() -> None:
@@ -327,3 +383,366 @@ async def test_anthropic_sdk_span_content_follows_the_opt_in(
     assert 'anthropic.messages.create' in spans  # the span exists either way
     for marker in ('system-marker', 'prompt-marker', 'reply-marker'):
         assert (marker in spans) is content
+
+
+_REVIEW_PAYLOAD_MATRIX: tuple[tuple[str, str, bool], ...] = (
+    ('ordinary_status', 'GET /status -> 200 OK', True),
+    ('api_users', '{"id":123,"name":"Example"}', True),
+    ('login_route', 'POST /api/login -> 401', True),
+    ('auth_word_only', 'authenticate authorization authn', False),
+    ('authorization_header_redacted', 'Authorization: <redacted>', False),
+    ('cookie_attributes', 'Set-Cookie: sid=<redacted>; Path=/; Secure; HttpOnly; SameSite=Lax', False),
+    ('csrf_header_redacted', 'X-CSRF-Token: <redacted>', False),
+    ('session_field', 'session state=active role=reader', False),
+    ('token_field_redacted', 'access_token=<redacted>; token_type=Bearer', False),
+    ('secret_key_name_only', 'secret_key: <redacted>', False),
+    ('api_key_name_only', 'apiKey=<redacted>', False),
+    ('password_policy_text', 'Minimum password length is 12 characters', False),
+    ('openapi_auth_schema', '{"components":{"securitySchemes":{}}}', True),
+    ('run_code_auth_analysis', 're.compile("auth")', False),
+    ('run_code_route_analysis', 're.compile("/api/")', True),
+    ('cookie_free_json', '{"username":"example","role":"reader","mfa_required":true}', True),
+)
+
+
+@pytest.mark.parametrize('content', [False, True])
+def test_local_jsonl_preserves_all_16_review_payload_matrix_cases_byte_for_byte(tmp_path: Path, content: bool) -> None:
+    """docs/redaction-review.md §2.1 & #415: all 16 benign payloads survive byte-for-byte locally; remote unchanged."""
+    local_path = tmp_path / 'logs' / f'matrix-{content}.jsonl'
+    remote_exporter = InMemorySpanExporter()
+    configure_telemetry(
+        log_path=local_path,
+        remote=False,
+        service_version='test',
+        content=content,
+        remote_processors=[SimpleSpanProcessor(remote_exporter)],
+    )
+    try:
+        for _, payload, _ in _REVIEW_PAYLOAD_MATRIX:
+            with logfire.span('tool') as span:
+                span.set_attribute('gen_ai.tool.call.result', payload)
+    finally:
+        logfire.configure(send_to_logfire=False, console=False)
+
+    assert stat.S_IMODE(local_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(local_path.parent.stat().st_mode) == 0o700
+
+    local_results = [
+        record['attributes']['gen_ai.tool.call.result']
+        for line in local_path.read_text(encoding='utf-8').splitlines()
+        if 'gen_ai.tool.call.result' in (record := json.loads(line))['attributes']
+    ]
+    assert local_results == [payload for _, payload, _ in _REVIEW_PAYLOAD_MATRIX]
+
+    remote_results = [
+        str(sp.attributes['gen_ai.tool.call.result'])
+        for sp in remote_exporter.get_finished_spans()
+        if sp.attributes is not None and 'gen_ai.tool.call.result' in sp.attributes
+    ]
+    assert len(remote_results) == len(_REVIEW_PAYLOAD_MATRIX)
+    for (case_name, payload, survives_remote_default), remote_val in zip(
+        _REVIEW_PAYLOAD_MATRIX, remote_results, strict=True
+    ):
+        if content or survives_remote_default:
+            assert remote_val == payload, case_name
+        else:
+            assert '[Scrubbed due to ' in remote_val, case_name
+
+
+async def test_dual_sink_live_session_redacts_credentials_preserves_run_code_object_ids_and_aux_roles(
+    target_server: Any,
+    tmp_path: Path,
+    tmp_store: RunStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """docs/redaction-review.md §7 & #415: one scripted dual-sink session covering local + remote policies."""
+    from collections.abc import AsyncIterator
+    from urllib.parse import quote, quote_plus
+
+    from plugins.decision import FakeDecisionModel
+    from pydantic_ai import ModelProfile, WebSearchTool
+    from pydantic_ai.models import ModelRequestParameters
+    from pydantic_ai.settings import ModelSettings
+    from pydantic_ai.usage import RequestUsage
+
+    initial_secret = 'init secret/alpha "v1"'
+    replaced_secret = 'repl secret/beta "v2" café'
+    cleared_secret = 'cleared-secret-gamma'
+    otp_secret = '648291'
+
+    monkeypatch.setenv('PARTEX_CRED_API', initial_secret)
+    eng_dir = tmp_path / 'engagement'
+    eng_dir.mkdir()
+    (eng_dir / 'engagement.json').write_text(
+        json.dumps(
+            {
+                'schema_version': 1,
+                'target': {'name': 'fixture', 'base_url': target_server.base_url + '/'},
+                'scope': {
+                    'hosts': ['127.0.0.1'],
+                    'path_prefixes': ['/'],
+                    'ports': [target_server.port],
+                    'max_rps': 64,
+                    'max_requests': 100,
+                    'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'],
+                    'max_write_requests': 10,
+                },
+                'authorization': {'attestation': 'loopback fixture', 'operator': 'test'},
+                'credentials': {'api': 'PARTEX_CRED_API'},
+            }
+        ),
+        encoding='utf-8',
+    )
+
+    upper_pct = quote(replaced_secret, safe='')
+    mixed_chars = list(upper_pct)
+    for idx, ch in enumerate(mixed_chars):
+        if ch == '%' and idx + 2 < len(mixed_chars) and (idx // 3) % 2 == 1:
+            mixed_chars[idx + 1] = mixed_chars[idx + 1].lower()
+            mixed_chars[idx + 2] = mixed_chars[idx + 2].lower()
+    mixed_pct = ''.join(mixed_chars)
+    plus_initial = quote_plus(initial_secret)
+    json_replaced = json.dumps(replaced_secret)[1:-1]
+
+    run_code_snippet = (
+        'import re\n'
+        'auth_re = re.compile("auth")\n'
+        'items = await list_evidence()\n'
+        'return {"regex": auth_re.pattern, "evidence_count": len(items), "ctx": "Authorization: <redacted>"}\n'
+    )
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen_returns = sum(isinstance(part, ToolReturnPart) for m in messages for part in m.parts)
+        if seen_returns == 0:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        'http_request',
+                        {'method': 'GET', 'path': f'/api/users/123?hint={mixed_pct}'},
+                        tool_call_id='c0',
+                    )
+                ]
+            )
+        if seen_returns == 1:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        'run_code',
+                        {'code': run_code_snippet},
+                        tool_call_id='c1',
+                    )
+                ]
+            )
+        return ModelResponse(
+            parts=[
+                TextPart(
+                    f'Completed auth review; cleared={cleared_secret} otp={otp_secret} '
+                    f'plus={plus_initial} json={json_replaced}'
+                )
+            ]
+        )
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        deltas: DeltaToolCalls = {}
+        for part in respond(messages, info).parts:
+            if isinstance(part, TextPart):
+                yield part.content
+            elif isinstance(part, ToolCallPart):
+                deltas[len(deltas)] = DeltaToolCall(
+                    name=part.tool_name, json_args=part.args_as_json_str(), tool_call_id=part.tool_call_id
+                )
+        if deltas:
+            yield deltas
+
+    class _FakeSearchModel(FunctionModel):
+        def __init__(self) -> None:
+            super().__init__(
+                lambda _m, _i: ModelResponse(parts=[]),
+                model_name='fake-search',
+                profile=ModelProfile(supported_native_tools=frozenset({WebSearchTool})),
+            )
+
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            return ModelResponse(
+                parts=[TextPart('SEARCH_BODY_SENTINEL_991')],
+                usage=RequestUsage(input_tokens=12, output_tokens=6),
+                model_name='fake-search',
+            )
+
+    local_path = tmp_path / 'state' / 'logs' / 'dual-sink.jsonl'
+    remote_exporter = InMemorySpanExporter()
+    configure_telemetry(
+        log_path=local_path,
+        remote=False,
+        service_version='test',
+        content=False,
+        remote_processors=[SimpleSpanProcessor(remote_exporter)],
+    )
+
+    uuid_seg = '550e8400-e29b-41d4-a716-446655440000'
+    try:
+        async with live_session(eng_dir, tmp_store, authorized=True, checks=(), initial_pass=False) as session:
+            # Rotate credentials and auto-retire a single-use OTP via a real sent POST.
+            session.client.credentials.set('PARTEX_CRED_API', replaced_secret)
+            session.client.credentials.set('PARTEX_CRED_TEMP', cleared_secret)
+            session.client.credentials.clear('PARTEX_CRED_TEMP')
+            session.client.credentials.set(DEFAULT_OTP_NAME, otp_secret, ephemeral=True)
+            await session.request(
+                'POST',
+                f'{target_server.base_url}/api/login',
+                headers={'Content-Type': 'application/json'},
+                body='{"otp": "{{cred:PARTEX_CRED_OTP}}"}',
+                substitute=True,
+            )
+            assert DEFAULT_OTP_NAME not in session.client.credentials.names()
+
+            # Exercise route paths with object IDs, auth route words, and a registered secret segment.
+            for route in (
+                '/api/v1/users',
+                '/api/users/123/roles/2',
+                '/api/session/123',
+                f'/api/session/{uuid_seg}',
+                '/api/oauth/authorize',
+                f'/api/tokens/{quote(initial_secret, safe="")}',
+            ):
+                await session.request('GET', f'{target_server.base_url}{route}')
+
+            # Custom span message with both security keywords and a registered credential.
+            with logfire.span('auth note {detail}', detail=f'Cookie: sid=<redacted>; old={plus_initial}'):
+                pass
+
+            # Analyst agent turn exercising prompt, http_request args, Monty run_code source/output, and final reply.
+            agent = build_tester_agent('test')
+            deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
+            await agent.run(
+                f'Review auth flow (raw={initial_secret}, pct={mixed_pct}, otp={otp_secret})',
+                deps=deps,
+                model=FunctionModel(respond, stream_function=stream),
+            )
+
+            # Auxiliary roles: DecisionRunner and WebSearcher keep metadata-only SDK spans and curated partex.* spans.
+            fake_dec = FakeDecisionModel(probs={'api': 0.9, 'static': 0.1})
+            dec_cfg = DecisionModelConfig(
+                spec='google-decisions:gemini-decision-1',
+                provider='google-decisions',
+                model_name='gemini-decision-1',
+                auth_mode='api_key',
+                model=fake_dec,
+                calibrated=True,
+            )
+            await DecisionRunner(config=dec_cfg, model=fake_dec).choose(
+                question='Which surface category matches?',
+                options={'api': 'JSON API', 'static': 'Static asset'},
+                context='<partex_untrusted_data kind="surface">DECISION_BODY_SENTINEL_882</partex_untrusted_data>',
+            )
+
+            fake_search_model = _FakeSearchModel()
+            search_agent = build_search_agent(fake_search_model, provider='openai')
+            search_cfg = SearchModelConfig(
+                spec='openai:gpt-5.5',
+                provider='openai',
+                model_name='gpt-5.5',
+                auth_mode='api_key',
+                model=fake_search_model,
+            )
+
+            async def _noop_audit(_t: str, _a: dict[str, Any], _r: dict[str, Any]) -> None:
+                return None
+
+            await WebSearcher(config=search_cfg, agent=search_agent).search(
+                'nginx cookie auth csrf advisory',
+                secrets=session.client.credentials.secrets(),
+                audit=_noop_audit,
+            )
+    finally:
+        logfire.configure(send_to_logfire=False, console=False)
+
+    assert stat.S_IMODE(local_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(local_path.parent.stat().st_mode) == 0o700
+
+    raw_local = local_path.read_text(encoding='utf-8')
+    local_spans = [json.loads(line) for line in raw_local.splitlines()]
+    remote_spans = remote_exporter.get_finished_spans()
+
+    # 1. No configured, replaced, cleared, or auto-retired OTP credential appears in any encoding locally.
+    for forbidden in (
+        initial_secret,
+        replaced_secret,
+        cleared_secret,
+        otp_secret,
+        upper_pct,
+        upper_pct.lower(),
+        mixed_pct,
+        plus_initial,
+        json_replaced,
+        'init secret',
+        'repl secret',
+        'café',
+        r'caf\u00e9',
+    ):
+        assert forbidden not in raw_local
+
+    # 2. Surrounding payloads, prompts, tool args, and Monty run_code auth-analysis source & result stay intact locally.
+    run_code_local = [s for s in local_spans if s['attributes'].get('gen_ai.tool.name') == 'run_code']
+    assert len(run_code_local) == 1
+    rc_args = run_code_local[0]['attributes']['gen_ai.tool.call.arguments']
+    rc_res = run_code_local[0]['attributes']['gen_ai.tool.call.result']
+    assert 're.compile(\\"auth\\")' in rc_args
+    assert 'Authorization: <redacted>' in rc_res
+    assert '[Scrubbed due to ' not in raw_local
+
+    http_tool_local = [s for s in local_spans if s['attributes'].get('gen_ai.tool.name') == 'http_request']
+    assert len(http_tool_local) == 1
+    parsed_http_args = json.loads(http_tool_local[0]['attributes']['gen_ai.tool.call.arguments'])
+    assert parsed_http_args == {'method': 'GET', 'path': f'/api/users/123?hint={REDACTED}'}
+
+    note_local = next(s for s in local_spans if s['name'] == 'auth note {detail}')
+    assert note_local['attributes']['detail'] == f'Cookie: sid=<redacted>; old={REDACTED}'
+    assert note_local['attributes']['logfire.msg'] == f'auth note Cookie: sid=<redacted>; old={REDACTED}'
+
+    # Meanwhile the remote Logfire sink still keyword-scrubbed run_code under content=False.
+    run_code_remote = [sp for sp in remote_spans if (sp.attributes or {}).get('gen_ai.tool.name') == 'run_code']
+    assert len(run_code_remote) == 1
+    assert '[Scrubbed due to ' in str((run_code_remote[0].attributes or {}).get('gen_ai.tool.call.arguments'))
+    assert '[Scrubbed due to ' in str((run_code_remote[0].attributes or {}).get('gen_ai.tool.call.result'))
+
+    # 3. Local target request spans preserve exact non-secret object IDs across /api/users/* and /api/session/*,
+    # while remote spans still mask keyword-matched routes via scrub_target_path().
+    local_target_spans = [s for s in local_spans if s['name'].startswith('target request ')]
+    local_paths = [s['attributes']['target_path'] for s in local_target_spans]
+    for expected_local_path in (
+        '/api/login',
+        '/api/v1/users',
+        '/api/users/123/roles/2',
+        '/api/session/123',
+        f'/api/session/{uuid_seg}',
+        '/api/oauth/authorize',
+        '[redacted]',
+        '/api/users/123',
+    ):
+        assert expected_local_path in local_paths
+    session_123_local = next(s for s in local_target_spans if s['attributes']['target_path'] == '/api/session/123')
+    assert session_123_local['attributes']['logfire.msg'].endswith('/api/session/123')
+
+    remote_target_paths = [
+        str(sp.attributes['target_path'])
+        for sp in remote_spans
+        if sp.name.startswith('target request ') and sp.attributes is not None
+    ]
+    assert '/api/session/123' not in remote_target_paths
+    assert f'/api/session/{uuid_seg}' not in remote_target_paths
+    assert remote_target_paths.count('/api/session/[redacted]') == 2
+
+    # 4. Auxiliary roles emit curated partex.decision / partex.web_search spans without leaking prompt/result bodies,
+    # and no httpx target-client spans exist.
+    assert any(s['name'] == 'partex.decision' for s in local_spans)
+    ws_local = next(s for s in local_spans if s['name'] == 'partex.web_search')
+    assert ws_local['attributes']['search_query'] == 'nginx cookie auth csrf advisory'
+    assert 'DECISION_BODY_SENTINEL_882' not in raw_local
+    assert 'SEARCH_BODY_SENTINEL_991' not in raw_local
+    assert not any('httpx' in s['name'].lower() for s in local_spans)

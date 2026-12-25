@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sys
+import threading
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -21,9 +22,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
-from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
+from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, Context, get_value
+from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
+from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
+from .models import scrub_secrets
 from .paths import mkdir_private, state_dir
 
 if TYPE_CHECKING:
@@ -78,6 +81,79 @@ def span_record(span: ReadableSpan) -> dict[str, Any]:
     }
 
 
+_TEMPLATE_FIELD_RE = re.compile(r'\{([^{}:!]+)(?:!([rsa]))?(?::([^{}]*))?\}')
+
+
+def _format_local_message(template: str, attributes: Mapping[str, Any]) -> str | None:
+    """Re-render a Logfire ``msg_template`` from local *attributes* without keyword scrubbing."""
+    if '{{' in template or '}}' in template:
+        return None
+
+    def replace(match: re.Match[str]) -> str:
+        key, conversion, spec = match.group(1), match.group(2), match.group(3) or ''
+        if key not in attributes:
+            raise KeyError(key)
+        value: Any = attributes[key]
+        if conversion == 'r':
+            value = repr(value)
+        elif conversion == 's':
+            value = str(value)
+        elif conversion == 'a':
+            value = ascii(value)
+        return format(value, spec)
+
+    try:
+        return _TEMPLATE_FIELD_RE.sub(replace, template)
+    except (KeyError, ValueError, TypeError):  # fmt: skip
+        return None
+
+
+def _scrub_local_value(value: Any, secrets: Sequence[str]) -> Any:
+    """Deterministically replace *secrets* in strings and nested collections without keyword destruction."""
+    if not secrets:
+        return value
+    if isinstance(value, str):
+        return scrub_secrets(value, secrets)
+    if isinstance(value, Mapping):
+        return {_scrub_local_value(k, secrets): _scrub_local_value(v, secrets) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return tuple(_scrub_local_value(item, secrets) for item in value)
+    if isinstance(value, list):
+        return [_scrub_local_value(item, secrets) for item in value]
+    return value
+
+
+def local_span_record(span: ReadableSpan, secrets: Sequence[str] = ()) -> dict[str, Any]:
+    """One local JSONL span dict: deterministic credential redaction only, security context intact (#415)."""
+    record = span_record(span)
+    raw_attrs: dict[str, Any] = record['attributes']
+    had_scrubbed = raw_attrs.pop('logfire.scrubbed', None) is not None
+    if secrets:
+        record['name'] = scrub_secrets(record['name'], secrets)
+        if isinstance(record['status_description'], str):
+            record['status_description'] = scrub_secrets(record['status_description'], secrets)
+        raw_attrs = {
+            scrub_secrets(str(key), secrets): _scrub_local_value(val, secrets) for key, val in raw_attrs.items()
+        }
+        record['attributes'] = raw_attrs
+        record['events'] = [
+            {
+                'name': scrub_secrets(event['name'], secrets),
+                'time': event['time'],
+                'attributes': {
+                    scrub_secrets(str(k), secrets): _scrub_local_value(v, secrets)
+                    for k, v in event['attributes'].items()
+                },
+            }
+            for event in record['events']
+        ]
+    if had_scrubbed or 'target_path' in raw_attrs:
+        template = raw_attrs.get('logfire.msg_template')
+        if isinstance(template, str) and (formatted := _format_local_message(template, raw_attrs)) is not None:
+            raw_attrs['logfire.msg'] = scrub_secrets(formatted, secrets) if secrets else formatted
+    return record
+
+
 class JsonlSpanExporter(SpanExporter):
     """Append each finished span to *path* as one JSON line (flushed per export, file mode ``0600``).
 
@@ -88,6 +164,7 @@ class JsonlSpanExporter(SpanExporter):
     def __init__(self, path: Path) -> None:
         self.path = path
         self._file: TextIO | None = None
+        self._lock = threading.Lock()
 
     def _open(self) -> TextIO:
         if self._file is None:
@@ -96,19 +173,74 @@ class JsonlSpanExporter(SpanExporter):
             self._file = os.fdopen(fd, 'a', encoding='utf-8')
         return self._file
 
+    def write_record(self, record: Mapping[str, Any]) -> SpanExportResult:
+        """Write one pre-serialized span dict as a JSONL line (mode ``0600``, flushed)."""
+        with self._lock:
+            try:
+                file = self._open()
+                file.write(json.dumps(record, default=str) + '\n')
+                file.flush()
+            except (OSError, ValueError):  # fmt: skip  # a full disk or closed file must never break a probe session
+                return SpanExportResult.FAILURE
+        return SpanExportResult.SUCCESS
+
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
-        try:
-            file = self._open()
-            for span in spans:
-                file.write(json.dumps(span_record(span), default=str) + '\n')
-            file.flush()
-        except OSError, ValueError:  # a full disk or closed file must never break a probe session
-            return SpanExportResult.FAILURE
+        with self._lock:
+            try:
+                file = self._open()
+                for span in spans:
+                    file.write(json.dumps(span_record(span), default=str) + '\n')
+                file.flush()
+            except (OSError, ValueError):  # fmt: skip  # a full disk or closed file must never break a probe session
+                return SpanExportResult.FAILURE
         return SpanExportResult.SUCCESS
 
     def shutdown(self) -> None:
-        if self._file is not None:
-            self._file.close()
+        with self._lock:
+            if self._file is not None:
+                self._file.close()
+                self._file = None
+
+
+class _JsonlShutdownProcessor(SpanProcessor):
+    """Keeps *exporter* registered in ``additional_span_processors`` for lifecycle management without ``on_end``."""
+
+    def __init__(self, exporter: JsonlSpanExporter) -> None:
+        self.span_exporter = exporter
+
+    def shutdown(self) -> None:
+        self.span_exporter.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return True
+
+
+class LocalJsonlSpanProcessor(SpanProcessor):
+    """Synchronous local JSONL processor attached directly to the ``TracerProvider`` (#415).
+
+    Runs ``on_end`` on the caller's execution context *upstream* of Logfire's ``ScrubbingSpanProcessor`` so:
+    - :func:`session_secrets` reads the live :class:`~contextvars.ContextVar` synchronously on the session context;
+    - known active and retired engagement credentials (raw, percent-encoded, ``+``-encoded, and JSON-escaped) are
+      redacted in place via :func:`~partex.models.scrub_secrets` without generic keyword destruction;
+    - remote Logfire export keeps its own global ``ScrubbingOptions`` and ``logfire.msg`` formatting unchanged.
+    """
+
+    def __init__(self, exporter: JsonlSpanExporter) -> None:
+        self.span_exporter = exporter
+
+    def on_start(self, span: Span, parent_context: Context | None = None) -> None:
+        pass
+
+    def on_end(self, span: ReadableSpan) -> None:
+        if bool(get_value(_SUPPRESS_INSTRUMENTATION_KEY)):
+            return
+        self.span_exporter.write_record(local_span_record(span, session_secrets()))
+
+    def shutdown(self) -> None:
+        self.span_exporter.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return True
 
 
 # Span attributes that carry model prompts, replies and tool I/O. Logfire's default scrubber blanks any value that
@@ -182,14 +314,29 @@ def keep_content(match: ScrubMatch) -> Any:
     return match.value if len(path) >= 2 and path[0] == 'attributes' and path[1] in CONTENT_ATTRIBUTES else None
 
 
-def configure_telemetry(*, log_path: Path | None, remote: bool, service_version: str, content: bool = False) -> None:
+def configure_telemetry(
+    *,
+    log_path: Path | None,
+    remote: bool,
+    service_version: str,
+    content: bool = False,
+    remote_processors: Sequence[SpanProcessor] = (),
+) -> None:
     """Configure Logfire once for the process: the local JSONL log, and remote export only if *remote*.
 
-    With *content*, model and tool content skips the default scrubber (see :data:`CONTENT_ATTRIBUTES`).
-    Without it, :data:`ANTHROPIC_CONTENT_ENV` is removed from this process. The SDK reads it when a client is
-    constructed, so call this before building any model.
-    Target-request ``target_path`` keeps its route words, ``target_query_keys`` its names, and a web search's
-    ``search_query`` its text in all modes (:func:`keep_target_path`, #269, #345).
+    Local JSONL (*log_path*) attaches :class:`LocalJsonlSpanProcessor` directly to the ``TracerProvider``
+    upstream of Logfire's ``ScrubbingSpanProcessor`` (#415): security-testing context, ``run_code`` snippets,
+    tool arguments/results, and exact non-secret ``target_path`` object IDs stay intact regardless of *content*,
+    while active and retired engagement credentials from :func:`session_secrets` are deterministically redacted
+    in place. Auxiliary model roles (``partex_search_agent``, ``partex_decision_agent``) keep their per-agent
+    ``InstrumentationSettings(include_content=False)`` defaults alongside curated ``partex.web_search`` /
+    ``partex.decision`` spans.
+
+    Remote export (*remote* and any test *remote_processors*) sits downstream of Logfire's global scrubber:
+    with *content*, :data:`CONTENT_ATTRIBUTES` skip the default keyword scrubber; without it,
+    :data:`ANTHROPIC_CONTENT_ENV` is removed from this process (call before building any model). Remote
+    ``target_path`` keeps its route words, ``target_query_keys`` its names, and ``search_query`` its text in
+    all modes (:func:`keep_target_path`, #269, #345).
 
     Never ``instrument_httpx()``: the target client carries engagement credentials.
     """
@@ -197,8 +344,11 @@ def configure_telemetry(*, log_path: Path | None, remote: bool, service_version:
 
     if not content:
         os.environ.pop(ANTHROPIC_CONTENT_ENV, None)
-    processors = [] if log_path is None else [SimpleSpanProcessor(JsonlSpanExporter(log_path))]
-    logfire.configure(
+    exporter = None if log_path is None else JsonlSpanExporter(log_path)
+    processors: list[SpanProcessor] = list(remote_processors)
+    if exporter is not None:
+        processors.insert(0, _JsonlShutdownProcessor(exporter))
+    instance = logfire.configure(
         service_name='partex',
         service_version=service_version,
         send_to_logfire='if-token-present' if remote else False,
@@ -206,6 +356,9 @@ def configure_telemetry(*, log_path: Path | None, remote: bool, service_version:
         additional_span_processors=processors,
         scrubbing=logfire.ScrubbingOptions(callback=keep_content if content else keep_target_path),
     )
+    if exporter is not None:
+        active = instance if instance is not None else logfire.DEFAULT_LOGFIRE_INSTANCE
+        active.config.get_tracer_provider().add_span_processor(LocalJsonlSpanProcessor(exporter))
     logfire.instrument_pydantic_ai()
 
 
