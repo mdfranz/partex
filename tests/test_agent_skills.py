@@ -353,6 +353,16 @@ def test_login_flow_recipe_bounds_total_output(tmp_path: Path) -> None:
     assert 'OUTPUT TRUNCATED:' in out.splitlines()[-1]
 
 
+def test_login_flow_recipe_last_bundle_route_survives_the_limit(tmp_path: Path) -> None:
+    """#459: a per-bundle share of the limit keeps a route found only in the last artifact visible."""
+    bundles = [f'fetch("/api/route-{index}");' for index in range(29)]
+    bundles.append('fetch("/api/last-bundle-login");')
+    out = _run_bundle_trace(tmp_path, bundles)
+    assert len(out) <= 24_000
+    assert 'OUTPUT TRUNCATED:' not in out
+    assert '/api/last-bundle-login' in out
+
+
 def test_login_flow_discovery_classifies_captcha_gates_from_passive_signals() -> None:
     """#437: step-scoped passive signals stop before POST, app-wide ones corroborate, and Monty runs the regexes."""
     from pydantic_monty import Monty

@@ -137,16 +137,29 @@ def mask(text):
 
 
 MAX_CHARS = 24000
-printed_chars = []
+TRUNCATION_RESERVE = 200
+ARTIFACT_MIN_CHARS = 300
 omitted = []
 
 
-def emit(line):
-    if omitted or sum(printed_chars) + len(line) + 1 > MAX_CHARS - 200:
-        omitted.append(1)
-    else:
+class Budget:
+    """Per-artifact budget so a noisy early bundle cannot starve later ones."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.used = 0
+
+    def emit(self, line: str) -> bool:
+        if self.used + len(line) + 1 > self.limit:
+            omitted.append(1)
+            return False
         print(line)
-        printed_chars.append(len(line) + 1)
+        self.used += len(line) + 1
+        return True
+
+
+def emit(line, budget):
+    return budget.emit(line)
 
 
 PATTERN = re.compile(f'{ROUTE}|{MFA}|{GATE}|{SIGNAL}|{STATUS}', re.IGNORECASE)
@@ -170,7 +183,8 @@ for row in rows:
         seen_sha.add(sha)
         artifacts.append(row)
 
-emit(f'downloaded JavaScript artifacts: {len(artifacts)}')
+emit(f'downloaded JavaScript artifacts: {len(artifacts)}', Budget(MAX_CHARS - TRUNCATION_RESERVE))
+per_artifact = max(ARTIFACT_MIN_CHARS, (MAX_CHARS - TRUNCATION_RESERVE) // max(len(artifacts), 1))
 max_total = 40
 per_file = max(1, max_total // max(len(artifacts), 1))
 caps = {'mfa': 10, 'gate': 6, 'route': 12, 'signal': 8, 'status': 6}
@@ -178,13 +192,14 @@ printed = 0
 for row in artifacts:
     evidence_id = row.get('id') or 'unknown-evidence'
     url = mask((row.get('url') or '').split('?')[0])[:180]
+    budget = Budget(per_artifact)
     try:
         src = mask((Path('/artifacts') / row['sha256']).read_text())
     except (OSError, UnicodeError) as exc:
-        emit(f'unreadable artifact: {evidence_id} {type(exc).__name__}')
+        emit(f'unreadable artifact: {evidence_id} {type(exc).__name__}', budget)
         continue
 
-    emit(f'ARTIFACT {evidence_id} {url}')
+    emit(f'ARTIFACT {evidence_id} {url}', budget)
     counts = {'route': 0, 'mfa': 0, 'gate': 0, 'signal': 0, 'status': 0}
     routes = set()
     picked = {'mfa': [], 'gate': [], 'route': [], 'signal': [], 'status': []}
@@ -212,15 +227,26 @@ for row in artifacts:
             picked[kind].append(f'{kind} {hit!r}: {context[:360]}')
             last_pos[kind] = match.start()
 
+    summary = f'SUMMARY {evidence_id} routes: {sorted(routes)[:30]} unique_routes: {len(routes)} counts: {counts}'
+    # Keep the summary visible even when the per-artifact budget is small; truncate the route list if needed.
+    if budget.used + len(summary) + 1 > per_artifact:
+        prefix = f'SUMMARY {evidence_id} routes: '
+        suffix = f' ...] unique_routes: {len(routes)} counts: {counts}'
+        available = per_artifact - budget.used - len(prefix) - len(suffix) - 1
+        if available > 20:
+            routes_preview = str(sorted(routes)[:30])[:available]
+            summary = f'{prefix}{routes_preview}{suffix}'
+        else:
+            summary = f'SUMMARY {evidence_id}: {len(routes)} unique routes (list truncated) counts: {counts}'
+    emit(summary, budget)
     shown = 0
     for kind in ('mfa', 'gate', 'route', 'signal', 'status'):
         for line in picked[kind]:
             if shown >= per_file or printed >= max_total:
                 break
-            emit(line)
-            shown += 1
-            printed += 1
-    emit(f'SUMMARY {evidence_id} routes: {sorted(routes)[:30]} unique_routes: {len(routes)} counts: {counts}')
+            if emit(line, budget):
+                shown += 1
+                printed += 1
 
 if omitted:
     print(f'OUTPUT TRUNCATED: {len(omitted)} lines omitted at the {MAX_CHARS}-character limit')
