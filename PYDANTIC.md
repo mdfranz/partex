@@ -51,16 +51,15 @@ flowchart TB
 
     Pax -->|"partex chat"| Reviewer["partex_reviewer_agent (Pydantic AI)"]
     Pax -->|"partex agent"| Tester["partex_tester_agent (Pydantic AI)"]
-    Reviewer -->|"10 direct read tools"| ReadTools
+    Reviewer -->|"11 direct read tools"| ReadTools
     Tester -->|"WrapperModel"| Usage["UsageRecordingModel -> runs table"]
 
     Tester -->|"Harness capabilities"| DetectLoops["DetectLoops"]
     Tester -->|"Harness capabilities"| Skills["Deferred Skill Capabilities (load_capability)"]
     Tester -->|"Harness CodeMode"| Monty["Monty Sandbox (run_code, os_access=None)"]
     Monty -->|"read-only MountDir"| Artifacts["/artifacts/sha256 downloads"]
-    Monty -->|"10 shared read tools"| ReadTools["Evidence, findings, coverage, reports, research and run metadata"]
+    Monty -->|"11 shared read tools"| ReadTools["Evidence, findings, coverage, surface, reports, research and run metadata"]
 
-    Monty -->|"tester only"| Inventory["list_seed_surface"]
     Tester -->|"direct tools (outside Monty)"| DirectTools["http_request, http_request_batch, download_asset, run_check"]
     DirectTools -->|"writes (POST/PUT/PATCH/DELETE)"| WriteGate["WriteGate"]
     WriteGate --> Picker
@@ -152,7 +151,7 @@ Rather than adopting Harness's full `Coder` preset, `partex` cherry-picks three 
 
 | Harness primitive | Import & config | What it does in `partex` |
 | --- | --- | --- |
-| **`CodeMode` & `CodeModeResourceLimits`** | `pydantic_ai_harness.code_mode` (`code_mode_capability()` in [`tester.py`](src/partex/agent_adapter/tester.py)) | Exposes Monty-backed `run_code` directly on `partex_tester_agent` over the ten reviewer tools plus `list_seed_surface` and read-only `/artifacts` mount |
+| **`CodeMode` & `CodeModeResourceLimits`** | `pydantic_ai_harness.code_mode` (`code_mode_capability()` in [`tester.py`](src/partex/agent_adapter/tester.py)) | Exposes Monty-backed `run_code` directly on `partex_tester_agent` over the eleven reviewer tools (including `list_surface`) and read-only `/artifacts` mount |
 | **`DetectLoops`** | `pydantic_ai_harness.DetectLoops` (`build_tester_agent()` in [`tester.py`](src/partex/agent_adapter/tester.py)) | Attached in `capabilities=[DetectLoops(), code_mode_capability(artifacts_dir), *skills]` to detect and nudge repetitive probe loops before they burn `max_requests` or `request_limit` |
 | **`PlanMode`, `Planning`, `DENIED_IN_PLAN_MODE_METADATA_KEY`** | `pydantic_ai_harness.plan_mode`, `planning`, `_plan_mode_markers` ([`plan_mode.py`](src/partex/agent_adapter/plan_mode.py), [`tester.py`](src/partex/agent_adapter/tester.py)) | Marks `http_request`, `http_request_batch`, `download_asset`, `run_check`, `save_report`, and `web_search` denied during interactive planning; backs `--plan` startup with `Planning(enable_subtasks=True)` + `SqlitePlanStore` and secret-scrubbed `plan_approval` audit rows (#441) |
 | **`ask_user` contracts** | `AskUserRequest`, `AskUserResponse`, `Question`, `QuestionOption` from `pydantic_ai_harness.ask_user` (`approval_request()` in [`approval.py`](src/partex/agent_adapter/approval.py)) | Typed schema shared between `WriteGate` and Pax's `TerminalAnswerer` for operator write approvals |
@@ -221,7 +220,7 @@ Key isolation guarantees:
 
 | Inside Monty (`run_code` only) | Direct agent tools (outside Monty) | Why separated |
 | --- | --- | --- |
-| `list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `lookup_evidence`, `list_research`, `lookup_research`, `list_reports`, `read_report`, `list_seed_surface` | `http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, `web_search` | A snippet inside `run_code` that names `http_request` or `run_check` gets a `NameError`; scope checks, RPS pacing, request budgets, write approvals, and SQLite audit rows can never be bypassed or looped silently inside generated Python |
+| `list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `list_surface`, `lookup_evidence`, `list_research`, `lookup_research`, `list_reports`, `read_report` | `http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, `web_search` | A snippet inside `run_code` that names `http_request` or `run_check` gets a `NameError`; scope checks, RPS pacing, request budgets, write approvals, and SQLite audit rows can never be bypassed or looped silently inside generated Python |
 
 In practice, [`TESTER_INSTRUCTIONS`](src/partex/agent_adapter/tester_instructions.md) guides the model to use `run_code` to inspect `/artifacts/<sha256>` or aggregate `list_evidence`/`lookup_evidence`, compute a filtered list of paths in Python, and pass up to 50 safe paths to `http_request_batch` in one direct call.
 

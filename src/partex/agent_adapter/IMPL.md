@@ -10,8 +10,8 @@ See [../IMPL.md](../IMPL.md) for the package overview, [RUNTIME.md](../../../RUN
 | --- | --- | --- |
 | **Session orchestration** | [`__init__.py`](__init__.py) | `run_chat`, `run_agent`, `brief`, `CHAT_SETTINGS`, `DEFAULT_REQUEST_LIMIT`, isolated Pax `SettingsStore`, and plugin wiring |
 | **Agents & tools** | [`reviewer.py`](reviewer.py) | `partex_reviewer_agent`, `build_reviewer_agent`, `BRIEFING_PROMPT` — read-only saved-run reviewer over `RunReader` |
-| | [`tester.py`](tester.py), [`tester_instructions.md`](tester_instructions.md) | `partex_tester_agent`, `build_tester_agent`, `TesterDeps`, direct tools (`http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, `list_seed_surface`, optional `web_search`), `DetectLoops`, and Monty `CodeMode` over `CODE_MODE_TOOLS` + read-only `/artifacts` |
-| | [`tools.py`](tools.py) | `ReviewDeps`, `frame_untrusted`, `UNTRUSTED_TAG`, and the 10 run-scoped redacted read tools in `REVIEWER_TOOLS` |
+| | [`tester.py`](tester.py), [`tester_instructions.md`](tester_instructions.md) | `partex_tester_agent`, `build_tester_agent`, `TesterDeps`, direct tools (`http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, optional `web_search`), `DetectLoops`, and Monty `CodeMode` over `CODE_MODE_TOOLS` + read-only `/artifacts` |
+| | [`tools.py`](tools.py) | `ReviewDeps`, `frame_untrusted`, `UNTRUSTED_TAG`, and the 11 run-scoped redacted read tools in `REVIEWER_TOOLS` (including `list_surface`) |
 | | [`skills.py`](skills.py) | `skill_capabilities`, `usable_skills` — wraps inert `skills/` Markdown as deferred `Capability` playbooks loaded via `load_capability` |
 | | [`usage.py`](usage.py) | `UsageRecordingModel` — `WrapperModel` persisting per-role token and call totals on `runs` |
 | **Operator controls & approvals** | [`approval.py`](approval.py) | `WriteGate`, `WriteAction`, `Decision`, `terminal_asker` — Pax's inline `TerminalAnswerer` picker for HTTP approvals in the live agent |
