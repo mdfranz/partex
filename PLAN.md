@@ -547,6 +547,10 @@ sanitized bundles may still use the `<redacted>` marker convention; it is accept
 required. Sanitization-before-sharing remains the producer's responsibility and is documented;
 absence of evidence is not evidence of absence.
 
+The V4 evidence-file count cap defaults to 500. Set `PARTEX_MAX_EVIDENCE_FILES` to a positive
+integer to override it for HAR import, bundle loading, and bundle export. In `partex.sh`,
+`--max-evidence-files N` takes precedence over the environment variable.
+
 Evidence model (v1 kinds) is unchanged: `HttpExchange` (request/response with headers and
 optional text bodies) and `ConfigExcerpt` (path, format, content). API contract documents
 enter as `ConfigExcerpt` records with `format: openapi` and a `revision` (git SHA or version
