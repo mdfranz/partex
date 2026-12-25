@@ -997,8 +997,8 @@ while the operator works. The engine finalizes it when the session ends (#159).
 
 With `--bundle`, a separate passive review precedes the live run (#433). Its results are available
 as `run='bundle'`. The live run is `current` and the optional `--from` run is `previous`.
-The scope-filtered inventory in `list_seed_surface` distinguishes imported routes from live
-observations (#434). The interactive session does not automatically replay the imported routes.
+The scope-filtered inventory in `list_surface` distinguishes imported capture routes from live
+observations and OpenAPI-declared operations (#434, #447). The interactive session does not automatically replay the imported routes.
 
 The following sketch describes the intended agent interface. See
 [`TesterDeps`](src/partex/agent_adapter/tester.py) for the running implementation.
@@ -1067,7 +1067,7 @@ def build_agent(model: Model | str, skills: Sequence[Capability],
 
     @agent.tool
     def list_surface(ctx: RunContext[AgentDeps]) -> list[dict[str, Any]]: ...
-        # planned: read-only view of the run's surface (hosts, endpoints, params, roles) computed from evidence + OpenAPI specs (§17 Q10)
+        # read-only view of the run's surface (capture, observed evidence, OpenAPI specs, and coverage; §17 Q10, #447)
 
     @agent.tool
     def record_coverage(ctx: RunContext[AgentDeps], surface: str, risk_area: str,
