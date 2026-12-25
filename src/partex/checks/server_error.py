@@ -77,6 +77,8 @@ def _host_of(url: str) -> str:
         return url
     if not host:
         return url
+    if ':' in host:
+        host = f'[{host}]'
     return f'{host}:{port}' if port is not None else host
 
 

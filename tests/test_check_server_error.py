@@ -89,6 +89,17 @@ def test_rolls_up_gateway_failures_across_all_captured_paths(statuses: tuple[int
     assert all(str(status) in draft.description for status in statuses)
 
 
+def test_gateway_rollup_keeps_ipv6_literals_and_ports_distinct() -> None:
+    first = 'https://[2001:db8::1]:443'
+    second = 'https://[2001:db8::1:443]'
+    captures = [_http(f'{host}/{path}', status=522) for host in (first, second) for path in ('health', 'status')]
+
+    assert [(draft.subject, draft.evidence_ids) for draft in check.review(captures)] == [
+        ('host:[2001:db8::1]:443', [captures[0].id, captures[1].id]),
+        ('host:[2001:db8::1:443]', [captures[2].id, captures[3].id]),
+    ]
+
+
 @pytest.mark.parametrize('status', [200, 302, 404, 500, 527])
 def test_non_gateway_response_keeps_gateway_findings_at_route_level(status: int) -> None:
     root = _http('https://api.test/', status=status)
