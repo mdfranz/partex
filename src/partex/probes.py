@@ -19,27 +19,42 @@ Locked design decisions (issue #76 comment):
   not the engagement's. Drops are counted, never silent.
 - **Deterministic:** a pure function of (bundle, engagement): the same inputs produce the same
   ordered candidate list (registration order), so seeding is reproducible.
+
+:func:`bundle_surface` is the wider, **read-only** inventory of the same capture (#434): it also lists
+state-changing routes, classifies each route, and never carries headers or bodies. Nothing in it is ever sent
+automatically.
 """
 
+import re
 from dataclasses import dataclass
+from pathlib import PurePosixPath
+from typing import Literal, get_args
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from .bundle import LoadedBundle
 from .engagement import Engagement
 from .errors import ScopeViolation
-from .models import HttpEvidence
+from .models import WRITE_METHODS, HttpEvidence, get_header, redact
 from .scope import check_url
 from .target import is_replayable
 
 __all__ = [
     'SEED_METHODS',
+    'SURFACE_CATEGORIES',
     'ProbeCandidate',
     'SeedPlan',
+    'SurfaceCategory',
+    'SurfaceEntry',
+    'bundle_surface',
     'plan_seed_probes',
+    'route_key',
     'seed_lines',
 ]
 
 SEED_METHODS = frozenset({'GET', 'HEAD', 'OPTIONS'})
 """Methods a seeded probe may use (state-changing methods need #65's approval path)."""
+
+_REQUEST_URL_SECRET_PATH = '$.http.request.url'
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,7 +115,7 @@ def plan_seed_probes(bundle: LoadedBundle, engagement: Engagement, *, limit: int
         if method not in SEED_METHODS:
             methods += 1
             continue
-        if not is_replayable(item):
+        if _REQUEST_URL_SECRET_PATH in item.secret_fields or not is_replayable(item):
             unreplayable += 1
             continue
         url = item.http.request.url
@@ -126,6 +141,149 @@ def plan_seed_probes(bundle: LoadedBundle, engagement: Engagement, *, limit: int
         dropped_capped=capped,
         dropped_unreplayable=unreplayable,
     )
+
+
+type SurfaceCategory = Literal['api', 'state_changing', 'document', 'script', 'static_asset']
+
+SURFACE_CATEGORIES: tuple[SurfaceCategory, ...] = get_args(SurfaceCategory.__value__)
+"""Every category, highest signal first; :func:`bundle_surface` orders its entries this way."""
+
+_SCRIPT_EXTENSIONS = frozenset({'.js', '.mjs', '.cjs'})
+_STATIC_EXTENSIONS = frozenset(
+    [
+        '.css',
+        '.map',
+        '.png',
+        '.jpg',
+        '.jpeg',
+        '.gif',
+        '.svg',
+        '.ico',
+        '.webp',
+        '.avif',
+        '.bmp',
+        '.woff',
+        '.woff2',
+        '.ttf',
+        '.otf',
+        '.eot',
+        '.mp3',
+        '.mp4',
+        '.webm',
+        '.ogg',
+        '.wav',
+        '.pdf',
+        '.wasm',
+        '.webmanifest',
+    ]
+)
+_STATIC_TYPES = frozenset(
+    {'text/css', 'application/manifest+json', 'application/wasm', 'application/pdf', 'application/font-woff'}
+)
+_API_SEGMENTS = frozenset({'api', 'graphql', 'rest', 'rpc'})
+_MEDIA_TYPE = re.compile(r'[a-z0-9][a-z0-9.+_-]{0,62}/[a-z0-9][a-z0-9.+_-]{0,62}')
+_DEFAULT_PORTS = {'http': 80, 'https': 443}
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceEntry:
+    """One captured route as shown to a model: never headers, cookies, or bodies."""
+
+    method: str
+    url: str
+    """Scheme, host, port, path and query, with what the bundle marks secret redacted: no userinfo or fragment."""
+    category: SurfaceCategory
+    status_code: int
+    request_type: str | None
+    """Request ``Content-Type`` media type, without parameters."""
+    response_type: str | None
+    source_id: str
+
+
+def _media_type(headers: list[tuple[str, str]]) -> str | None:
+    """The ``type/subtype`` of ``Content-Type``, or ``None``; free text from the target never gets through."""
+    value = (get_header(headers, 'content-type') or '').split(';', 1)[0].strip().lower()
+    return value if _MEDIA_TYPE.fullmatch(value) else None
+
+
+def _display_url(url: str) -> str:
+    """:func:`_line_safe` scheme, host, non-default port, path and query."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or '').lower()
+    if ':' in host:
+        host = f'[{host}]'
+    if parts.port is not None and parts.port != _DEFAULT_PORTS.get(scheme):
+        host = f'{host}:{parts.port}'
+    return urlunsplit((scheme, host, _line_safe(parts.path or '/'), _line_safe(parts.query), ''))
+
+
+def _line_safe(part: str) -> str:
+    """Percent-encode anything that could break out of a line."""
+    return quote(part, safe="/?%:@!$&'()*+,;=-._~[]{}")
+
+
+def route_key(method: str, url: str) -> tuple[str, str]:
+    """What makes two exchanges the same route: method and decoded :func:`_display_url`."""
+    return method.upper(), unquote(_display_url(url))
+
+
+def _category(method: str, url: str, response_type: str | None) -> SurfaceCategory:
+    """Deterministic class of a route: the method, then the observed media type, then the path."""
+    if method in WRITE_METHODS:
+        return 'state_changing'
+    path = PurePosixPath(unquote(urlsplit(url).path).lower())
+    if response_type is not None:
+        if 'javascript' in response_type or 'ecmascript' in response_type:
+            return 'script'
+        if response_type in _STATIC_TYPES or response_type.startswith(('image/', 'font/', 'audio/', 'video/')):
+            return 'static_asset'
+        if response_type.endswith(('/json', '+json', '/xml', '+xml')) and response_type != 'application/xhtml+xml':
+            return 'api'
+    if path.suffix in _SCRIPT_EXTENSIONS:
+        return 'script'
+    if path.suffix in _STATIC_EXTENSIONS:
+        return 'static_asset'
+    if path.suffix == '.json' or _API_SEGMENTS.intersection(path.parts):
+        return 'api'
+    return 'document'
+
+
+def bundle_surface(bundle: LoadedBundle, engagement: Engagement) -> tuple[SurfaceEntry, ...]:
+    """The read-only inventory of *bundle*'s in-scope routes, ordered by :data:`SURFACE_CATEGORIES`.
+
+    Unlike :func:`plan_seed_probes` this keeps state-changing routes and routes that cannot be replayed: it
+    says what exists, not what to send. One entry per :func:`route_key` (the first observation wins), in
+    registration order within a category.
+    """
+    entries: dict[tuple[str, str], SurfaceEntry] = {}
+    for item in bundle.evidence:
+        if not isinstance(item, HttpEvidence) or _REQUEST_URL_SECRET_PATH in item.secret_fields:
+            continue
+        method = item.http.request.method.upper()
+        if method not in SEED_METHODS | WRITE_METHODS:
+            continue
+        try:
+            check_url(engagement.scope, item.http.request.url)
+        except ScopeViolation:
+            continue
+        redacted = redact(item)
+        assert isinstance(redacted, HttpEvidence)  # redaction keeps the evidence kind
+        request, response = redacted.http.request, redacted.http.response
+        key = route_key(method, request.url)
+        if key in entries:
+            continue
+        response_type = _media_type(response.headers)
+        entries[key] = SurfaceEntry(
+            method=method,
+            url=_display_url(request.url),
+            category=_category(method, request.url, response_type),
+            status_code=response.status_code,
+            request_type=_media_type(request.headers),
+            response_type=response_type,
+            source_id=item.id,
+        )
+    return tuple(sorted(entries.values(), key=lambda entry: SURFACE_CATEGORIES.index(entry.category)))
 
 
 def seed_lines(plan: SeedPlan) -> tuple[str, ...]:
