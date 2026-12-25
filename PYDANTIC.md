@@ -45,28 +45,31 @@ flowchart TB
     Pax -->|"operator-only slash commands"| ScopePlug["ScopePlugin (/scope, /method, /budget, /cred, /report, /secrets)"]
     Pax -->|"operator-only slash commands + status row"| TargetsPlug["TargetsPlugin (/targets + StatusSegment)"]
     Pax -->|"operator-only slash commands"| StatusPlug["StatusPlugin (/status, /journey)"]
+    Pax -->|"SessionPlanMode"| Plans["PlanModePlugin (/plan, Shift+Tab)"]
+    Plans -->|"planning and approval"| Tester
     ScopePlug -->|"binds TTY picker"| Picker["TerminalAnswerer (ask_user)"]
 
     Pax -->|"partex chat"| Reviewer["partex_reviewer_agent (Pydantic AI)"]
     Pax -->|"partex agent"| Tester["partex_tester_agent (Pydantic AI)"]
-    Reviewer -->|"WrapperModel"| Usage["UsageRecordingModel -> runs table"]
-    Tester -->|"WrapperModel"| Usage
+    Reviewer -->|"10 direct read tools"| ReadTools
+    Tester -->|"WrapperModel"| Usage["UsageRecordingModel -> runs table"]
 
     Tester -->|"Harness capabilities"| DetectLoops["DetectLoops"]
     Tester -->|"Harness capabilities"| Skills["Deferred Skill Capabilities (load_capability)"]
     Tester -->|"Harness CodeMode"| Monty["Monty Sandbox (run_code, os_access=None)"]
     Monty -->|"read-only MountDir"| Artifacts["/artifacts/sha256 downloads"]
-    Monty -->|"10 pure read tools only"| ReadTools["list_*, get_finding, lookup_*, read_report"]
+    Monty -->|"10 shared read tools"| ReadTools["Evidence, findings, coverage, reports, research and run metadata"]
 
+    Monty -->|"tester only"| Inventory["list_seed_surface"]
     Tester -->|"direct tools (outside Monty)"| DirectTools["http_request, http_request_batch, download_asset, run_check"]
     DirectTools -->|"writes (POST/PUT/PATCH/DELETE)"| WriteGate["WriteGate"]
     WriteGate --> Picker
     DirectTools -->|"scope + budget + pinned DNS"| Client["ScopedHttpClient (httpx2)"]
     Client --> DB[("partex.db (SQLite WAL)")]
-    ReadTools -->|"mode=ro / redacted + framed"| DB
+    ReadTools -->|"redacted + framed"| DB
 
     Tester -->|"--search-model"| SearchAgent["partex_search_agent (WebSearch local=None)"]
-    Decision["partex_decision_agent (DecisionRunner)"] -->|"calibrated ChoiceQuestion / NativeOutput"| DB
+    Tester -->|"optional decision role"| Decision["partex_decision_agent (DecisionRunner)"]
 
     Reviewer --> Logfire["Logfire (JSONL 0600 local / opt-in remote)"]
     Tester --> Logfire
@@ -92,14 +95,14 @@ As described in [the Pax & Harness beta post](https://pydantic.dev/articles/pax-
 | Built-in `Coder` agent (`FileSystem`, shell, editor) | Replaced by bespoke `partex_reviewer_agent` (`chat`) or `partex_tester_agent` (`agent`) | Target responses are untrusted data; the model must never read/write arbitrary host files or run shell commands |
 | Workspace `CodeMode` & speculative reads | `CHAT_SETTINGS = Settings(model=None, code_mode=False, speculative_code_mode=False, session_namer=False)` | Prevents Pax's `WorkspaceCodeMode` from mounting the host CWD; `model=None` prevents saved Pax defaults from overriding `--model`; `session_namer=False` prevents 250-token reasoning-model failures and stops engagement text from being re-sent to a second LLM call |
 | User's global Pax config & drop-in plugins | `partex chat` uses `<db>.clai2/config.db` (`0o700`); `partex agent` uses an ephemeral `tempfile.TemporaryDirectory(prefix='partex-clai2-')` `SettingsStore` | Keeps the operator's personal Pax settings, MCP servers, and third-party plugins out of live engagements |
-| All default plugins enabled | Explicit `builtin_plugins=(...)` allowlist (`TargetsPlugin` + `StatusPlugin` for `chat`; `ScopePlugin` + `TargetsPlugin` + `StatusPlugin` for `agent`) | `load_plugins=True` is enabled *only* to load `partex`'s own audited plugins while keeping `partex.db.clai2/` isolated |
+| All default plugins enabled | Explicit `builtin_plugins=(...)` allowlist (`TargetsPlugin` + `StatusPlugin` for `chat`; `ScopePlugin` + `TargetsPlugin` + `StatusPlugin` + `PlanModePlugin` for `agent`) | `load_plugins=True` is enabled *only* to load `partex`'s own audited plugins while keeping `partex.db.clai2/` isolated |
 | Pax CLI request limit | Explicit `usage_limits=UsageLimits(request_limit=request_limit)` (`DEFAULT_REQUEST_LIMIT = 200` in CLI, `40` in `partex.sh`) | `pydantic_ai_pax.chat()` does not apply Pax CLI's `request_limit` setting automatically, so pydantic-ai's default of 50 would otherwise stop long investigations mid-turn |
 
 > **Import-order subtlety:** In [`src/partex/agent_adapter/__init__.py`](src/partex/agent_adapter/__init__.py#L21-L23), `from pydantic_ai_pax import chat` is imported at module top level before any tool calls `frame_untrusted`. Pax registers its own framing tags at import time, and registering tags after escaping has started changes how earlier framed text renders.
 
 ### Operator-only Pax plugins (`Plugin`, `Command`, `StatusSegment`)
 
-In Pax, slash commands are intercepted by the terminal shell and **never sent to the model**. `partex` uses this channel to separate **operator authority** from **model authority**. All three plugins implement `get_capabilities()` returning `()`, guaranteeing that plugin state and cross-target data never enter model context.
+In Pax, slash commands are intercepted by the terminal shell and **never sent to the model**. `partex` uses this channel to separate **operator authority** from **model authority**. The scope, target and status plugins expose operator commands. The Plan Mode plugin also contributes capabilities to the agent.
 
 1. **`ScopePlugin` (`partex_scope`)** — [`src/partex/agent_adapter/scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py)
    - `Plugin[NoSettings]`, bridged to the active `LiveSession` via `current_control: ContextVar[ScopeControl | None]`.
@@ -107,7 +110,7 @@ In Pax, slash commands are intercepted by the terminal shell and **never sent to
      - `/scope [add <host[:port]|url> | urls <file> [--recursive] | recursive | nmap <scan.xml> | confirm | cancel]`: A two-step stage/confirm state machine (`ScopeControl`) with tab completion (`SUBCOMMANDS`). `/scope add` and `/scope nmap` only preview additions and TLS warnings (`-k`); nothing takes effect until the operator explicitly types `/scope confirm`.
      - `/method [read | write [N] | delete [N] | budget N | confirm | cancel]`: Stages and confirms live amendments to `scope.allowed_methods` and `scope.max_write_requests` (every write still passes `WriteGate`).
      - `/budget [N | +N | unlimited | confirm | cancel]`: Stages and confirms live amendments to `scope.max_requests`.
-     - `/cred [set <NAME> | otp | clear <NAME> | list]`: Reads engagement credentials or single-use TOTP/MFA codes at a hidden prompt ([`cred_command.py`](src/partex/agent_adapter/cred_command.py)) into memory only, never echoing secret values into chat or CLI arguments.
+     - `/cred [set <NAME> | otp [<NAME>] | clear <NAME> | list]`: Reads engagement credentials or single-use TOTP/MFA codes at a hidden prompt ([`cred_command.py`](src/partex/agent_adapter/cred_command.py)) into memory only, never echoing secret values into chat or CLI arguments.
      - `/report [path]`: Writes a secret-redacted Markdown report to `<db>.exports/<run_id>.report.md` (or `path`), printing only the path and counts.
      - `/secrets [path]`: Writes unredacted captured secrets to a mode-`0600` file without echoing any secret values into the chat transcript.
    - **Terminal write-approval binding:** Inside `get_capabilities()`, `ScopePlugin` sets `control.write_gate.ask = terminal_asker(self.host)` **only if `self.host.console.is_terminal` is true**. Headless or non-TTY sessions leave `write_gate.ask = None`, so every state-changing HTTP request fails closed.
@@ -129,6 +132,7 @@ In Pax, slash commands are intercepted by the terminal shell and **never sent to
    - Composes with Pax 1.0's built-in `SessionPlanMode` (`/plan`, `Shift+Tab`, footer indicator) without attaching a static Harness `PlanModeGuard` that would disable those controls.
    - Binds an always-active `PartexPlanModeGuard` that enforces marked-tool denials immediately on mid-turn `/plan on` / `Shift+Tab`, fails closed if `--plan` activation fails (and re-enters Plan Mode on `/new`), and hides `ask_user_question` outside Plan Mode.
    - Emits append-only `PartexPlanModeGuidance` (`InstructionPart(..., on_change='append')`) matching the bound `Planning` toolset (the first `/plan on` in a session started without `--plan` adds the planning and `exit_plan_mode` tools; subsequent toggles keep the static instruction cache prefix intact); attaches `Planning(enable_subtasks=True)` backed by `SqlitePlanStore` + `PlanPanels` on opt-in `--plan` startup; binds `AskUser` and an auditing `ApprovalHandler` (recording secret-scrubbed `plan_approval` rows in `tool_calls`, including `decision='skipped'` on `/plan off` or `Shift+Tab` off) only when `console.is_terminal` is true (omitted on non-TTY/headless runs so `DenyUnansweredInSession` fails closed).
+   - The initial target pass and optional search-provider probe precede the interactive guard. The plugin detects Shift+Tab changes on the next turn, with a [known audit gap on immediate exit](https://github.com/mdfranz/partex/issues/426#issuecomment-8073263739).
 
 ### Inline write-approval picker (`TerminalAnswerer` + `ask_user`)
 
@@ -148,9 +152,9 @@ Rather than adopting Harness's full `Coder` preset, `partex` cherry-picks three 
 
 | Harness primitive | Import & config | What it does in `partex` |
 | --- | --- | --- |
-| **`CodeMode` & `CodeModeResourceLimits`** | `pydantic_ai_harness.code_mode` (`code_mode_capability()` in [`tester.py`](src/partex/agent_adapter/tester.py)) | Exposes Monty-backed `run_code` directly on `partex_tester_agent` over the 10 read tools and read-only `/artifacts` mount |
+| **`CodeMode` & `CodeModeResourceLimits`** | `pydantic_ai_harness.code_mode` (`code_mode_capability()` in [`tester.py`](src/partex/agent_adapter/tester.py)) | Exposes Monty-backed `run_code` directly on `partex_tester_agent` over the ten reviewer tools plus `list_seed_surface` and read-only `/artifacts` mount |
 | **`DetectLoops`** | `pydantic_ai_harness.DetectLoops` (`build_tester_agent()` in [`tester.py`](src/partex/agent_adapter/tester.py)) | Attached in `capabilities=[DetectLoops(), code_mode_capability(artifacts_dir), *skills]` to detect and nudge repetitive probe loops before they burn `max_requests` or `request_limit` |
-| **`PlanMode`, `Planning`, `DENIED_IN_PLAN_MODE_METADATA_KEY`** | `pydantic_ai_harness.plan_mode`, `planning`, `_plan_mode_markers` ([`plan_mode.py`](src/partex/agent_adapter/plan_mode.py), [`tester.py`](src/partex/agent_adapter/tester.py)) | Marks `http_request`, `http_request_batch`, `download_asset`, `run_check`, `save_report`, and `web_search` denied in Plan Mode (zero-egress default); backs `--plan` startup with `Planning(enable_subtasks=True)` + `SqlitePlanStore` and secret-scrubbed `plan_approval` audit rows (#441) |
+| **`PlanMode`, `Planning`, `DENIED_IN_PLAN_MODE_METADATA_KEY`** | `pydantic_ai_harness.plan_mode`, `planning`, `_plan_mode_markers` ([`plan_mode.py`](src/partex/agent_adapter/plan_mode.py), [`tester.py`](src/partex/agent_adapter/tester.py)) | Marks `http_request`, `http_request_batch`, `download_asset`, `run_check`, `save_report`, and `web_search` denied during interactive planning; backs `--plan` startup with `Planning(enable_subtasks=True)` + `SqlitePlanStore` and secret-scrubbed `plan_approval` audit rows (#441) |
 | **`ask_user` contracts** | `AskUserRequest`, `AskUserResponse`, `Question`, `QuestionOption` from `pydantic_ai_harness.ask_user` (`approval_request()` in [`approval.py`](src/partex/agent_adapter/approval.py)) | Typed schema shared between `WriteGate` and Pax's `TerminalAnswerer` for operator write approvals |
 | **`repair-tool-arguments` extra** | `pydantic-ai-harness[repair-tool-arguments]` in [`pyproject.toml`](pyproject.toml) | Repairs malformed JSON tool-call arguments emitted by open-weights or fast models |
 
@@ -217,7 +221,7 @@ Key isolation guarantees:
 
 | Inside Monty (`run_code` only) | Direct agent tools (outside Monty) | Why separated |
 | --- | --- | --- |
-| `list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `lookup_evidence`, `list_research`, `lookup_research`, `list_reports`, `read_report` | `http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, `web_search` | A snippet inside `run_code` that names `http_request` or `run_check` gets a `NameError`; scope checks, RPS pacing, request budgets, write approvals, and SQLite audit rows can never be bypassed or looped silently inside generated Python |
+| `list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `lookup_evidence`, `list_research`, `lookup_research`, `list_reports`, `read_report`, `list_seed_surface` | `http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, `web_search` | A snippet inside `run_code` that names `http_request` or `run_check` gets a `NameError`; scope checks, RPS pacing, request budgets, write approvals, and SQLite audit rows can never be bypassed or looped silently inside generated Python |
 
 In practice, [`TESTER_INSTRUCTIONS`](src/partex/agent_adapter/tester_instructions.md) guides the model to use `run_code` to inspect `/artifacts/<sha256>` or aggregate `list_evidence`/`lookup_evidence`, compute a filtered list of paths in Python, and pass up to 50 safe paths to `http_request_batch` in one direct call.
 
@@ -241,8 +245,8 @@ Because Monty is not CPython, `TESTER_INSTRUCTIONS` explicitly teaches the model
 
 | Agent name | Role & CLI path | Tools & capabilities | Isolation boundary | Source |
 | --- | --- | --- | --- | --- |
-| `partex_reviewer_agent` | Read-only offline review (`partex chat <run-id>`) | `REVIEWER_TOOLS` (10 read tools) + deferred skill `Capability`s | `mode=ro` `RunReader`; no HTTP client, no checks, no write tools, no Monty mount | [`reviewer.py`](src/partex/agent_adapter/reviewer.py) |
-| `partex_tester_agent` | Interactive live probing (`partex agent <engagement>`) | `TESTER_TOOLS` (+ `web_search` if `-S`) + `DetectLoops` + `CodeMode` + deferred skills | `RunStore` + `LiveSession`; scope/rate/budget enforced in `ScopedHttpClient`, writes gated by `WriteGate`, optional read-only HAR `seed_surface` | [`tester.py`](src/partex/agent_adapter/tester.py) |
+| `partex_reviewer_agent` | Read-only saved-run review (`partex chat <run-id>`) | `REVIEWER_TOOLS` (10 read tools) + deferred skill `Capability`s | `mode=ro` `RunReader`; no HTTP client, no checks, no write tools, no Monty mount | [`reviewer.py`](src/partex/agent_adapter/reviewer.py) |
+| `partex_tester_agent` | Interactive live probing (`partex agent <engagement>`) | `TESTER_TOOLS` (+ `web_search` if `-S`) + `DetectLoops` + `CodeMode` + deferred skills | `RunStore` + `LiveSession`; scope/rate/budget enforced in `ScopedHttpClient`, writes gated by `WriteGate`, optional imported inventory and passive `bundle` run | [`tester.py`](src/partex/agent_adapter/tester.py) |
 | `partex_search_agent` | Optional public-web lookup (`--search-model` / `-S`) | `WebSearch(local=None)` capability only (`tools=()`) | Zero host tools, zero deps (`deps_type=None`), zero DB/filesystem/target access; `validate_search_query` blocks secrets/URLs/IDs; max 20 calls, max 20 sources; results saved to `web_research` | [`search.py`](src/partex/agent_adapter/search.py) |
 | `partex_decision_agent` | Closed-set prefill classifier (`--decision-model` / `-D`, `#256`) | Zero tools, zero deps, `InstrumentationSettings(include_content=False)` | Stateless one-shot `DecisionRunner`; bounded redacted `<partex_untrusted_data>` excerpts; per-call timeout & session cap; never overwrites `runs.model` | [`decide.py`](src/partex/agent_adapter/decide.py) |
 
@@ -262,7 +266,7 @@ Every model-facing return path passes through `wrap(...)` (and `frame_decision_e
 
 ### `WrapperModel` usage accounting & provider resolution
 
-- **`UsageRecordingModel(WrapperModel)`** ([`src/partex/agent_adapter/usage.py`](src/partex/agent_adapter/usage.py)): Wraps the resolved `Model` rather than the `Agent` so every turn driven internally by Pax's `chat()` loop increments `model_calls`, `input_tokens`, and `output_tokens` in SQLite `runs`. `_PRIMARY_MODEL_ROLES = frozenset({'tester', 'reviewer'})` ensures auxiliary `'search'` and `'decision'` calls record token spend without overwriting `runs.model`.
+- **`UsageRecordingModel(WrapperModel)`** ([`src/partex/agent_adapter/usage.py`](src/partex/agent_adapter/usage.py)): Wraps the live session model so its calls increment `model_calls`, `input_tokens`, and `output_tokens` in SQLite `runs`. Standalone saved-run chat keeps the database read-only. `_PRIMARY_MODEL_ROLES = frozenset({'tester', 'reviewer'})` ensures auxiliary `'search'` and `'decision'` calls record token spend without overwriting `runs.model`.
 - **Multi-provider resolution** ([`src/partex/models_config.py`](src/partex/models_config.py)): Resolves Pydantic AI Gateway (`gateway_provider`), direct `provider:model` strings, Vertex ADC (`GoogleCloudProvider`), Google safety-filter overrides (`GoogleModelSettings`), native-search provider settings (`AnthropicModelSettings` with `allowed_callers=['direct']` & `max_uses=3`, `OpenAIResponsesModelSettings` with `openai_include_web_search_sources=True`), and decision backends (`GoogleDecisionsModel`, `OpenAIDecisionsModel`, or uncalibrated `AnthropicModel` via `NativeOutput`).
 - **Calibrated closed-set Decisions (`DecisionRunner`)** ([`src/partex/agent_adapter/decide.py`](src/partex/agent_adapter/decide.py)): Dynamically builds a Pydantic output model from `ChoiceSpec` mappings (`Annotated[Literal[label], Field(description=desc)]`) so Pydantic AI emits `ChoiceQuestion`s, validates calibrated distributions from `provider_details['probabilities']` (never synthesizing `p=1.0` when `calibrated=False`), enforces positive predicates via `assert_positive_predicate()`, and converts `DecisionHandOff`, `ContentFilterError`, timeouts, and API failures into typed non-raising `DecisionResult`s.
 
@@ -278,10 +282,11 @@ Every model-facing return path passes through `wrap(...)` (and `frame_decision_e
 
 ### Logfire observability ([`src/partex/telemetry.py`](src/partex/telemetry.py))
 
-- **Local-first JSONL trace log:** Commands in `LOGGED_COMMANDS` (`review`, `test`, `verify`, `chat`, `agent` — plus `validate` in [`scripts/validate_run.py`](scripts/validate_run.py)) write spans via `SimpleSpanProcessor(JsonlSpanExporter(log_path))` to a lazily created mode-`0600` JSONL file under `$PARTEX_STATE_DIR/logs/`.
+- **Local-first JSONL trace log:** Commands in `LOGGED_COMMANDS` (`review`, `test`, `verify`, `chat`, `agent` — plus `validate` in [`scripts/validate_run.py`](scripts/validate_run.py)) write spans via `LocalJsonlSpanProcessor` before Logfire keyword filtering to a lazily created mode-`0600` JSONL file under `$PARTEX_STATE_DIR/logs/`.
 - **Remote export & suppression:** `send_to_logfire` stays `False` unless `--logfire` or `PARTEX_LOGFIRE=1` is passed (`'if-token-present'`). When telemetry is disabled, `suppress_unconfigured_warning()` sets `logfire.DEFAULT_LOGFIRE_INSTANCE.config.ignore_no_config = True` without calling `logfire.configure()`.
 - **No HTTP client auto-instrumentation:** `logfire.instrument_pydantic_ai()` is enabled when telemetry is configured, while `logfire.instrument_httpx()` is strictly forbidden (asserted in [`tests/test_cli.py`](tests/test_cli.py#L673-L676)) because `ScopedHttpClient` carries live engagement credentials. Instead, [`target.py`](src/partex/target.py#L409-L428) emits manual metadata-only `logfire.span('target request {method} {scheme}://{host}:{port}{target_path}', ...)` spans that redact secrets and catch exceptions before Logfire can record raw URLs or payloads.
-- **Content scrubbing:** By default Logfire scrubs sensitive keys/values across tool results; passing `--logfire-content` (`PARTEX_LOGFIRE_CONTENT=1`) attaches `ScrubbingOptions(callback=keep_content)` to preserve `CONTENT_ATTRIBUTES` (`gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.tool.call.*`, `final_result`), while `DecisionRunner` keeps `InstrumentationSettings(include_content=False)` unless explicitly opted in.
+- **Local content.** Registered credentials, including retired values, are redacted deterministically. Snippets, tool results and other context can remain visible regardless of `--logfire-content`.
+- **Remote content.** By default Logfire scrubs sensitive keys/values across tool results; passing `--logfire-content` (`PARTEX_LOGFIRE_CONTENT=1`) attaches `ScrubbingOptions(callback=keep_content)` to preserve `CONTENT_ATTRIBUTES` (`gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.tool.call.*`, `final_result`), while `DecisionRunner` keeps `InstrumentationSettings(include_content=False)` unless explicitly opted in.
 
 ---
 
@@ -290,7 +295,7 @@ Every model-facing return path passes through `wrap(...)` (and `frame_decision_e
 | Invariant | Enforcing mechanism in the Pydantic stack | Source |
 | --- | --- | --- |
 | No host filesystem, shell, or MCP access in chat/agent | Pax `Settings(code_mode=False, speculative_code_mode=False)`, ephemeral `SettingsStore`, explicit `builtin_plugins` allowlist | [`agent_adapter/__init__.py`](src/partex/agent_adapter/__init__.py) |
-| Model cannot alter scope, export secrets, or approve its own writes | Pax operator-only `Plugin`/`Command`s returning `get_capabilities() == ()`; `TerminalAnswerer` bound only on real TTYs | [`scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
+| Model cannot alter scope, export secrets, or approve its own writes | Pax operator-only commands; `TerminalAnswerer` bound only on real TTYs | [`scope_plugin.py`](src/partex/agent_adapter/scope_plugin.py), [`approval.py`](src/partex/agent_adapter/approval.py) |
 | Generated Python cannot reach the network or bypass budgets | Harness `CodeMode` wraps `REVIEWER_TOOLS` only; Monty runs with `os_access=None` and read-only `/artifacts` `MountDir` | [`tester.py`](src/partex/agent_adapter/tester.py) |
 | Untrusted target content cannot spoof instructions or escape tags | `pydantic_ai.framing.register_tag` + `wrap` on all tool/briefing/search/decision outputs | [`tools.py`](src/partex/agent_adapter/tools.py), [`decide.py`](src/partex/agent_adapter/decide.py) |
 | Skills remain inert Markdown guidance | `Capability(..., defer_loading=True)` loads Markdown text via `load_capability`; never imported or executed | [`skills.py`](src/partex/agent_adapter/skills.py) |

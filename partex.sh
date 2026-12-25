@@ -33,7 +33,7 @@
 #                            authorization (no target URL or attestation needed), reading that run; the latest
 #                            run if RUN_ID is omitted. Skips the initial baseline. Keeps scope amendments and TLS; write
 #                            methods are NOT carried over (pass -M/-w/-W again). -n, -R, -k, -a, --recursive override [RUN_ID]
-#       --read-only [RUN_ID] chat on an earlier run with no traffic and no target URL [CHAT_ONLY=1, RUN_ID]
+#       --read-only [RUN_ID] chat on an earlier run without contacting the target [CHAT_ONLY=1, RUN_ID]
 #   -k, --insecure           accept invalid TLS certificates (self-signed, expired, mismatch) for the target
 #                            [PARTEX_INSECURE=1]; recorded on the run, never available to the model
 #   -u, --urls-file PATH     file of authorized URLs, one per line (# comments; a trailing /* allows a path prefix)
@@ -51,14 +51,14 @@
 #                            export-bundle output) or a .har file, imported first to the session's temp dir [PARTEX_BUNDLE].
 #                            With a <target-url>, a .har import filters to its origin (entries outside are dropped; a HAR
 #                            with none in scope refuses). Without one, the bundle's declared target proposes the session
-#                            target — the authorization prompt confirms it before anything is sent. In the session the
-#                            surface is read-only: the model directs probes itself; under --no-tui the bundle's
+#                            target — the authorization prompt confirms it before anything is sent. Interactive sessions
+#                            review the bundle offline in a separate run. Under --no-tui the bundle's
 #                            GET/HEAD/OPTIONS surface is sent automatically as seeded probes under the session budget.
 #       --max-evidence-files N
 #                            cap evidence files per bundle, including HAR imports [PARTEX_MAX_EVIDENCE_FILES, default 500]
 #       --keep-static        include static media (including bodyless 304s) when importing a HAR with -b
-#       --logfire            also send traces to Logfire [PARTEX_LOGFIRE=1]; needs LOGFIRE_TOKEN (local log is always kept)
-#       --logfire-content    keep prompts and tool I/O out of the secret scrubber in traces [PARTEX_LOGFIRE_CONTENT=1];
+#       --logfire            also send traces to Logfire [PARTEX_LOGFIRE=1]; needs LOGFIRE_TOKEN
+#       --logfire-content    skip default Logfire scrubbing for remote prompts and tool I/O [PARTEX_LOGFIRE_CONTENT=1];
 #                            raw tool results can then carry secrets, so use it on non-sensitive targets only
 #   -l, --list               list the runs saved in the database (same as the word `list`) and exit
 #   -n, --max-requests N     request budget for the session [PARTEX_MAX_REQUESTS, default 50; ceiling 100000;
@@ -74,8 +74,8 @@
 #                            [PARTEX_REQUEST_LIMIT, default 40]; raise it for a long investigation
 #   -T, --thinking LEVEL     reasoning effort of the tester model: minimal|low|medium|high|xhigh|max
 #                            [PARTEX_THINKING, default: the provider's]; lower is faster and cheaper
-#       --plan               start in zero-egress Plan Mode (read-only planning until plan approval or /plan off)
-#                            [PARTEX_PLAN=1]
+#       --plan               start chat in Plan Mode [PARTEX_PLAN=1]. Initial target requests and any search
+#                            provider check still run before chat opens.
 #       --no-tui             run `partex test` + show only [NO_TUI=1]
 #   -h, --help
 # Required for the chat step: PYDANTIC_AI_GATEWAY_API_KEY when the model goes through the Gateway (a bare model

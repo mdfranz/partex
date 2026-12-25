@@ -11,8 +11,8 @@ What each execution environment in `partex` can access, how long its state lives
 | **Passive checks** (`review`, post-capture in `test` / `agent`) | Verified local artifact reads through `artifacts.py`. No network, model, DB, or credential access. | Stateless per run | In `review`, marks run `checks_failed` and publishes nothing; in live runs, earlier evidence and findings stay committed |
 | **Active checks & `verify`** (`test`, `verify`, `run_check`) | Outbound HTTP only via `ScopedHttpClient` (or per-role clients); no DB handle; no direct cred reads | Per-run / per-replay | Evidence commits at capture time and findings per check, preserving captured work on crash or budget exhaustion; `verify` records `inconclusive` on transport/budget error without deleting findings |
 | **Saved-run reviewer** (`partex chat <run-id>`, `partex_reviewer_agent`) | Model provider network only; read-only DB (`RunReader`); no target HTTP client, write tools, Monty mount, or creds | Session-scoped; conversation & history persisted in `<db>.clai2/` | Failed startup briefing prints a warning and still opens chat |
-| **Live agent** (`partex agent <engagement>`, `partex_tester_agent`) | Model provider + scoped target HTTP via direct tools; `RunStore` writes via tools; `save_report` writes to `<db>.reports/<run_id>/`; sees credential names only (`{{cred:NAME}}`) | Session-scoped (`created` until exit, then finalized); ephemeral Pax config dir | Tool errors return to the model and are audited; aborted sessions keep committed evidence and findings |
-| **Monty `run_code` sandbox** (inside `partex agent`) | Zero OS authority (`os_access=None`: no network, shell, env, clock); read-only `/artifacts` mount for current run only; 10 redacted read tools only; no creds | Fresh per session; discarded on exit | Exceeding time (`10 s`), memory (`256 MiB`), or tool-call (`50`) limits aborts the snippet without mutating stored state |
+| **Live agent** (`partex agent <engagement>`, `partex_tester_agent`) | Model provider + scoped target HTTP via direct tools; `RunStore` writes via tools; `save_report` writes to `<db>.reports/<run_id>/`; receives operator credentials by name (`{{cred:NAME}}`) | Session-scoped (`created` until exit, then finalized); ephemeral Pax config dir | Tool errors return to the model and are audited; aborted sessions keep committed evidence and findings |
+| **Monty `run_code` sandbox** (inside `partex agent`) | Zero OS authority (`os_access=None`: no network, shell, env, clock); read-only `/artifacts` mount for current run only; 11 read tools; no creds | Fresh per session; discarded on exit | Exceeding time (`10 s`), memory (`256 MiB`), or tool-call (`50`) limits aborts the snippet without mutating stored state |
 | **Web search agent** (`--search-model`, `partex_search_agent`) | Provider-native search only (`WebSearch(local=None)`, no host socket); zero host tools, deps, DB, target client, or fs | Stateless one-shot per call (`20` calls/session cap) | Content-filter blocks return a short message and audit `content-filter`; refused or failed queries are audited and never saved to `web_research` |
 | **Decision model** (`--decision-model`, `partex_decision_agent`) | Provider API only (bounded redacted excerpts); zero tools, deps, DB, target client, or fs | Stateless one-shot per call (`100` calls/session cap) | Never raises; returns a typed `DecisionResult` (`answered \| handoff \| refused \| timeout \| error`) |
 
@@ -28,10 +28,11 @@ Installed Python checks loaded through `partex.checks` entry points are trusted 
 
 `partex chat <run-id>` and `partex agent <engagement>` run over Pax with `CHAT_SETTINGS` (`model=None`, `code_mode=False`, `speculative_code_mode=False`, `session_namer=False`). Pax's workspace Code Mode, `coder`, and saved or drop-in user plugins stay disabled, and both commands enforce a per-prompt turn cap (`DEFAULT_REQUEST_LIMIT = 200`, overridable via `--request-limit`).
 
-Operator-only slash commands are handled by the terminal shell and never reach the model:
+Both sessions register `partex_targets` and `partex_status`. Pax handles `/targets`, `/status` and `/journey` locally. Each interactive model request has a four-minute deadline, including streaming and retries.
 
-- **`partex chat <run-id>`** opens SQLite read-only (`RunReader`), loads only `partex_targets` (`/targets`) from `<db>.clai2/config.db`, and calls its 10 read tools directly (no Code Mode yet).
-- **`partex agent <engagement>`** loads only `partex_targets` and `partex_scope` (`/targets`, `/scope`, `/method`, `/budget`, `/cred`, `/report`, `/secrets`) from an ephemeral temporary settings directory, and attaches `DetectLoops`.
+- **Saved-run chat** opens SQLite read-only through `RunReader` and calls the ten reviewer tools directly. Pax stores its settings and history beside the database in `<db>.clai2/`.
+- **Live testing** adds `partex_scope` and `partex_plan_mode`, attaches `DetectLoops` and uses a temporary settings directory. The engine can run the initial target pass and check a search provider before Pax opens. During [Plan Mode](USAGE.md#plan-mode-and-startup-traffic), the tester blocks new target requests, downloads, checks, report writes and searches. Planning does not confer write permission.
+- **Imported evidence** has its own passive run. Selecting `run='bundle'` reads those results without extending the filesystem mount. The tester's eleventh read tool, `list_seed_surface`, shows the scoped inventory and whether the session observed each route.
 
 ## Monty Code Mode (`run_code` in `partex agent`)
 
@@ -43,16 +44,17 @@ Operator-only slash commands are handled by the terminal shell and never reach t
 
 | Callable only inside `run_code` (Monty) | Direct agent tools only (outside Monty) |
 | --- | --- |
-| `list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `lookup_evidence`, `list_research`, `lookup_research`, `list_reports`, `read_report` | `http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, and (when `--search-model` is set) `web_search` |
+| `list_runs`, `list_findings`, `get_finding`, `list_evidence`, `list_coverage`, `lookup_evidence`, `list_research`, `lookup_research`, `list_reports`, `read_report`, `list_seed_surface` | `http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, and (when `--search-model` is set) `web_search` |
 
-Wrapped read calls still write their `tool_calls` audit rows. Naming a direct tool inside a `run_code` snippet raises a `NameError`, so scope checks, rate limits, request budgets, egress validation, write approvals, and audit rules always apply outside the sandbox.
+Naming a direct tool inside a `run_code` snippet raises a `NameError`, so scope checks, rate limits, request budgets, egress validation, write approvals, and audit rules always apply outside the sandbox.
 
 ## Operator approval and credentials
 
 See [ARCHITECTURE.md#secrets](ARCHITECTURE.md#secrets) for capture-time redaction and `secret_fields` rules. At runtime:
 
 - **Write approval (`WriteGate`):** For state-changing requests from the live agent's `http_request` tool, the operator can approve once, approve for the session, or deny. Session approval is keyed by method, scheme, host, port, and exact path.
-- **In-memory credentials:** Credential values stay in memory only, seeded from engagement environment variable names or entered via `/cred set`. The model sees only names and writes `{{cred:NAME}}`; `target.py` substitutes the value at send time.
+- **In-memory credentials:** Credential values stay in memory only, seeded from engagement environment variable names or entered via `/cred set` or single-use `/cred otp`. The model sees only names and writes `{{cred:NAME}}`; `target.py` substitutes the value at send time.
+- **Model visibility.** The live response can include [selected target-issued headers](ARCHITECTURE.md#secrets) that evidence readback redacts. Response bodies and raw files read from `/artifacts` can contain sensitive data.
 - **Per-send credential approval:** Each `http_request` that uses credential placeholders requires separate approval, including requests that use safe methods.
 - **Unattended sessions:** The approval gate denies requests that require approval when there is no interactive terminal.
 
@@ -65,6 +67,7 @@ Optional and off by default. Accepts `anthropic:`, `google:` (API key), `google-
 - **Isolation:** Runs in a separate one-shot `partex_search_agent` with `WebSearch(local=None)` (provider-native search only—`partex` opens no host socket) and zero function tools, deps, DB handles, target clients, or filesystem access.
 - **Provider controls:** Anthropic sets `anthropic_web_tools_allowed_callers=['direct']` and `max_uses=3` (disabling server-side code-execution dynamic filtering and preserving citations). OpenAI sets `openai_include_web_search_sources=True`.
 - **Egress validation and bounds:** Queries are collapsed, capped at `200` characters, and refused before send if empty or containing registered secrets, `ev_`/`fn_` IDs, or URLs with embedded credentials or query strings. Sessions are capped at `20` calls, `20` sources per query, and `4,000` answer characters. Successful results persist to `web_research` and return framed in `<partex_untrusted_data>`.
+- **Deadlines.** The startup search probe has a 60-second deadline. Ordinary search calls have a separate 90-second deadline.
 - **Failure handling:** Provider content-filter blocks return a short message and audit `content-filter` without leaking provider response bodies. Refused or failed queries are audited but never saved to `web_research`.
 
 ### Decision model (`--decision-model` / `-D`)

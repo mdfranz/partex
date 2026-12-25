@@ -196,7 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument(
         '--logfire-content',
         action='store_true',
-        help=f'keep model and tool content out of the default secret scrubber in traces (or set {LOGFIRE_CONTENT_ENV}=1)',
+        help=f'skip default Logfire scrubbing for remote model and tool content (or set {LOGFIRE_CONTENT_ENV}=1)',
     )
     common.add_argument(
         '--log-file',
@@ -430,7 +430,7 @@ def build_parser() -> argparse.ArgumentParser:
     agent.add_argument(
         '--bundle',
         default=None,
-        help="expose an imported bundle's surface to the session read-only (nothing is sent automatically, #76)",
+        help='review the bundle offline in a separate run and expose its routes without replaying them',
     )
     agent.add_argument('--no-briefing', action='store_true', help='open the chat without the opening summary')
     agent.add_argument('--request-limit', type=_positive_int, default=None, metavar='N', help=_request_limit_help())
@@ -443,7 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
     agent.add_argument(
         '--plan',
         action='store_true',
-        help='start in zero-egress Plan Mode (read-only planning until you approve the plan or run /plan off; #441)',
+        help='start chat in Plan Mode after any initial target requests and search provider check',
     )
     agent.add_argument('--skill-dir', **SKILL_DIR_ARGS)
     agent.set_defaults(handler=_cmd_agent)
