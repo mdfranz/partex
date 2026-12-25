@@ -14,7 +14,15 @@ from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 
 from partex.credentials import DEFAULT_OTP_NAME, CredentialStore
 from partex.engine import live_session
-from partex.models import REDACTED, _secrets_pattern, carries_secret, expand_secrets, scrub_secrets, scrub_url
+from partex.models import (
+    REDACTED,
+    _secrets_pattern,
+    carries_secret,
+    expand_secrets,
+    scrub_secrets,
+    scrub_secrets_counted,
+    scrub_url,
+)
 from partex.storage import RunStore
 from partex.telemetry import bind_session_secrets, session_secrets
 
@@ -94,6 +102,54 @@ def test_expand_and_scrub_secrets_cover_raw_json_percent_plus_and_longest_first(
     raw_pattern = _secrets_pattern((raw_long, raw_short))
     assert store_pattern is not None and raw_pattern is not None
     assert store_pattern.pattern == raw_pattern.pattern
+
+
+@pytest.mark.parametrize(
+    ('secret', 'escaped'),
+    [('ab/cd/ef', r'ab\/cd\/ef'), ('café-🌍', r'caf\u00E9-\uD83c\uDf0d')],
+)
+def test_scrub_alternate_json_spellings_in_text_urls_and_nested_json(secret: str, escaped: str) -> None:
+    secrets = (secret,)
+    assert carries_secret(escaped, secrets)
+    assert scrub_secrets(escaped, secrets) == REDACTED
+    assert scrub_url(f'https://app.test/?token={escaped}', secrets) == f'https://app.test/?token={REDACTED}'
+    json_body = f'{{"value":"before {escaped} after"}}'
+    nested = json.dumps({'body': json_body})
+    assert carries_secret(nested, secrets)
+    assert json.loads(json.loads(scrub_secrets(nested, secrets))['body']) == {'value': f'before {REDACTED} after'}
+
+
+@pytest.mark.parametrize('json_body', [r'{"value":"\\/path"}', r'{"value":"\\\/path"}'])
+def test_scrub_escaped_slash_preserves_a_preceding_backslash(json_body: str) -> None:
+    secrets = ('/path',)
+    assert carries_secret(json_body, secrets)
+    assert json.loads(scrub_secrets(json_body, secrets)) == {'value': '\\' + REDACTED}
+
+    nested = json.dumps({'body': json_body})
+    assert carries_secret(nested, secrets)
+    assert json.loads(json.loads(scrub_secrets(nested, secrets))['body']) == {'value': '\\' + REDACTED}
+
+
+def test_plain_secrets_do_not_build_an_alternate_json_pattern() -> None:
+    assert _secrets_pattern(('plain-token',), alternate_json=True) is None
+
+
+def test_scrub_counts_alternate_and_plain_credentials_in_the_same_json() -> None:
+    scrubbed, count = scrub_secrets_counted(r'{"token":"ab\/cd","otp":849201}', ('ab/cd', '849201'))
+    assert json.loads(scrubbed) == {'token': REDACTED, 'otp': REDACTED}
+    assert count == 2
+
+
+def test_scrub_alternate_json_in_deeply_nested_json() -> None:
+    # 3-level JSON-in-JSON (e.g. OTel message history -> tool result JSON -> target JSON body),
+    # preserving a literal preceding backslash before a leading-slash credential.
+    inner = r'{"value":"\\\/path","tok":"ab\/cd","user":"caf\u00E9-pw"}'
+    three_levels = json.dumps({'messages': json.dumps({'tool_result': inner})})
+    secrets = ('/path', 'ab/cd', 'café-pw')
+    assert carries_secret(three_levels, secrets)
+    scrubbed_three = scrub_secrets(three_levels, secrets)
+    unwrapped = json.loads(json.loads(json.loads(scrubbed_three)['messages'])['tool_result'])
+    assert unwrapped == {'value': '\\' + REDACTED, 'tok': REDACTED, 'user': REDACTED}
 
 
 def test_credential_store_secrets_orders_longest_first_and_retains_retired_and_otp() -> None:
