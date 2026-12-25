@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 from warnings import warn
 
-from .bundle import MANIFEST_NAME, MAX_CONTENT_BYTES, MAX_EVIDENCE_FILES, MAX_HEADERS, MAX_URL_BYTES
+from .bundle import MANIFEST_NAME, MAX_CONTENT_BYTES, MAX_HEADERS, MAX_URL_BYTES, max_evidence_files
 from .errors import ValidationFailed
 from .export import ExportStore, IncludeSecretsWarning
 from .ids import canonical_json, evidence_id
@@ -528,8 +528,9 @@ def import_har(
     inferred as the most frequent request origin. Entries whose origin does not match exactly
     are dropped with a reported count and per-host histogram; zero in-scope entries is an
     operator error (:class:`~partex.errors.ValidationFailed`, ``rule_code='har-empty'``).
-    Pure: the same (HAR, target) produce a byte-identical bundle.
+    Successful imports of the same (HAR, target) produce a byte-identical bundle.
     """
+    limit = max_evidence_files()
     entries = _read_har(har_path)
     base_url = target if target is not None else _default_target(entries)
     normalized = _origin(base_url) if base_url is not None else None
@@ -573,9 +574,9 @@ def import_har(
             details.append(', '.join(f'{reason} {count}' for reason, count in sorted(dropped_reasons.items())))
         detail = f' ({"; ".join(details)})' if details else ''
         raise ValidationFailed(f'no in-scope HAR entries for target {base_url}{detail}', rule_code='har-empty')
-    if len(kept) > MAX_EVIDENCE_FILES:
+    if len(kept) > limit:
         raise ValidationFailed(
-            f'{len(kept)} in-scope entries exceeds the bundle cap of {MAX_EVIDENCE_FILES}', rule_code='har-too-large'
+            f'{len(kept)} in-scope entries exceeds the bundle cap of {limit}', rule_code='har-too-large'
         )
 
     dropped = sum(dropped_hosts.values())
@@ -646,13 +647,14 @@ async def export_bundle(
     ``secret_fields`` values are redacted unless ``include_secrets=True`` (which warns). The
     secret markers themselves are kept either way, so the exported bundle stays redact-on-export.
     """
+    limit = max_evidence_files()
     run: RunRecord = await store.get_run(run_id)
     evidence = await store.evidence(run_id)
     if not evidence:
         raise ValidationFailed(f'run {run_id} has no evidence to export', rule_code='export-empty')
-    if len(evidence) > MAX_EVIDENCE_FILES:
+    if len(evidence) > limit:
         raise ValidationFailed(
-            f'run {run_id} has {len(evidence)} evidence items, over the bundle cap of {MAX_EVIDENCE_FILES}',
+            f'run {run_id} has {len(evidence)} evidence items, over the bundle cap of {limit}',
             rule_code='evidence-too-large',
         )
 
