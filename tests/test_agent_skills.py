@@ -202,7 +202,7 @@ def test_login_flow_discovery_covers_human_required_and_transport_handoff() -> N
     """Data-only playbook classifies human-required logins (#371) and confirms session transport (#375)."""
     registry = build_registry()
     skill = registry.skills['login-flow-discovery']
-    assert skill.modes == ('passive', 'active')
+    assert skill.modes == ('active',)
     assert [d for d in registry.diagnostics if d.skill == 'login-flow-discovery'] == []
     text = skill_text(skill)
     lower = text.lower()
@@ -221,6 +221,9 @@ def test_login_flow_discovery_covers_human_required_and_transport_handoff() -> N
     assert 'PARTEX_CRED_SESSION' in text
     assert 'PARTEX_CRED_BEARER' in text
     assert 'redacted from the model' in lower
+    # #335: the limits the operator would otherwise find out after a write approval.
+    assert 'double-submit csrf cookies cannot be completed yet' in lower
+    assert 'is stored as sent' in lower
     # #379 review: a bare 401 does not establish the transport, Bearer has one credential name,
     # and an explicit Cookie header replaces the session's other cookies.
     assert 'client code is the' in lower and 'deciding evidence' in lower
@@ -266,7 +269,7 @@ def test_login_flow_discovery_single_pass_recipe_and_immediate_mfa_handoff() -> 
     assert 'GATE_RE.fullmatch(token)' in snippet
     assert 'STATUS_RE.fullmatch(token)' in snippet
     assert 'max_total = 40' in snippet and 'per_file =' in snippet and 'context[:360]' in snippet
-    assert "SECRET_RE.sub('<redacted>', context)" in snippet
+    assert "src = mask((Path('/artifacts') / row['sha256']).read_text())" in snippet
     assert "'<string>'" not in snippet
     assert 'lambda' not in snippet
     assert r"re.search(r'\.[cm]?js(?:$|[?#])', url, re.IGNORECASE)" in snippet
@@ -283,6 +286,71 @@ def test_login_flow_discovery_single_pass_recipe_and_immediate_mfa_handoff() -> 
     assert 'never invent a header or cookie' in lower
     for header in ('X-Auth-Token', 'X-CSRF-Token', 'X-XSRF-Token'):
         assert header in carry
+
+
+def _run_bundle_trace(tmp_path: Path, bundles: list[str], url: str = 'https://app.example.test/a.js') -> str:
+    """Run the playbook's recipe in Monty over synthetic bundles, as ``run_code`` would."""
+    from pydantic_monty import CollectString, Monty, MountDir
+
+    text = skill_text(build_registry().skills['login-flow-discovery'])
+    snippet = text.split('```python\n', 1)[1].split('```', 1)[0].replace('await list_evidence()', 'RAW')
+    rows = []
+    for index, source in enumerate(bundles):
+        (tmp_path / f'sha{index}').write_text(source)
+        rows.append(
+            {
+                'kind': 'artifact',
+                'sha256': f'sha{index}',
+                'url': url,
+                'id': f'ev_{index}',
+                'content_type': 'application/javascript',
+            }
+        )
+    out = CollectString()
+    with Monty() as pool, pool.checkout() as session:
+        session.feed_run(
+            snippet,
+            inputs={'RAW': json.dumps(rows)},
+            mount=MountDir(virtual_path='/artifacts', host_path=tmp_path, mode='read-only'),
+            print_callback=out,
+        )
+    return out.output
+
+
+def test_login_flow_recipe_masks_secrets_in_every_line(tmp_path: Path) -> None:
+    """#403: excerpts, route summaries and artifact URLs, including a token an excerpt edge would cut."""
+    hex_token = 'deadbeefcafef00d' * 3
+    signature = 'sigsigsig' * 4
+    jwt = f'eyJ{"a" * 40}.{"b" * 200}.{signature}'
+    source = (
+        f'x="{jwt}";' + ' ' * 40 + 'fetch("/api/login");'
+        f'fetch("/api/reset/{hex_token}");'
+        'c={password:"hunter2pw",client_secret:\'s3cretvalue\',apiKey:`k9value`};'
+        'h="Bearer abc123def456ghi";csrfToken="tok-777-value";'
+    )
+    out = _run_bundle_trace(tmp_path, [source], url=f'https://app.example.test/{hex_token}.js?sig=urlsecret1')
+    for secret in (
+        hex_token,
+        signature,
+        'hunter2pw',
+        's3cretvalue',
+        'k9value',
+        'abc123def456ghi',
+        'tok-777-value',
+        'urlsecret1',
+    ):
+        assert secret not in out
+    assert "'/api/reset/{redacted}'" in out
+    assert 'password:"{redacted}"' in out and 'Bearer {redacted}' in out
+    assert 'OUTPUT TRUNCATED' not in out
+
+
+def test_login_flow_recipe_bounds_total_output(tmp_path: Path) -> None:
+    """#404: one limit covers headings, errors, excerpts and summaries across many artifacts."""
+    routes = ''.join(f'fetch("/api/route-{index}-{"x" * 80}");' for index in range(30))
+    out = _run_bundle_trace(tmp_path, [f'{routes}//{number}' for number in range(60)])
+    assert len(out) <= 24_000
+    assert 'OUTPUT TRUNCATED:' in out.splitlines()[-1]
 
 
 def test_login_flow_discovery_classifies_captcha_gates_from_passive_signals() -> None:
