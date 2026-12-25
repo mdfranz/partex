@@ -32,7 +32,13 @@ the `auth-session-controls` guidance if it is offered.
    - SSO or token exchange: whether the first token or code is only intermediate and must be posted
      to a second endpoint to get the application session;
    - human-required gates (passwordless emailed/SMS one-time code, magic link, or CAPTCHA /
-     bot-challenge token fields in the request body or headers);
+     bot-challenge token fields in the request body or headers). Any one step-scoped passive gate
+     signal in [human-required-gates.md](reference/human-required-gates.md) (a configuration flag
+     naming that login or signup method, or client call-site code for that endpoint attaching a
+     challenge token or reading a rejection header) classifies that step before any `POST`; an
+     app-wide signal (a challenge host in CSP, a widget loader in a shared bundle, or a bare
+     global site key) triggers checking configuration flags and call sites to confirm whether the
+     target login step is gated;
    - how the client actually authenticates API calls afterwards: a session cookie (with its exact
      name) or an `Authorization` header (for example `Bearer <token>` and where the client reads
      it from, such as request headers or browser storage). Do not assume a cookie name seen on
@@ -48,12 +54,28 @@ the `auth-session-controls` guidance if it is offered.
    `{{cred:PARTEX_CRED_OTP}}`; never inline a literal code from chat into `http_request`. Each
    request that does so waits for approval.
 
+### Read configuration and policy responses first
+
+Before searching bundles, inspect `list_evidence()` and `lookup_evidence` any already-captured
+`2xx` JSON configuration or OpenAPI response and any response carrying a
+`Content-Security-Policy` (such as the entry HTML page). On SPAs where unauthenticated
+configuration, feature-flag, or auth-provider `GET` routes (for example `.../platform-config`,
+`.../auth/providers`, or `/.well-known/...`) are only surfaced by the single-pass bundle trace
+below, send a read-only `GET` (`http_request` or `http_request_batch`) to fetch them and
+`lookup_evidence` their JSON flags before planning or sending any login `POST`. A CAPTCHA flag
+naming the target login or signup method classifies that step as human-required immediately; a
+challenge host in `script-src` or `frame-src` (or a bare global site key without a method flag)
+shows the application loads a widget somewhere and requires checking those configuration flags and
+the login call site to confirm whether the target step is gated (see **Human-required login**
+below).
+
 ### Single-pass bundle trace
 
 After downloading the candidate bundles, use this one `run_code` call to inspect all downloaded
 JavaScript artifacts. It discovers and deduplicates their SHA-256 names from `list_evidence()`;
 do not copy artifact paths between prompts. One combined regex pass finds quoted auth/login/MFA
-routes, MFA/OTP signals, HTTP call options and auth/CSRF headers, and status branches. Output
+routes, MFA/OTP signals, CAPTCHA and bot-challenge gate markers, HTTP call options and auth/CSRF
+headers, and status branches. Output
 is capped at 40 context windows total (split across artifacts and prioritized by category so a
 noisy vendor bundle cannot starve later files), at most 360 characters each, with secret-shaped
 tokens (JWTs, prefixed API keys, long hex strings) redacted to `<redacted>` while keeping
@@ -75,11 +97,16 @@ except ValueError:
     rows = []
 
 ROUTE = (
-    r"""["'`](/(?:api|v\d+|auth|authorize|login|sign[-_]?in|logout|oauth2?|sso|mfa|2fa|"""
+    r"""["'`](/(?:(?!(?:static|assets|img|images|fonts|media|css|js|dist|build)/)[\w-]{1,32}/)?"""
+    r"""(?:[\w-]*api|v\d+|auth|authorize|login|sign[-_]?in|logout|oauth2?|sso|mfa|2fa|"""
     r"""otp|totp|verify|token|session|csrf|graphql)(?=[/?#"'`\s]|$)"""
     r"""(?:/[A-Za-z0-9_./{}:$-]{0,120})?)(?=[?"'`#\s]|$)"""
 )
 MFA = r'\b(?:mfa|2fa|otp|totp|one[-_ ]?time|challenge|resubmit)\b'
+GATE = (
+    r'(?:cf-turnstile|g-recaptcha|h-captcha)-response'
+    r'|turnstile|captcha|\baltcha\b|(?<![A-Za-z])site[_-]?key(?![A-Za-z])'
+)
 SIGNAL = (
     r'\b(?:fetch\s*\(|headers\s*:|credentials\s*:)'
     r'|\b(?:axios|XMLHttpRequest|withCredentials|Authorization|'
@@ -93,9 +120,10 @@ SECRET_RE = re.compile(
     r'|\b(?:sk|pk|ghp|gho|glpat|xox[baprs]|AKIA|AIza)[A-Za-z0-9_-]{12,}\b'
     r'|\b[0-9a-fA-F]{32,}\b'
 )
-PATTERN = re.compile(f'{ROUTE}|{MFA}|{SIGNAL}|{STATUS}', re.IGNORECASE)
+PATTERN = re.compile(f'{ROUTE}|{MFA}|{GATE}|{SIGNAL}|{STATUS}', re.IGNORECASE)
 ROUTE_RE = re.compile(ROUTE, re.IGNORECASE)
 MFA_RE = re.compile(MFA, re.IGNORECASE)
+GATE_RE = re.compile(GATE, re.IGNORECASE)
 STATUS_RE = re.compile(STATUS, re.IGNORECASE)
 
 artifacts = []
@@ -116,7 +144,7 @@ for row in rows:
 print('downloaded JavaScript artifacts:', len(artifacts))
 max_total = 40
 per_file = max(1, max_total // max(len(artifacts), 1))
-caps = {'mfa': 10, 'route': 12, 'signal': 8, 'status': 6}
+caps = {'mfa': 10, 'gate': 6, 'route': 12, 'signal': 8, 'status': 6}
 printed = 0
 for row in artifacts:
     evidence_id = row.get('id') or 'unknown-evidence'
@@ -128,10 +156,10 @@ for row in artifacts:
         continue
 
     print('ARTIFACT', evidence_id, url)
-    counts = {'route': 0, 'mfa': 0, 'signal': 0, 'status': 0}
+    counts = {'route': 0, 'mfa': 0, 'gate': 0, 'signal': 0, 'status': 0}
     routes = set()
-    picked = {'mfa': [], 'route': [], 'signal': [], 'status': []}
-    last_pos = {'mfa': -999, 'route': -999, 'signal': -999, 'status': -999}
+    picked = {'mfa': [], 'gate': [], 'route': [], 'signal': [], 'status': []}
+    last_pos = {'mfa': -999, 'gate': -999, 'route': -999, 'signal': -999, 'status': -999}
     for match in PATTERN.finditer(src):
         token = match.group(0)
         if ROUTE_RE.fullmatch(token):
@@ -139,6 +167,8 @@ for row in artifacts:
             token = token[1:]
         elif MFA_RE.fullmatch(token):
             kind = 'mfa'
+        elif GATE_RE.fullmatch(token):
+            kind = 'gate'
         elif STATUS_RE.fullmatch(token):
             kind = 'status'
         else:
@@ -155,7 +185,7 @@ for row in artifacts:
             last_pos[kind] = match.start()
 
     shown = 0
-    for kind in ('mfa', 'route', 'signal', 'status'):
+    for kind in ('mfa', 'gate', 'route', 'signal', 'status'):
         for line in picked[kind]:
             if shown >= per_file or printed >= max_total:
                 break
@@ -203,7 +233,8 @@ you could not check.
   the credential this application sends to its own API.
 - **A `4xx` response to a guessed login `POST` (or credentialed probe) you composed yourself.** It
   shows that your request was wrong, not how the login is shaped. Do not send further variations to
-  find out.
+  find out. The one exception is a challenge rejection: a response with a header or body field that
+  names a CAPTCHA or bot-challenge is evidence of a gate on that endpoint, and it ends the attempt.
 - **A login described in comments or bundled documentation** that the client does not actually call.
 
 None of these justifies a login `POST`. When the sources disagree, or you cannot corroborate a step,
@@ -218,10 +249,23 @@ shapes show either of these mechanisms:
   an inbox or device the agent cannot read, so the "request code → submit code" steps cannot be
   completed autonomously (often seen as `422` on code requests or `400` on code submits when
   attempted out of band).
-- **CAPTCHA / bot-challenge tokens** (such as Turnstile, hCaptcha, or reCAPTCHA). The login or
-  signup endpoint requires a client-side challenge token the agent cannot mint (often rejected
-  with `422` or a challenge-specific error header). Never invent a credential name for a
-  challenge token and never attempt to solve or bypass a CAPTCHA.
+- **CAPTCHA / bot-challenge tokens** (such as Turnstile, hCaptcha, reCAPTCHA, or Altcha). The
+  login or signup endpoint requires a client-side challenge token the agent cannot mint. Any one
+  **step-scoped** passive signal is enough to classify that login or signup step before any `POST`:
+  a CAPTCHA flag naming that method in a public configuration response, or client form or call-site
+  code for that endpoint that attaches a challenge token field or reads a challenge-rejection
+  header. An **app-wide** passive signal — a challenge host in a CSP, a challenge loader path in a
+  shared bundle or Trusted Types allowlist, or a bare global site key without a method flag —
+  proves the application loads a widget somewhere; corroborate it against public configuration
+  flags and the login call site before classifying an ungated login method as human-required.
+  [human-required-gates.md](reference/human-required-gates.md) lists each signal, what it proves,
+  and how to tell an application gate from a CDN edge block. A rejection confirms the gate but is
+  not needed to classify: when a request sent without a token is rejected (a `400` or `422`, an
+  `application/problem+json` body, or a vendor-specific response header naming the challenge), stop
+  there. A rejection proves the gate for the request that was rejected only; an endpoint shared by
+  signup and login, or a configuration flag naming one signup method, does not show that the other
+  is gated the same way. Report the gate with the endpoint it was seen on. Never invent a credential
+  name for a challenge token and never attempt to solve or bypass a CAPTCHA.
 
 When a flow is human-required:
 
@@ -239,7 +283,9 @@ When a flow is human-required:
    only supporting evidence. A bare `401` looks the same for cookie and Bearer applications and
    does not establish either; it counts only when its `WWW-Authenticate` header names the scheme.
    When the client code has not answered the question, say so instead of guessing.
-3. **Give one concise, transport-matched extraction instruction:**
+3. **Give one concise, transport-matched extraction instruction** (`/cred set PARTEX_CRED_<NAME>`
+   takes **only the variable name** on the command line and reads the secret at a hidden prompt —
+   never tell the operator to pass `<value>` as an argument or paste it in chat):
    - **Bearer token:** Ask the operator to copy the token value from an authenticated API
      request's `Authorization: Bearer ...` header in DevTools → Network (or from the storage key
      confirmed in the client bundle), run `/cred set PARTEX_CRED_BEARER` and paste at the hidden

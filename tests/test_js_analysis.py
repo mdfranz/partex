@@ -236,6 +236,85 @@ def test_js_analysis_reports_auth_hints_as_one_info_finding(tmp_path: Path) -> N
     assert 'never values' in draft.description
 
 
+def test_js_analysis_extracts_prefixed_api_routes_without_static_asset_noise() -> None:
+    """#440: hyphenated ``*-api`` and ``/<svc>/v1/...`` string literals match; static paths and partial words do not."""
+    js = b"""
+const routes = [
+  '/ui-api/platform-config/',
+  '/ui-api/auth/providers',
+  '/svc/v1/auth/login',
+  '/backend/api/v2/session',
+  '/.well-known/openid-configuration',
+  '/assets/logo.png',
+  '/static/v1/main.js',
+  '/dist/auth/chunk.js',
+  '/pages/login.tsx',
+  '/apidocs',
+  '/okapi',
+];
+"""
+    result = analyze_js_bytes(js)
+    assert result.endpoints == (
+        '/.well-known/openid-configuration',
+        '/backend/api/v2/session',
+        '/svc/v1/auth/login',
+        '/ui-api/auth/providers',
+        '/ui-api/platform-config/',
+    )
+
+
+def test_js_analysis_collects_challenge_gate_hints_without_leaking_site_keys(tmp_path: Path) -> None:
+    """#440: ``challenge-gate`` hints record token fields, rejection headers, site-key names, and fixed loader labels."""
+    site_key_val = '0x4AAAAAAABkMYinukE_S3cr3tSiteKey99'
+    js = f"""
+const cfg = {{ turnstile_site_key: '{site_key_val}' }};
+const recaptchaSiteKey = '{site_key_val}';
+const scriptUrl = 'https://www.google.com/recaptcha/enterprise.js?render={site_key_val}';
+const turnstilePath = '/turnstile/v0/api.js';
+formData.append('cf-turnstile-response', tok);
+const payload = {{ 'h-captcha-response': htok, altcha: pow }};
+if (res.headers.get('x-app-captcha-rejection')) {{ stop(); }}
+""".encode()
+    result = analyze_js_bytes(js)
+    gates = [name for category, name in result.auth_hints if category == 'challenge-gate']
+    assert gates == [
+        '/turnstile/v0/api.js',
+        'X-App-Captcha-Rejection',
+        'altcha',
+        'cf-turnstile-response',
+        'h-captcha-response',
+        'recaptcha/api.js',
+        'recaptchaSiteKey',
+        'turnstile_site_key',
+    ]
+    assert site_key_val not in repr(result.auth_hints)
+    drafts = list(js_analysis_check.review([_stored_artifact(tmp_path, js)]))
+    assert not any(d.subject.startswith('js:secret:') for d in drafts)
+    for draft in drafts:
+        assert site_key_val not in f'{draft.title}\n{draft.description}\n{draft.remediation}'
+    [hint_draft] = [d for d in drafts if d.subject == 'js:auth-hints']
+    assert 'challenge-gate (' in hint_draft.description
+
+
+def test_js_analysis_skips_bundler_debug_ids_and_uuids_on_innocuous_names_only(tmp_path: Path) -> None:
+    """#440: bundler debug-ID prologues and UUIDs on innocuous names stay silent; a UUID under ``apiKey`` still flags."""
+    uuid_val = 'cc09487b-10c2-4acd-a3d3-ba758b11480c'
+    dbid_val = f'sentry-dbid-{uuid_val}'
+    prologue = (
+        f'!function(){{var e=window,n=(new Error).stack;'
+        f'e._sentryDebugIds={{}};e._sentryDebugIds[n]="{uuid_val}";'
+        f'e._sentryDebugIdIdentifier="{dbid_val}";'
+        f'const buildUuid="{uuid_val}";'
+        f'const customDebugId="x9Kd3mQ7vR2zT8wL5nB6fG1hJ3dE4uS0pY6aN8cI2o";}}();\n'
+    ).encode()
+    assert analyze_js_bytes(prologue).secrets == ()
+
+    # Name-based secret detection still catches a UUID credential under a secret-named key.
+    cred_uuid = f'const cfg = {{ apiKey: "{uuid_val}" }};\n'.encode()
+    drafts = list(js_analysis_check.review([_stored_artifact(tmp_path, cred_uuid)]))
+    assert [d.subject for d in drafts] == ['js:secret:apiKey']
+
+
 def test_js_analysis_fixture_deterministic_and_redacted(tmp_path: Path) -> None:
     artifact = _stored_artifact(tmp_path, FIXTURE_JS.read_bytes())
 
