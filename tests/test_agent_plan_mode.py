@@ -21,7 +21,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
-from pydantic_ai.tools import DeferredToolRequests, ToolDefinition
+from pydantic_ai.tools import DeferredToolRequests, ToolDefinition, ToolDenied
 from pydantic_ai_harness.ask_user import TOOL_NAME as ASK_USER_TOOL_NAME
 from pydantic_ai_harness.ask_user import AskUser, AskUserAnswer, AskUserResponse
 from pydantic_ai_harness.permissions import PermissionRequest, approval_metadata, person_only_request
@@ -878,6 +878,16 @@ def test_guidance_names_only_bound_tools_and_ask_user_never_approves() -> None:
     emitted = part_fn(_guard_ctx({'g': host_on}))
     assert emitted.content == PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS
 
+    # Bound-but-inactive Harness PlanMode paired with fail-closed PartexPlanModeGuard must not advertise exit_plan_mode.
+    inactive_bound = PlanMode[Any](active=False, planning=False)
+    inactive_text = str(part_fn(_guard_ctx({'g': fail_closed, 'pm': inactive_bound})).content)
+    assert 'exit_plan_mode(' not in inactive_text
+    assert '/plan off' in inactive_text
+
+    # Active Harness PlanModeGuard carrying PARTEX_PLAN_MODE_INSTRUCTIONS_NO_PLANNING is deduplicated.
+    no_planning_guard = PlanModeGuard[Any](active=True, instructions=PARTEX_PLAN_MODE_INSTRUCTIONS_NO_PLANNING)
+    assert part_fn(_guard_ctx({'pm': no_planning_guard})).content == ''
+
 
 def test_pending_guard_holds_marked_tools_for_a_person_only() -> None:
     """#473: while pending, marked tools are held for a person; an agent's approval does not release them."""
@@ -918,6 +928,15 @@ def test_pending_guard_holds_marked_tools_for_a_person_only() -> None:
         )
         with pytest.raises(SkipToolExecution):
             await failed.before_tool_execute(_guard_ctx({'g': failed}), call=call, tool_def=tool_def, args=args)
+
+        # Active without an active Harness PlanMode denies with /plan off instead of exit_plan_mode.
+        no_harness = PartexPlanModeGuard[Any](is_active=lambda _ctx: True, host_active=lambda: False)
+        with pytest.raises(SkipToolExecution) as denied_no_harness:
+            await no_harness.before_tool_execute(_guard_ctx({'g': no_harness}), call=call, tool_def=tool_def, args=args)
+        assert isinstance(denied_no_harness.value.result, ToolDenied)
+        denied_msg = denied_no_harness.value.result.message
+        assert '/plan off' in denied_msg
+        assert 'exit_plan_mode' not in denied_msg
 
     anyio.run(go)
 
@@ -1060,6 +1079,24 @@ def test_non_tty_plugin_and_headless_approver_fail_closed(tmp_path: Path, target
             returns = _tool_returns(result.all_messages())
             assert 'exit_plan_mode' in returns
             assert 'Plan mode is active: target HTTP requests are disabled' in str(returns['http_request'][0].content)
+            assert session.requests_spent == 0
+
+            # Pending mid-turn toggle without an ApprovalHandler (headless Pax) denies without hanging.
+            pending_model = _scripted([[('http_request', {'method': 'GET', 'path': '/'})]])
+            pending_agent = Agent(
+                pending_model,
+                deps_type=TesterDeps,
+                tools=tuple(base_agent._function_toolset.tools.values()),
+                capabilities=[
+                    PartexPlanModeGuard[TesterDeps](is_active=lambda _ctx: True, host_active=lambda: True),
+                    DenyUnansweredInSession[TesterDeps](),
+                ],
+            )
+            pending_result = await pending_agent.run('try request while pending headless', deps=deps)
+            pending_returns = _tool_returns(pending_result.all_messages())
+            pending_return = pending_returns['http_request'][0]
+            assert pending_return.outcome == 'denied'
+            assert 'no one was available to approve' in str(pending_return.content).lower()
             assert session.requests_spent == 0
 
     anyio.run(go)

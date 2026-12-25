@@ -337,12 +337,18 @@ class PartexPlanModeGuard[DepsT](AbstractCapability[DepsT]):
                     return args
                 raise pending_approval()
             if active:
-                raise SkipToolExecution(
-                    ToolDenied(
+                has_active_harness = any(g.is_active(ctx) for g in plan_mode_guards(list(ctx.capabilities.values())))
+                if has_active_harness:
+                    message = (
                         f'Plan mode is active: {denied} are disabled until the user approves the plan. '
                         'Explore with read-only tools, update the plan, and call `exit_plan_mode` when ready.'
                     )
-                )
+                else:
+                    message = (
+                        f'Plan mode is active: {denied} are disabled until the operator turns plan mode off (/plan off). '
+                        'Explore with read-only tools and present the plan as text.'
+                    )
+                raise SkipToolExecution(ToolDenied(message))
         return args
 
 
@@ -372,7 +378,12 @@ class PartexPlanModeGuidance[DepsT](AbstractCapability[DepsT]):
                 guard for guard in capabilities_of_type(caps, PartexPlanModeGuard) if guard.active_for(ctx)
             ]
             already_provided = any(
-                guard.instructions in (PARTEX_PLAN_MODE_INSTRUCTIONS, PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC)
+                guard.instructions
+                in (
+                    PARTEX_PLAN_MODE_INSTRUCTIONS,
+                    PARTEX_PLAN_MODE_INSTRUCTIONS_BASIC,
+                    PARTEX_PLAN_MODE_INSTRUCTIONS_NO_PLANNING,
+                )
                 for guard in active_harness
             )
             if (active_harness or active_partex) and not already_provided:
@@ -384,7 +395,7 @@ class PartexPlanModeGuidance[DepsT](AbstractCapability[DepsT]):
                         tools: str | None = _PLAN_MODE_SUBTASK_TOOLS
                     else:
                         tools = _PLAN_MODE_BASIC_TOOLS if plannings else None
-                    text = _plan_mode_instructions(planning_tools=tools, exit_tool=plan_mode_bound(ctx))
+                    text = _plan_mode_instructions(planning_tools=tools, exit_tool=bool(active_harness))
             else:
                 text = ''
             return InstructionPart(text, dynamic=True, name='partex_plan_mode', on_change='append')
