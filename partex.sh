@@ -33,7 +33,7 @@
 #                            authorization (no target URL or attestation needed), reading that run; the latest
 #                            run if RUN_ID is omitted. Skips the initial baseline. Keeps scope amendments and TLS; write
 #                            methods are NOT carried over (pass -M/-w/-W again). -n, -R, -k, -a, --recursive override [RUN_ID]
-#       --read-only [RUN_ID] chat on an earlier run with no traffic and no target URL [CHAT_ONLY=1, RUN_ID]
+#       --read-only [RUN_ID] chat on an earlier run without contacting the target [CHAT_ONLY=1, RUN_ID]
 #   -k, --insecure           accept invalid TLS certificates (self-signed, expired, mismatch) for the target
 #                            [PARTEX_INSECURE=1]; recorded on the run, never available to the model
 #   -u, --urls-file PATH     file of authorized URLs, one per line (# comments; a trailing /* allows a path prefix)
@@ -51,14 +51,14 @@
 #                            export-bundle output) or a .har file, imported first to the session's temp dir [PARTEX_BUNDLE].
 #                            With a <target-url>, a .har import filters to its origin (entries outside are dropped; a HAR
 #                            with none in scope refuses). Without one, the bundle's declared target proposes the session
-#                            target — the authorization prompt confirms it before anything is sent. In the session the
-#                            surface is read-only: the model directs probes itself; under --no-tui the bundle's
+#                            target — the authorization prompt confirms it before anything is sent. Interactive sessions
+#                            review the bundle offline in a separate run. Under --no-tui the bundle's
 #                            GET/HEAD/OPTIONS surface is sent automatically as seeded probes under the session budget.
 #       --max-evidence-files N
 #                            cap evidence files per bundle, including HAR imports [PARTEX_MAX_EVIDENCE_FILES, default 500]
 #       --keep-static        include static media (including bodyless 304s) when importing a HAR with -b
-#       --logfire            also send traces to Logfire [PARTEX_LOGFIRE=1]; needs LOGFIRE_TOKEN (local log is always kept)
-#       --logfire-content    keep prompts and tool I/O out of the secret scrubber in traces [PARTEX_LOGFIRE_CONTENT=1];
+#       --logfire            also send traces to Logfire [PARTEX_LOGFIRE=1]; needs LOGFIRE_TOKEN
+#       --logfire-content    skip default Logfire scrubbing for remote prompts and tool I/O [PARTEX_LOGFIRE_CONTENT=1];
 #                            raw tool results can then carry secrets, so use it on non-sensitive targets only
 #   -l, --list               list the runs saved in the database (same as the word `list`) and exit
 #   -n, --max-requests N     request budget for the session [PARTEX_MAX_REQUESTS, default 50; ceiling 100000;
@@ -74,6 +74,8 @@
 #                            [PARTEX_REQUEST_LIMIT, default 40]; raise it for a long investigation
 #   -T, --thinking LEVEL     reasoning effort of the tester model: minimal|low|medium|high|xhigh|max
 #                            [PARTEX_THINKING, default: the provider's]; lower is faster and cheaper
+#       --plan               start chat in Plan Mode [PARTEX_PLAN=1]. Initial target requests and any search
+#                            provider check still run before chat opens.
 #       --no-tui             run `partex test` + show only [NO_TUI=1]
 #   -h, --help
 # Required for the chat step: PYDANTIC_AI_GATEWAY_API_KEY when the model goes through the Gateway (a bare model
@@ -108,6 +110,7 @@ RESUME=${CHAT_ONLY:+1}
 READ_ONLY=${CHAT_ONLY:+1}
 MAX_REQUESTS_SET=${PARTEX_MAX_REQUESTS:+1} MAX_RPS_SET=${PARTEX_MAX_RPS:+1}  # --resume: override the stored budget/rate
 NO_TUI=${NO_TUI:-}
+PLAN_MODE=${PARTEX_PLAN:+1}
 MAX_REQUESTS=${PARTEX_MAX_REQUESTS:-50}
 MAX_RPS=${PARTEX_MAX_RPS:-2}
 ALLOW_METHODS=(${PARTEX_ALLOW_METHODS:-})
@@ -147,6 +150,7 @@ while [[ $# -gt 0 ]]; do
     -W|--max-writes) MAX_WRITES=${2?$1 needs a value}; shift 2 ;;
     -L|--request-limit) REQUEST_LIMIT=${2?$1 needs a value}; shift 2 ;;
     -T|--thinking) THINKING=${2?$1 needs a value}; shift 2 ;;
+    --plan) PLAN_MODE=1; shift ;;
     --no-tui) NO_TUI=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
@@ -221,6 +225,7 @@ print(runs[-1]["id"] if runs else "")')
   fi
   if [[ -n $READ_ONLY ]]; then
     [[ -z $BUNDLE ]] || { echo "--read-only reviews a saved run; drop -b/--bundle (nothing is sent)" >&2; exit 2; }
+    [[ -z $PLAN_MODE ]] || { echo "--plan is only for live agent sessions; drop --plan with --read-only" >&2; exit 2; }
     exec uv run --quiet partex chat "$RUN_ID" --db "$DB" --model "$MODEL" ${ROUTE:+--gateway-route "$ROUTE"}
   fi
   [[ -z $TARGET_URL ]] || { echo "--resume continues the run's recorded target; drop $TARGET_URL (or start a new session without --resume)" >&2; exit 2; }
@@ -339,6 +344,7 @@ JSON
 fi
 
 if [[ -n $NO_TUI ]]; then
+  [[ -z $PLAN_MODE ]] || { echo "--plan needs the interactive agent session; drop --plan with --no-tui" >&2; exit 2; }
   rc=0
   result=$(partex test "$eng" --authorized --checks version-disclosure --db "$DB" ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive}) || rc=$?
   printf '%s\n' "$result"
@@ -353,5 +359,5 @@ if [[ -n $ROUTE || $MODEL == gateway/* || $MODEL != *:* ]] && [[ -z ${PYDANTIC_A
   exit 1
 fi
 echo "opening a partex agent session on $TARGET_URL (db: $DB)"
-uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" --request-limit "$REQUEST_LIMIT" ${THINKING:+--thinking "$THINKING"} ${ROUTE:+--gateway-route "$ROUTE"} \
+uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" --request-limit "$REQUEST_LIMIT" ${THINKING:+--thinking "$THINKING"} ${PLAN_MODE:+--plan} ${ROUTE:+--gateway-route "$ROUTE"} \
   ${SEARCH_MODEL:+--search-model "$SEARCH_MODEL"} ${DECISION_MODEL:+--decision-model "$DECISION_MODEL"} ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive} ${WRITE_ARGS[@]+"${WRITE_ARGS[@]}"} ${RUN_ID:+--from "$RUN_ID"}

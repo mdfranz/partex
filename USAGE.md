@@ -31,6 +31,8 @@ uv run partex import-har capture.har --out ./my-bundle --target https://example.
 uv run partex review ./my-bundle --all
 ```
 
+HAR import skips static media by default, including bodyless `304` responses for those resources. Use `--keep-static` with `import-har` or the wrapper's HAR import to retain them. The bundle limit defaults to 500 evidence files. Set `PARTEX_MAX_EVIDENCE_FILES` to a positive integer or use `./partex.sh --max-evidence-files N` to change it.
+
 Some exporters record a multipart upload as a list of parts without the raw body. The import then rebuilds the body, leaves out binary parts it does not have, and marks the request `body_note: reconstructed` (or `truncated` if a value was cut at the size cap).
 
 To export a previously captured run from `partex.db` back into a passive-reviewable bundle (redacting `secret_fields` by default; pass `--include-secrets` to emit cleartext):
@@ -65,12 +67,34 @@ The `version-disclosure` check probes for evidence such as:
 - `./partex.sh list` (or `./partex.sh -l`) lists saved runs from the default database along with detected host sandboxes.
 - `uv run partex show RUN_ID --format text` prints saved evidence, findings, coverage gaps, and `llm_usage`.
 - `uv run partex reports RUN_ID` lists Markdown reports saved by the agent's `save_report` tool; `uv run partex reports RUN_ID NAME` prints one report (both accept `--db PATH` and `--json`).
-- `./partex.sh --read-only [RUN_ID]` opens a read-only Pax chat session over a saved run with no network traffic (defaults to the most recent usable run if `RUN_ID` is omitted).
+- `./partex.sh --read-only [RUN_ID]` opens a read-only Pax chat session over a saved run without contacting the target. Chat still uses the configured model provider.
 - `./partex.sh --resume [RUN_ID]` continues testing: opens a new live session on the earlier run's recorded target, latest scope (including accepted amendments), TLS policy, and authorization (leaving the earlier run unchanged). Write methods are not carried over: pass `-M`/`-w`/`-W` again to allow them. `-n`, `-R`, `-k`, and `-a` override the stored budget, rate, TLS policy, and attestation; a target URL or `-N` is refused with `--resume`.
+
+When you omit the run ID, the wrapper prefers the newest non-bundle run and falls back to the newest bundle if necessary. Resume restores credential and role **names**. Supply their values again in the environment. The initial target pass is skipped by default. With the direct CLI, `agent --from RUN_ID` reads the earlier run alongside the supplied engagement, and adding `--checks` requests an initial pass.
+
+### Imported evidence and live sessions
+
+Use `partex review` for a model-free, offline review. In an authorized interactive session, `partex agent --bundle DIR` also runs passive checks on the capture before opening the live run. The wrapper accepts a bundle directory or HAR file via `-b` / `--bundle`. The passive review has its own run ID.
+
+| Read-tool selector | Source |
+| --- | --- |
+| `run='current'` | The live session's evidence and findings |
+| `run='previous'` | The earlier run supplied with `--from` or selected by `--resume` |
+| `run='bundle'` | The imported capture's passive review, when available |
+
+The interactive agent can inspect the scope-filtered inventory with `list_seed_surface`. Imported routes alone do not establish that the live session visited them. The wrapper's `--no-tui` path uses `partex test`, which can send eligible seeded requests automatically.
+
+### Plan Mode and startup traffic
+
+**A fresh `--plan` session can contact the target before the first prompt.** The engine still performs its initial capture, URL-list seeding and selected checks. A configured search model also receives a startup test query. For analysis without target traffic, use `review` or open a saved run with `chat`.
+
+Once Pax opens, `--plan` starts the agent in Plan Mode and restores it on `/new`. You can also toggle it during a turn. The guard blocks new calls to `http_request`, `http_request_batch`, `download_asset`, `run_check`, `save_report` and `web_search`. Evidence reads, local analysis, skills and planning remain available. The guard keeps those six tools blocked if activation fails.
+
+On an interactive terminal, `exit_plan_mode` lets you approve the plan or request revisions. Approval restores the ordinary permission checks. Writes still pass through the write gate. Credentialed requests require approval every time. Headless sessions cannot approve a plan. Use `/plan off` for an immediate record of a skipped approval in `/journey`. The plugin detects Shift+Tab changes on the next turn, so [quitting immediately can leave a gap](https://github.com/mdfranz/partex/issues/426#issuecomment-8073263739).
 
 ## Multi-model configuration: analyst, search, and decision models
 
-`partex review` and `partex test` are model-free by default. `partex chat`, `partex agent`, and the interactive `./partex.sh` launcher split LLM configuration into up to three independent roles:
+`partex review` and `partex test` are model-free by default. Saved-run chat uses the reviewer model. Live sessions support up to three independent model roles.
 
 - **Analyst / reviewer model (`--model` / `-m`, plus optional `--gateway-route` / `-r`):** Drives investigation, tool calls, Monty `run_code` evidence correlation, and read-only chat. Accepts any Pydantic AI `provider:model` string or Pydantic AI Gateway route. Because runs live in `partex.db`, you can probe live with one model, review the saved run read-only with another (`--read-only`), or continue live testing with a different model (`--resume`).
 - **Web search model (`--search-model` / `-S`):** Optional and off by default. Backs only the `web_search` tool in an isolated zero-tool agent using provider-native search, so you can give an open-weights or Gateway-routed analyst access to live public reference lookups — or omit it for zero search egress.
@@ -216,10 +240,11 @@ uv run partex nmap sweep.xml sv.xml --out targets.txt
 | Write methods | `-M read\|write\|delete`, `-w METHOD`, `-W N` | `--allow-method METHOD`, `--max-writes N` (`test` / `agent`) | `read` = `GET`/`HEAD`/`OPTIONS` only (default); `write` adds `POST`/`PUT`/`PATCH`; `delete` adds `DELETE`. Every write waits for terminal approval; `--no-tui` / headless sessions deny all writes |
 | Model turn limit | `-L N` / `PARTEX_REQUEST_LIMIT` (default `40`) | `--request-limit N` (`agent` / `chat`, default `200`) | Caps model turns per prompt before pausing for the operator |
 | Reasoning effort | `-T LEVEL` / `PARTEX_THINKING` | `--thinking minimal\|low\|medium\|high\|xhigh\|max` (`agent`) | Controls tester model reasoning effort; lower values reduce latency and spend |
+| Plan Mode startup | `--plan` / `PARTEX_PLAN=1` | `--plan` (`agent`) | Start Pax in [Plan Mode](#plan-mode-and-startup-traffic) after the startup pass. Incompatible with the wrapper's `--read-only` and `--no-tui`. |
 | TLS verification | `-k` / `PARTEX_INSECURE=1` | `--insecure` (`test` / `agent`) | Accepts invalid target certs; recorded on run/evidence and announced on `/scope add` confirmations |
-| Local trace log | `--log-file PATH\|off` / `PARTEX_LOG_FILE` | `--log-file PATH\|off` | Written as mode-`0600` JSONL under `logs/` by default for `review`/`test`/`verify`/`chat`/`agent` |
+| Local trace log | `--log-file PATH\|off` / `PARTEX_LOG_FILE` | `--log-file PATH\|off` | Retains detailed model and tool context with registered credentials redacted. Treat as sensitive. Written as mode-`0600` JSONL under `logs/` by default for `review`/`test`/`verify`/`chat`/`agent` |
 | Remote Logfire | `--logfire` / `PARTEX_LOGFIRE=1` | `--logfire` | Opt-in remote span export (requires `LOGFIRE_TOKEN`); off by default |
-| Unscrubbed spans | `--logfire-content` / `PARTEX_LOGFIRE_CONTENT=1` | `--logfire-content` | Keeps model and tool content out of Logfire's default scrubber (use on non-sensitive targets only) |
+| Remote span content | `--logfire-content` / `PARTEX_LOGFIRE_CONTENT=1` | `--logfire-content` | Bypasses the default keyword scrubber for selected remote model and tool fields. Local JSONL redaction is independent. Use only for non-sensitive data. |
 
 ## Interactive operator commands & agent tools
 
@@ -230,12 +255,16 @@ Slash commands are intercepted by the Pax terminal host and never exposed to the
 | Command | Availability | What it does |
 | --- | --- | --- |
 | `/targets [host \| --all \| --findings]` | `agent`, `chat`, standalone Pax | Deterministic, secret-redacted rollup of discovered targets, paths, banners, findings, and coverage gaps across the current run or saved runs. Usable standalone in Pax via `partex.agent_adapter.targets_plugin:TargetsPlugin`. |
+| `/status [run_id \| --all]` | `agent`, `chat`, standalone Pax | Summarizes checks, skills and coverage gaps. Use `--all` for the full list. |
+| `/journey [run_id \| --all]` | `agent`, `chat`, standalone Pax | Shows the recorded timeline. Use `--all` to include unchanged discovery passes and untruncated steps. |
 | `/scope` | `agent` | Shows the current scope and engagement limits. |
 | `/scope add <host[:port]\|url>` | `agent` | Stages a scope extension (and announces `-k` insecure TLS status if active); takes effect only after `/scope confirm`. |
 | `/scope nmap <scan.xml>` | `agent` | Stages an `nmap -oX` import batch; `/scope confirm` applies it atomically and records the scan path and SHA-256 hash. |
 | `/method [read \| write [N] \| delete [N] \| budget N]` | `agent` | Shows the method policy, or stages new allowed methods and write budget; takes effect only after `/method confirm`. Each write still needs approval. |
 | `/cred [set NAME \| list \| clear NAME]` | `agent` | Holds a credential in memory, typed at a hidden prompt. The agent uses it as `{{cred:NAME}}`; every such request waits for approval. `partex.sh` also loads exported `PARTEX_CRED_*` variables. |
+| `/cred otp [NAME]` | `agent` | Enter a single-use code at the hidden prompt. The default name is `PARTEX_CRED_OTP`. Keep the value out of chat and the command line. |
 | `/budget [N \| +N \| unlimited]` | `agent` | Shows the request budget, or stages a new `max_requests`; takes effect only after `/budget confirm`. Requests already used still count. The last confirmed ceiling also limits later `partex verify` replays of the run. |
+| `/plan [on\|off\|status]` or Shift+Tab | `agent` | Inspect or toggle [Plan Mode](#plan-mode-and-startup-traffic). The guard applies to new tool calls immediately. |
 | `/report [path]` | `agent` | Writes a secret-redacted Markdown report of the active run to disk. |
 | `/secrets [path]` | `agent` | Writes captured secret values to a mode-`0600` file on disk without echoing them to chat. |
 
@@ -244,10 +273,11 @@ Slash commands are intercepted by the Pax terminal host and never exposed to the
 | Tools | What they do |
 | --- | --- |
 | `list_runs`, `list_findings`, `get_finding`, `list_evidence`, `lookup_evidence`, `list_coverage` | Inspect saved runs, findings, redacted evidence, and check coverage. Inside `partex agent`, these run inside the Monty `run_code` sandbox. |
+| `list_seed_surface` | Inspect imported routes and their live observation status inside `run_code`. See [imported evidence](#imported-evidence-and-live-sessions). |
 | `http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check` | Send scoped requests (individually or as a concurrent batch with per-item audit), download in-scope assets, discover JS bundles, and execute installed checks. Non-safe methods require `scope.allowed_methods`, `scope.max_write_requests`, and interactive terminal approval. |
 | `run_code`, `save_report` | Analyze evidence and read-only `/artifacts` downloads inside the Monty sandbox, or persist a Markdown report from the live session. |
 | `list_research`, `lookup_research` | Inspect web research saved by `web_search` for the current run or a chosen run. |
-| `list_reports`, `read_report` | Retrieve Markdown reports saved by `save_report` for the current run or the live session's `--from` run. |
+| `list_reports`, `read_report` | Retrieve Markdown reports saved by `save_report` for the current run or an attached previous or bundle run. |
 | `load_capability` | Load a skill playbook from the deferred capability catalog on demand. |
 | `web_search` | Optional (`--search-model` / `-S`). Queries public references via an isolated zero-tool `anthropic:`, `google:`, `google-cloud:`, or `openai:` agent. |
 
@@ -260,8 +290,9 @@ Run `uv run partex --help` or `uv run partex <command> --help` for full options:
 | `partex review <bundle>` | Offline, model-free | Run deterministic passive checks (`--checks` or `--all`) over an offline bundle |
 | `partex test <engagement>` | Live, model-free | Run baseline/active/passive checks against an authorized target (`--authorized` required) |
 | `partex verify <run-id> <finding-id>` | Live, model-free | Replay a finding's verification recipe to test reproducibility (`--authorized` required) |
+| `partex confirm-ssrf` | Offline, model-free | Record operator confirmation of a saved lead against independent log evidence |
 | `partex agent <engagement>` | Live, interactive TUI | Open a scoped Pax live testing session (`--authorized` and `--model` required) |
-| `partex chat <run-id>` | Offline, interactive TUI | Open a read-only Pax reviewer over a saved run (`--model` required) |
+| `partex chat <run-id>` | Model provider only | Open a read-only Pax reviewer over a saved run (`--model` required) |
 | `partex runs` | Offline | List runs stored in the database (`--json` supported) |
 | `partex show <run-id>` | Offline | Export or display a saved run (`--format text\|json`, `--include-secrets`, `--out`) |
 | `partex report` | Offline | Cross-run rollup of findings, model spend, and tool calls |

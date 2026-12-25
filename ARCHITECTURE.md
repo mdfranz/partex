@@ -50,7 +50,7 @@ flowchart LR
 | Verification | `verify` | scoped replay | none |
 | Live agent session | `agent` | scoped, operator-directed | required |
 | Saved-run review | `chat` | none | required |
-| Offline utilities | `runs`, `show`, `report`, `reports`, `checks`, `import-har`, `export-bundle`, `nmap`, `sandboxes` | none | none |
+| Offline utilities | `confirm-ssrf`, `runs`, `show`, `report`, `reports`, `checks`, `import-har`, `export-bundle`, `nmap`, `sandboxes` | none | none |
 
 See [USAGE.md](USAGE.md) for flags and operator behaviour.
 
@@ -137,27 +137,38 @@ Both return drafts, which the engine validates, assigns IDs and stores. A check 
 Built-in checks are registered in `pyproject.toml`; `uv run partex checks` lists them with their skills. The
 [README](README.md#skills-and-checks) has the catalog.
 
+With `agent --bundle`, passive checks run on the imported capture in a separate run before the live session.
+The tester can compare those results with an earlier run and the current session through
+[read-tool selectors](USAGE.md#imported-evidence-and-live-sessions). Only the current run's artifact directory is mounted in Monty.
+
 ## Agent layer
 
 | Agent | Used by | Can do |
 | --- | --- | --- |
 | Tester | `agent` | Read tools, scoped requests and downloads, checks, saved reports, and sandboxed `run_code` |
-| Reviewer | `chat` | Read-only tools over one saved run |
+| Reviewer | `chat` | Read-only tools for the selected run and related evidence |
 | Search (optional) | `web_search` | Provider-native web search only: no host tools, database or target access |
 | Decision (optional) | decision role | Closed-set questions with no tools |
 
 Inside `run_code` (Monty), only the read tools can be called. Anything that can reach the target stays a direct tool
 call, so scope, budget, approval and audit always apply.
 
+Pax handles `/status` and `/journey` locally in both sessions. In a live session, [Plan Mode](USAGE.md#plan-mode-and-startup-traffic)
+restricts agent tools after the startup pass. Approving a plan leaves the per-request approval gate in place.
+
 ## Secrets
 
 Engagements name credential environment variables, never values. Values are held in memory, seeded from those
-variables or typed with `/cred set`. The model sees only names and uses `{{cred:NAME}}` in `http_request`.
+variables or typed with `/cred set` or `/cred otp`. The model sees only credential names and uses `{{cred:NAME}}` in `http_request`.
 After the operator approves that request, `target.py` substitutes the credential value at send time.
 
 Every client redacts the engagement's credentials as it captures: from URLs (scheme, host and port stay as written),
 response headers and response bodies. Other sensitive values, such as credential request headers and `Set-Cookie`,
 are listed in `secret_fields`, which exports and model-facing tool results redact by default.
+
+The live `http_request` result can show target-issued `X-Auth-Token`, `X-CSRF-Token` and `X-XSRF-Token` values.
+Evidence readback and default exports redact those headers. The client also scrubs registered credential
+values echoed by the target.
 
 **Treat the database as sensitive.** It still holds secrets in cleartext, including session cookies and tokens the
 target issues. Matching covers a credential as written, percent-encoded or JSON-escaped, not other transformations,

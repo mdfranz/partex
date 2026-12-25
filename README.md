@@ -2,7 +2,7 @@
 
 Partex is a local, terminal-native, evidence-first web and API security testing workbench in Python 3.14, built on the Pydantic AI stack with Pax TUI as the primary operator interface.
 
-Operators can run interactive AI investigation sessions for live testing or read-only review backed by sandboxed Python analysis via Pydantic Monty and deferred Markdown skill playbooks; review captured traffic, HAR exports, and OpenAPI specifications offline with deterministic, model-free checks; probe authorized targets through code-enforced scope gates, rate budgets, and interactive write approvals; and replay verification recipes to confirm findings with captured request/response evidence.
+Use deterministic checks to review captured traffic, HAR exports and OpenAPI specifications offline. Open a saved run in read-only chat or start a live session with sandboxed Python analysis through Monty. Live requests pass through scope checks, rate limits and write approvals. Replayable verification connects findings to captured evidence.
 
 Target lists can be imported from a list of authorized URLs or an external Nmap XML scan, or managed mid-session via operator-only slash commands. Every captured artifact, finding, verification trace, and token usage record is persisted in an auditable local SQLite engagement database with automatic secret redaction, provider-agnostic model routing with an optional isolated search model, and local JSONL or opt-in remote tracing using Pydantic Logfire.
 
@@ -63,13 +63,17 @@ The [Pydantic](https://github.com/pydantic/pydantic) ecosystem provides the type
 - **Pax ([`pydantic-ai-pax`](https://pypi.org/project/pydantic-ai-pax/)):** Gives operators a fast, terminal-native interface where sensitive controls—scope, targets, secrets, and reporting—remain strictly out of the model's reach.
 - **Pydantic AI Harness ([`pydantic-ai-harness`](https://pypi.org/project/pydantic-ai-harness/)):** Prevents runaway probing loops and enforces human-in-the-loop approval for state-changing actions, independent of whichever model is running.
 - **Pydantic AI ([`pydantic-ai-slim`](https://pypi.org/project/pydantic-ai-slim/)):** Keeps investigation provider-agnostic and prompt-injection-resilient, quarantining untrusted target responses and isolating external web search so the model cannot bypass engagement boundaries.
-- **Monty ([`pydantic-monty`](https://pypi.org/project/pydantic-monty/)):** Lets the AI write and run Python to correlate large captures and artifacts without risking host compromise, credential exposure, or unintended network egress.
-- **Logfire ([`logfire`](https://pypi.org/project/logfire/)):** Delivers trace observability and auditability across agent reasoning and outbound probes while ensuring engagement credentials never leak into telemetry.
+- **Monty ([`pydantic-monty`](https://pypi.org/project/pydantic-monty/)):** Runs Python analysis over read tools and the current session’s read-only artifacts without granting network or shell access.
+- **Logfire ([`logfire`](https://pypi.org/project/logfire/)):** Records model and request diagnostics. Local JSONL retains detailed context with registered credentials redacted. Remote export is opt-in.
 - **Pydantic ([`pydantic`](https://pypi.org/project/pydantic/)):** Ensures every evidence record, scope rule, and finding is a strict, auditable contract—so malformed target output or schema drift can never silently corrupt the engagement record.
 
-## Multi-model control: analyst vs. search models
+### Reviewing a session
 
-`partex` separates model configuration into two independent roles:
+Use `/status` to see outstanding checks and coverage gaps, and `/journey` to inspect recorded actions. Both work in live sessions and saved-run chat. An [imported capture](USAGE.md#imported-evidence-and-live-sessions) gets its own passive review so you can distinguish earlier evidence from live observations. [Plan Mode](USAGE.md#plan-mode-and-startup-traffic) lets you review the agent's proposed work after the initial target pass.
+
+## Analyst, search and decision models
+
+The live session uses an analyst model and can configure search and decision models separately. Saved-run chat needs only the reviewer model.
 
 - **Provider-agnostic analyst & reviewer:** Supports direct frontier providers, open-weights models, OpenRouter, and Pydantic AI Gateway routes. Because the local SQLite database is the durable engagement record rather than a vendor-hosted thread, you can **switch models across phases of the same assessment**—run deterministic checks model-free, probe live with a fast or open-weights model, and re-examine any saved run read-only with a heavier reasoning model.
 - **Why `partex` decouples the analyst model from the search model:**
@@ -79,8 +83,9 @@ The [Pydantic](https://github.com/pydantic/pydantic) ecosystem provides the type
 
 | Role | Supported providers | Capabilities & access | Granular controls |
 | --- | --- | --- | --- |
-| **Analyst / Reviewer** (`partex agent`, `partex chat`) | Any Pydantic AI `provider:model` (`anthropic:`, `openai:`, `google:`, `google-cloud:`, `openrouter:`, …) or Pydantic AI Gateway route | Scoped live tools, Monty `run_code` sandbox, deferred skills, read-only DB views | `--thinking` / `-T`, `--request-limit` / `-L`, `PARTEX_GOOGLE_SAFETY_SETTINGS`, `DetectLoops`, `llm_usage` tracking |
+| **Analyst / Reviewer** (`partex agent`, `partex chat`) | Any Pydantic AI `provider:model` (`anthropic:`, `openai:`, `google:`, `google-cloud:`, `openrouter:`, …) or Pydantic AI Gateway route | Live tester with scoped tools and Monty, or saved-run reviewer with direct reads. Both support deferred skills. | `--thinking` / `-T`, `--request-limit` / `-L`, `PARTEX_GOOGLE_SAFETY_SETTINGS`, `DetectLoops`, `llm_usage` tracking |
 | **Web Search** (optional, off by default) | Native server-side search only: `anthropic:`, `google:`, `google-cloud:` (Vertex ADC), `openai:` (Responses API); never Gateway | Isolated one-shot `Agent` with `WebSearch(local=None)` only — zero tools, DB, target client, or filesystem | Query egress validation (no secrets/URLs/`ev_`/`fn_` IDs, 200-char max), 20 calls/session, 20 sources/query, Anthropic `direct`-only + `max_uses=3`, results persisted to `web_research` |
+| **Decision** (optional, off by default) | `google-decisions:`, `openai-decisions:` or uncalibrated `anthropic:` | Chooses among fixed options using bounded excerpts and no tools | `--decision-model` / `-D` selects a model. Features opt in separately. |
 
 Tester and reviewer sessions have a four-minute limit per model request, including streaming and provider retries. If a model request times out, Pax reports the failure and the operator can enter another prompt. The limit has no CLI setting.
 
@@ -105,8 +110,10 @@ This split lets baseline coverage run completely deterministically and model-fre
 | [`server-error`](skills/server-error/SKILL.md) | passive | [`server-error`](src/partex/checks/server_error.py) | Unhandled HTTP 5xx responses and debug-page disclosure already present in captured evidence | none |
 | [`privacy-review`](skills/privacy-review/SKILL.md) | passive | [`privacy-signals`](src/partex/checks/privacy_signals.py) | Third-party tracker, analytics, session-replay, error-monitoring, ad, chat, and CAPTCHA SDKs and consent-management signals (static signals, not legal conclusions) | [tracker signatures](skills/privacy-review/reference/tracker-signatures.md), [research notes](docs/skills/privacy-review.md) |
 | [`authorization-testing`](skills/authorization-testing/SKILL.md) | active and passive | [`authz-boundary`](src/partex/checks/authorization.py) | Broken object-level and function-level authorization (BOLA, IDOR, BFLA) by replaying operations across two engagement roles | [role-pair probing](skills/authorization-testing/reference/role-pair-probing.md), [research notes](docs/skills/authorization-testing.md) |
+| [`open-redirect`](skills/open-redirect/SKILL.md) | active, opt-in | [`open-redirect`](src/partex/checks/open_redirect.py) | Evaluates redirect responses without following the destination | [research notes](docs/skills/open-redirect.md) |
+| [`ssrf`](skills/ssrf/SKILL.md) | active, opt-in | [`ssrf-lead`](src/partex/checks/ssrf.py) | Records leads separately from findings confirmed with independent evidence | [research notes](docs/skills/ssrf.md) |
 | [`auth-session-controls`](skills/auth-session-controls/SKILL.md) | passive and active | Not yet registered | Session cookie configuration and token lifecycle weaknesses (`session-cookie-config`, `token-weakness` staged; left out of catalog until installed) | [session and token checks](skills/auth-session-controls/reference/session-and-token-checks.md), [research notes](docs/skills/auth-session-controls.md) |
-| [`login-flow-discovery`](skills/login-flow-discovery/SKILL.md) | active | No check (playbook only) | Tracing a multi-step, SSO, or 2FA login from client code, carrying the session, and verifying it with one request | none |
+| [`login-flow-discovery`](skills/login-flow-discovery/SKILL.md) | active | No check (playbook only) | Tracing a multi-step, SSO, or 2FA login from client code, carrying the session, and verifying it with one request | [research notes](docs/skills/login-flow-discovery.md) |
 | [`graphql`](skills/graphql/SKILL.md) | passive and active | No check (playbook only) | GraphQL introspection, field suggestions, federation subgraphs, CSRF, per-field/nested-edge/mutation authorization, and batching/alias/depth limits | [graphql probing](skills/graphql/reference/graphql-probing.md), [research notes](docs/skills/graphql.md) |
 | [`regression-verify`](skills/regression-verify/SKILL.md) | passive and active | No check (playbook only) | Re-verifying earlier findings against a changed target and re-reviewing exported bundles for regression drift between runs | [drift classes](skills/regression-verify/reference/drift-classes.md), [prioritization](skills/regression-verify/reference/prioritization.md) |
 
@@ -118,6 +125,9 @@ This split lets baseline coverage run completely deterministically and model-fre
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Short map of the code as built: components, boundaries, run lifecycle, agent layer, and persistence |
 | [PLAN.md](PLAN.md) | Canonical architecture, data contracts, scope & approval rules, validation gates, and milestone status (§15) |
 | [RUNTIME.md](RUNTIME.md) | Execution boundaries, Monty Code Mode isolation, web search isolation, and planned M7 browser capture runtime |
+| [PYDANTIC.md](PYDANTIC.md) | Pax plugins, model roles, Harness capabilities, Monty and tracing |
+| [Agent architecture review](docs/agent-architecture-review.md) | December 25 design review and proposals for future agent work |
+| [Redaction review](docs/redaction-review.md) | December 24 analysis of data exposure and proposed protections |
 | [DEPS.md](DEPS.md) | Dependency policy, locked stack decisions, `tree-sitter`/`referencing`/`httpx2`, and browser automation strategy |
 | [LINEAGE.md](LINEAGE.md) | Project evolution log across merged PRs, technical decisions, and cross-cutting concerns addressed |
 | [CLAUDE.md](CLAUDE.md) / [AGENTS.md](AGENTS.md) | Multi-agent repo conventions, `uv` rules, and non-negotiable architectural invariants |
