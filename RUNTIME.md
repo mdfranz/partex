@@ -28,7 +28,7 @@ Installed Python checks loaded through `partex.checks` entry points are trusted 
 
 `partex chat <run-id>` and `partex agent <engagement>` run over Pax with `CHAT_SETTINGS` (`model=None`, `code_mode=False`, `speculative_code_mode=False`, `session_namer=False`). Pax's workspace Code Mode, `coder`, and saved or drop-in user plugins stay disabled, and both commands enforce a per-prompt turn cap (`DEFAULT_REQUEST_LIMIT = 200`, overridable via `--request-limit`).
 
-Both sessions register `partex_targets` and `partex_status`. Pax handles `/targets`, `/status` and `/journey` locally. Each interactive model request has a four-minute deadline, including streaming and retries.
+Both sessions register `partex_targets`, `partex_status` and `partex_research`. Pax handles `/targets`, `/status`, `/journey` and `/research` locally. Each interactive model request has a four-minute deadline, including streaming and retries.
 
 - **Saved-run chat** opens SQLite read-only through `RunReader` and calls the eleven reviewer tools directly. Pax stores its settings and history beside the database in `<db>.clai2/`.
 - **Live testing** adds `partex_scope` and `partex_plan_mode`, attaches `DetectLoops` and uses a temporary settings directory. The engine can run the initial target pass and check a search provider before Pax opens. During [Plan Mode](USAGE.md#plan-mode-and-startup-traffic), the tester blocks new target requests, downloads, checks, report writes and searches. Planning does not confer write permission.

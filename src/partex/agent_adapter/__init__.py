@@ -49,6 +49,7 @@ from .plan_mode import (
     PlanModeControl,
     current_plan_mode,
 )
+from .research_plugin import RESEARCH_PLUGIN_FACTORY, RESEARCH_PLUGIN_ID, ResearchControl, current_research
 from .reviewer import BRIEFING_PROMPT, build_reviewer_agent
 from .scope_plugin import SCOPE_PLUGIN_FACTORY, SCOPE_PLUGIN_ID, ScopeControl, current_control
 from .search import WebSearcher, build_search_agent, verify_search_model
@@ -204,6 +205,7 @@ async def run_chat(
             status_control = StatusControl.for_reader(reader, run_id, offered_skills=_offered_skill_names(skills))
             token = current_targets.set(targets_control)
             status_token = current_status.set(status_control)
+            research_token = current_research.set(ResearchControl.for_reader(reader, run_id))
             try:
                 await chat(
                     agent,
@@ -213,12 +215,14 @@ async def run_chat(
                     builtin_plugins=(
                         PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),
                         PluginSettings(id=STATUS_PLUGIN_ID, factory=STATUS_PLUGIN_FACTORY),
+                        PluginSettings(id=RESEARCH_PLUGIN_ID, factory=RESEARCH_PLUGIN_FACTORY),
                     ),
                     console=console,
                     settings=CHAT_SETTINGS,
                     usage_limits=UsageLimits(request_limit=request_limit),
                 )
             finally:
+                current_research.reset(research_token)
                 current_status.reset(status_token)
                 current_targets.reset(token)
 
@@ -403,6 +407,7 @@ async def run_agent(
                         offered_skills=_offered_skill_names(skills),
                     )
                 )
+                research_token = current_research.set(ResearchControl.for_session(session))
                 plan_token = current_plan_mode.set(plan_control)
                 try:
                     await chat(
@@ -414,6 +419,7 @@ async def run_agent(
                             PluginSettings(id=SCOPE_PLUGIN_ID, factory=SCOPE_PLUGIN_FACTORY),
                             PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),
                             PluginSettings(id=STATUS_PLUGIN_ID, factory=STATUS_PLUGIN_FACTORY),
+                            PluginSettings(id=RESEARCH_PLUGIN_ID, factory=RESEARCH_PLUGIN_FACTORY),
                             PluginSettings(id=PLAN_MODE_PLUGIN_ID, factory=PLAN_MODE_PLUGIN_FACTORY),
                         ),
                         console=console,
@@ -422,6 +428,7 @@ async def run_agent(
                     )
                 finally:
                     current_plan_mode.reset(plan_token)
+                    current_research.reset(research_token)
                     current_status.reset(status_token)
                     current_targets.reset(targets_token)
                     current_control.reset(scope_token)
