@@ -20,7 +20,7 @@ and composes with:
 """
 
 import inspect
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,7 +28,7 @@ from typing import Any
 
 from anyio import to_thread
 from pydantic_ai import AgentStreamEvent, RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, on_event
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.exceptions import ApprovalRequired, SkipToolExecution
 from pydantic_ai.messages import InstructionPart, ToolCallPart
 from pydantic_ai.tools import ToolDefinition, ToolDenied
@@ -477,10 +477,15 @@ class _PlanTaskAudit(AbstractCapability[Any]):
 
     control: PlanModeControl
 
-    @on_event(PlanCreatedEvent, PlanUpdatedEvent, PlanDeletedEvent)
-    async def _record_task(
-        self, ctx: RunContext[Any], event: PlanCreatedEvent | PlanUpdatedEvent | PlanDeletedEvent
-    ) -> None:
+    async def wrap_run_event_stream(
+        self, ctx: RunContext[Any], *, stream: AsyncIterable[AgentStreamEvent]
+    ) -> AsyncIterator[AgentStreamEvent]:
+        async for event in stream:
+            if isinstance(event, (PlanCreatedEvent, PlanUpdatedEvent, PlanDeletedEvent)):
+                await self._record_task(event)
+            yield event
+
+    async def _record_task(self, event: PlanCreatedEvent | PlanUpdatedEvent | PlanDeletedEvent) -> None:
         session = self.control.session
         item = event.item
         secrets = session_secrets(session)

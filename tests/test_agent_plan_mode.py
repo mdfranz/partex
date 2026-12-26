@@ -4,14 +4,14 @@ import importlib.util
 import io
 import json
 import subprocess
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 import anyio
 import pytest
-from pydantic_ai import Agent
+from pydantic_ai import Agent, AgentStreamEvent, RunContext
 from pydantic_ai.exceptions import ApprovalRequired, SkipToolExecution
 from pydantic_ai.messages import (
     InstructionPart,
@@ -32,7 +32,7 @@ from pydantic_ai_harness.plan_mode import (
     PlanMode,
     PlanModeGuard,
 )
-from pydantic_ai_harness.planning import Planning, SqlitePlanStore
+from pydantic_ai_harness.planning import PlanCreatedEvent, Planning, SqlitePlanStore
 from pydantic_ai_pax.builtin_plugins.planning import PlanPanels
 from pydantic_ai_pax.commands import Command, Commands
 from pydantic_ai_pax.config.project_settings import ProjectSettings
@@ -974,8 +974,22 @@ async def test_plan_tasks_remain_in_journey_after_the_plan_database_is_removed(t
                     [('write_plan', {'items': []})],
                 ]
             )
-            agent = Agent(model, capabilities=plugin.get_capabilities())
-            await agent.run('Maintain a fictional task list', conversation_id=host.conversation.conversation_id)
+            assert model.stream_function is not None
+            agent = Agent(FunctionModel(stream_function=model.stream_function))
+            created_events: list[PlanCreatedEvent] = []
+
+            async def observe(_ctx: RunContext[object], events: AsyncIterable[AgentStreamEvent]) -> None:
+                async for event in events:
+                    if isinstance(event, PlanCreatedEvent):
+                        created_events.append(event)
+
+            await agent.run(
+                'Maintain a fictional task list',
+                conversation_id=host.conversation.conversation_id,
+                capabilities=plugin.get_capabilities(),
+                event_stream_handler=observe,
+            )
+            assert len(created_events) == 2
             assert plan_db.exists()
 
             rows = [row for row in await store.tool_calls(run_id) if row.tool == 'plan_task']
