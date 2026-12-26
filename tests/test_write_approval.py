@@ -291,8 +291,12 @@ async def test_the_write_budget_is_checked_before_asking_and_enforced_at_send(
 ) -> None:
     operator = FakeOperator(Decision('approve', 'operator'), Decision('approve', 'operator'))
     scope = {**WRITES, 'max_write_requests': 1}
+    second_order = (
+        'http_request',
+        {'method': 'POST', 'path': '/api/orders', 'headers': JSON, 'body': '{"sku": "B-2"}'},
+    )
     async with live_session(_engagement_dir(tmp_path, target_server, **scope), tmp_store, authorized=True) as session:
-        sent, refused = await _drive(session, tmp_store, WriteGate(ask=operator), [POST_ORDER, POST_ORDER])
+        sent, refused = await _drive(session, tmp_store, WriteGate(ask=operator), [POST_ORDER, second_order])
         run_id = session.run_id
     assert sent.outcome != 'failed'
     assert refused.outcome == 'failed' and 'max_write_requests' in str(refused.content)
@@ -762,17 +766,28 @@ async def test_every_request_with_a_credential_is_approved_one_at_a_time(
     operator = FakeOperator(*[Decision('approve_session', 'operator')] * 4)
     log = tmp_path / 'trace.jsonl'
     configure_telemetry(log_path=log, remote=False, service_version='test')
+    login_2 = (
+        'http_request',
+        {
+            'method': 'POST',
+            'path': '/api/orders',
+            'headers': {'Content-Type': 'application/json'},
+            'body': '{"password": "{{cred:PARTEX_CRED_PW}}", "n": 2}',
+        },
+    )
+    read_2 = ('http_request', {'method': 'GET', 'path': '/api/x?t={{cred:PARTEX_CRED_PW}}&n=2'})
     async with live_session(_cred_dir(tmp_path, target_server), tmp_store, authorized=True) as session:
-        returns = await _drive(
-            session, tmp_store, WriteGate(ask=operator), [LOGIN, LOGIN, READ_WITH_TOKEN, READ_WITH_TOKEN]
-        )
+        returns = await _drive(session, tmp_store, WriteGate(ask=operator), [LOGIN, login_2, READ_WITH_TOKEN, read_2])
         run_id = session.run_id
     assert [r.outcome for r in returns] == ['success'] * 4
     assert [a.credentials for a in operator.asked] == [('PARTEX_CRED_PW (body)',)] * 2 + [
         ('PARTEX_CRED_PW (query)',)
     ] * 2
     # The target got the value; nothing the model, operator, audit trail or trace log sees holds it.
-    assert [w['body'] for w in _writes(target_server)] == [f'{{"password": "{_SECRET}"}}'] * 2
+    assert [w['body'] for w in _writes(target_server)] == [
+        f'{{"password": "{_SECRET}"}}',
+        f'{{"password": "{_SECRET}", "n": 2}}',
+    ]
     assert any(_SECRET in r['path'] for r in target_server.requests)
     audits = await tmp_store.tool_calls(run_id)
     seen = [str(r.content) for r in returns] + [a.describe() for a in operator.asked]

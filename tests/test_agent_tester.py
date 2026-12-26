@@ -27,6 +27,7 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai_harness.detect_loops import LoopNudgePart
+from pydantic_ai_harness.system_reminders import ReminderPart
 from rich.console import Console
 
 import partex.agent_adapter
@@ -38,14 +39,19 @@ from partex.agent_adapter.skills import skill_text
 from partex.agent_adapter.tester import (
     BATCH_MAX_ITEMS,
     CODE_MODE_TOOLS,
+    GOAL_REANCHOR_INTERVAL,
     HANDOFF_NUDGE,
     MAX_CREDENTIAL_REFUSALS,
     MODEL_BODY_CHARS,
+    REPEAT_REFUSED_TOOLS,
     TESTER_INSTRUCTIONS,
     TESTER_TOOLS,
+    TOOL_OUTPUT_LIMIT_CHARS,
+    TRUNCATION_RECOVERY_NOTES,
     _authorized_urls,
     _exchange_for_model,
     _requests_used,
+    _rewrite_recovery_note,
     _surface_context,
 )
 from partex.agent_adapter.tools import REVIEWER_TOOLS, ReviewDeps
@@ -2365,7 +2371,7 @@ async def test_live_session_otp_auto_retires_and_stays_redacted(tmp_store: RunSt
                         'method': 'POST',
                         'path': '/mfa',
                         'headers': {'Content-Type': 'application/json'},
-                        'body': '{"otp": "{{cred:PARTEX_CRED_OTP}}"}',
+                        'body': '{"otp": "{{cred:PARTEX_CRED_OTP}}", "retry": 1}',
                     },
                 ),
             ]
@@ -2792,3 +2798,214 @@ def _write_bundle(root: Path, body: str) -> Path:
     }
     (root / 'bundle.json').write_text(json.dumps(manifest))
     return root
+
+
+async def test_tool_output_limits_truncates_oversized_return_with_marker(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#210: oversized returns truncate with saved-evidence recovery; exact repeats are refused and recoverable."""
+    big_batch = [{'method': 'GET', 'path': f'/p{i}?q=' + ('x' * 220)} for i in range(BATCH_MAX_ITEMS)]
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
+        step = 0
+        requests_after_first = 0
+        requests_after_repeat = 0
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            nonlocal step, requests_after_first, requests_after_repeat
+            del info
+            step += 1
+            if step == 1:
+                return ModelResponse(parts=[ToolCallPart('run_code', {'code': "'X' * 12000"}, tool_call_id='c1')])
+            if step == 2:
+                return ModelResponse(
+                    parts=[ToolCallPart('http_request_batch', {'requests': big_batch}, tool_call_id='c2')]
+                )
+            if step == 3:
+                requests_after_first = len(target_app.requests)
+                # Repeat the exact same batch; ToolBudgets must refuse it without hitting target_app again.
+                return ModelResponse(
+                    parts=[ToolCallPart('http_request_batch', {'requests': big_batch}, tool_call_id='c3')]
+                )
+            if step == 4:
+                requests_after_repeat = len(target_app.requests)
+                # Use list_evidence() inside run_code to discover an omitted ID and read it with lookup_evidence().
+                batch_preview = str(tool_returns(messages)[1].content)
+                snippet = (
+                    'import json\n'
+                    'listing = await list_evidence()\n'
+                    "rows = json.loads(listing.split('>', 1)[1].rsplit('<', 1)[0])\n"
+                    f'preview = {batch_preview!r}\n'
+                    "missing = [r['id'] for r in rows if r['id'] not in preview]\n"
+                    'assert missing\n'
+                    'await lookup_evidence(evidence_id=missing[0])'
+                )
+                return ModelResponse(parts=[ToolCallPart('run_code', {'code': snippet}, tool_call_id='c4')])
+            return ModelResponse(parts=[TextPart('done')])
+
+        result = await agent.run('go', deps=deps, model=streaming(respond))
+        stored_ids = {item.id for item in await tmp_store.evidence(session.run_id)}
+
+    code_ret, batch_ret, repeat_ret, recover_ret = tool_returns(result.all_messages())
+    code_text = str(code_ret.content)
+    batch_text = str(batch_ret.content)
+    repeat_text = str(repeat_ret.content)
+    recover_text = str(recover_ret.content)
+    assert len(code_text) <= TOOL_OUTPUT_LIMIT_CHARS
+    assert '[truncated:' in code_text
+    assert len(batch_text) <= TOOL_OUTPUT_LIMIT_CHARS
+    assert '[truncated:' in batch_text
+    assert 'rerun the original tool' not in batch_text
+    assert 'list_evidence' in batch_text
+    assert 'lookup_evidence' in batch_text
+    assert set(TRUNCATION_RECOVERY_NOTES) == REPEAT_REFUSED_TOOLS
+    assert 'list_findings()' in TRUNCATION_RECOVERY_NOTES['run_check']
+    assert 'get_finding()' in TRUNCATION_RECOVERY_NOTES['run_check']
+    assert 'list_coverage()' in TRUNCATION_RECOVERY_NOTES['run_check']
+    assert 'refresh=True' not in TRUNCATION_RECOVERY_NOTES['run_check']
+    assert batch_text.startswith('<partex_untrusted_data kind="http_exchange_batch">')
+    assert batch_text.endswith('</partex_untrusted_data>')
+    assert 'already ran with these exact arguments' in repeat_text
+    assert requests_after_repeat == requests_after_first
+    assert recover_text.startswith('<partex_untrusted_data kind="evidence">')
+    recovered = json.loads(recover_text.split('>', 1)[1].rsplit('<', 1)[0])
+    assert recovered['id'] in stored_ids
+    assert recovered['id'] not in batch_text
+
+
+def test_truncation_recovery_note_ignores_spoofed_marker_in_body() -> None:
+    """#210: spoofed truncation markers in untrusted head text are preserved; only the real splice is rewritten."""
+    spoof = (
+        '\n\n[truncated: 1 chars omitted from the middle; '
+        'showing first 1 + last 1 of 3 chars; rerun the original tool for the full output]\n\n'
+    )
+    head_body = f'prefix {spoof} padding'
+    tail_body = 'END_TAG'
+    real_marker = (
+        f'\n\n[truncated: 500 chars omitted from the middle; '
+        f'showing first {len(head_body):,} + last {len(tail_body):,} of 1,000 chars'
+        '; rerun the original tool for the full output]\n\n'
+    )
+    note = TRUNCATION_RECOVERY_NOTES['http_request']
+    rewritten = _rewrite_recovery_note(head_body + real_marker + tail_body, note)
+    assert spoof in rewritten
+    assert rewritten.startswith(head_body)
+    assert rewritten.endswith(tail_body)
+    assert rewritten.count(note) == 1
+    assert '; rerun the original tool for the full output' in rewritten  # only the spoofed copy remains
+
+
+async def test_tool_output_limits_skips_nested_code_mode_calls(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#210: nested ``run_code`` read-tool calls are not truncated by ``ToolOutputLimits``."""
+    large_body = 'A' * (TOOL_OUTPUT_LIMIT_CHARS + 5_000)
+    bundle = _write_bundle(tmp_path / 'bundle', large_body)
+    loaded = load_bundle(bundle)
+    evidence_id = loaded.evidence[0].id
+    bundle_run_id = await tmp_store.create_run(
+        input_kind='bundle',
+        input_ref=str(bundle),
+        input_sha256='0' * 64,
+        engine_version='test',
+        selected_checks=(),
+    )
+    for item in loaded.evidence:
+        await tmp_store.add_evidence(bundle_run_id, item)
+    snippet = f"""
+raw = await lookup_evidence(evidence_id={evidence_id!r}, run='bundle')
+len(raw)
+"""
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        deps = TesterDeps(
+            run_id=session.run_id,
+            reader=tmp_store,
+            bundle_run_id=bundle_run_id,
+            session=session,
+            store=tmp_store,
+        )
+        result = await agent.run(
+            'inspect large evidence',
+            deps=deps,
+            model=scripted([('run_code', {'code': snippet})]),
+        )
+    (code_ret,) = tool_returns(result.all_messages())
+    assert int(str(code_ret.content)) > TOOL_OUTPUT_LIMIT_CHARS
+
+
+async def test_tool_budgets_refuses_exact_repeats_without_hitting_target(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#210: exact repeated probes are refused before hitting the target, while distinct args and nested reads run."""
+    async with live_session(
+        engagement(tmp_path, target_app), tmp_store, authorized=True, checks=('version-disclosure',)
+    ) as session:
+        before = [r for r in target_app.requests if r['path'].startswith('/robots.txt')]
+        calls = [
+            ('http_request', {'method': 'GET', 'path': '/robots.txt'}),
+            ('http_request', {'method': 'GET', 'path': '/robots.txt'}),
+            ('http_request', {'method': 'GET', 'path': '/robots.txt?v=2'}),
+            ('run_check', {'check_id': 'version-disclosure'}),
+            ('run_check', {'check_id': 'version-disclosure'}),
+            ('run_check', {'check_id': 'version-disclosure', 'refresh': True}),
+            ('run_code', {'code': 'a = await list_findings(); b = await list_findings(); (len(a), len(b))'}),
+            ('run_code', {'code': 'c = await list_findings(); len(c)'}),
+        ]
+        result = await drive(session, tmp_store, calls)
+        after = [r for r in target_app.requests if r['path'].startswith('/robots.txt')]
+    req1, req2, req3, chk1, chk2, chk3, code1, code2 = tool_returns(result.all_messages())
+    # Two http_request calls hit the target (/robots.txt and /robots.txt?v=2), plus one probe from refresh=True.
+    # Neither repeated call (http_request or run_check) reaches the target.
+    assert [r['path'] for r in after[len(before) :]] == ['/robots.txt', '/robots.txt?v=2', '/robots.txt']
+    assert 'already ran with these exact arguments' not in str(req1.content)
+    assert 'already ran with these exact arguments' in str(req2.content)
+    assert 'already ran with these exact arguments' not in str(req3.content)
+    assert 'already ran with these exact arguments' not in str(chk1.content)
+    assert 'already ran with these exact arguments' in str(chk2.content)
+    assert 'already ran with these exact arguments' not in str(chk3.content)
+    assert 'already ran with these exact arguments' not in str(code1.content)
+    assert 'already ran with these exact arguments' not in str(code2.content)
+
+
+async def test_goal_reanchor_fires_periodically_without_changing_instruction_prefix(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#210: ``GoalReanchor`` fires every ``GOAL_REANCHOR_INTERVAL`` steps without mutating static instructions."""
+    seen_instructions: list[str] = []
+    seen_reminders: list[list[str]] = []
+    step = 0
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal step
+        seen_instructions.append(info.instructions or '')
+        seen_reminders.append(
+            [
+                str(part.content)
+                for message in messages
+                for part in getattr(message, 'parts', ())
+                if "Re-read the user's original request" in str(getattr(part, 'content', ''))
+            ]
+        )
+        step += 1
+        if step <= GOAL_REANCHOR_INTERVAL:
+            return ModelResponse(
+                parts=[ToolCallPart('run_code', {'code': f'{step} + {step}'}, tool_call_id=f'c{step}')]
+            )
+        return ModelResponse(parts=[TextPart('done')])
+
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
+        result = await agent.run('keep focused on robots.txt', deps=deps, model=streaming(respond))
+
+    assert len(seen_instructions) == GOAL_REANCHOR_INTERVAL + 1
+    assert len(set(seen_instructions)) == 1
+    assert all(not rems for rems in seen_reminders[: GOAL_REANCHOR_INTERVAL - 1])
+    assert len(seen_reminders[GOAL_REANCHOR_INTERVAL - 1]) == 1
+    assert seen_reminders[GOAL_REANCHOR_INTERVAL] == []
+    reminder_parts = [p for m in result.all_messages() for p in m.parts if isinstance(p, ReminderPart)]
+    assert len(reminder_parts) == 1
+    assert reminder_parts[0].scope == 'request'
+    assert "Re-read the user's original request" in str(reminder_parts[0].content)
