@@ -14,7 +14,7 @@ from partex.agent_adapter.approval import Decision, WriteAction, WriteGate
 from partex.engine import live_session
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.models import CoverageEntry, Evidence, FindingDraft, HttpEvidence
-from partex.storage import RunStore
+from partex.storage import RunStore, StoreError
 from partex.target import RequestBudget, subagent_pool_ceiling
 
 
@@ -684,3 +684,75 @@ async def test_post_rate_limiter_budget_lowering_and_url_list_narrowing_release_
         ev = await verifier.request('GET', f'{target_app.base_url}/robots.txt')
         assert ev.http.response.status_code == 200
         assert session.client.budget.requests_remaining == 0
+
+
+async def test_subtask_refusal_survives_failing_audit_write_on_request(
+    tmp_store: RunStore,
+    tmp_path: Path,
+    target_app: FixtureApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#484: a failing store write must not mask the original request refusal."""
+    eng = _write_engagement(tmp_path, target_app, max_requests=20)
+
+    async def _boom(*args: Any, **kwargs: Any) -> str:
+        raise StoreError('run already finalized', rule_code='invalid-state')
+
+    async with live_session(eng, tmp_store, authorized=True, initial_pass=False) as session:
+        handle = session.subtask_handle(task_id='t', subagent='prober', max_requests=1, pool='subagent')
+        # Patch the store's own write, so the handle's scrub/stamp step runs before the failure (#484 review).
+        monkeypatch.setattr(tmp_store, 'record_tool_call', _boom)
+
+        # ScopeViolation (pre-send, out-of-scope host) with audit=True must still raise ScopeViolation.
+        with pytest.raises(ScopeViolation) as scope_info:
+            await handle.request('GET', 'http://evil.example/out-of-scope', audit=True)
+        assert any('refusal audit' in note for note in scope_info.value.__notes__)
+
+        # PartexError (credential-disallowed, pre-send) with audit=True must still raise PartexError,
+        # not the StoreError (itself a PartexError) raised by the failing audit write.
+        with pytest.raises(PartexError) as cred_info:
+            await handle.request('GET', f'{target_app.base_url}/x', substitute=True, audit=True)
+        assert cred_info.value.rule_code == 'credential-disallowed'
+        assert any('refusal audit' in note for note in cred_info.value.__notes__)
+
+        # Exhaust the single-request slice, then BudgetExhausted with audit=True must still raise BudgetExhausted.
+        await handle.request('GET', f'{target_app.base_url}/api/one')
+        with pytest.raises(BudgetExhausted) as budget_info:
+            await handle.request('GET', f'{target_app.base_url}/api/two', audit=True)
+        assert any('refusal audit' in note for note in budget_info.value.__notes__)
+
+
+async def test_subtask_refusal_survives_failing_audit_write_on_download_asset(
+    tmp_store: RunStore,
+    tmp_path: Path,
+    target_app: FixtureApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#484: a failing store write must not mask the original download_asset refusal."""
+    eng = _write_engagement(tmp_path, target_app, max_requests=20)
+
+    async def _boom(*args: Any, **kwargs: Any) -> str:
+        raise StoreError('run already finalized', rule_code='invalid-state')
+
+    async with live_session(eng, tmp_store, authorized=True, initial_pass=False) as session:
+        handle = session.subtask_handle(task_id='t', subagent='prober', max_requests=1, pool='subagent')
+        # Patch the store's own write, so the handle's scrub/stamp step runs before the failure (#484 review).
+        monkeypatch.setattr(tmp_store, 'record_tool_call', _boom)
+
+        # ScopeViolation on an out-of-scope asset with audit=True must still raise ScopeViolation.
+        with pytest.raises(ScopeViolation) as scope_info:
+            await handle.download_asset('http://evil.example/out-of-scope.js', audit=True)
+        assert any('refusal audit' in note for note in scope_info.value.__notes__)
+
+        # PartexError (credential-disallowed, pre-send placeholder) with audit=True must still raise PartexError,
+        # not the StoreError (itself a PartexError) raised by the failing audit write.
+        with pytest.raises(PartexError) as cred_info:
+            await handle.download_asset(f'{target_app.base_url}/{{{{cred:X}}}}', audit=True)
+        assert cred_info.value.rule_code == 'credential-disallowed'
+        assert any('refusal audit' in note for note in cred_info.value.__notes__)
+
+        # Exhaust the slice, then BudgetExhausted with audit=True must still raise BudgetExhausted.
+        await handle.download_asset(f'{target_app.base_url}/robots.txt')
+        with pytest.raises(BudgetExhausted) as budget_info:
+            await handle.download_asset(f'{target_app.base_url}/robots.txt', audit=True)
+        assert any('refusal audit' in note for note in budget_info.value.__notes__)
