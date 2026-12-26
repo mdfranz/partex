@@ -976,6 +976,27 @@ def _format_tool_step(
             headline=f'**Check:** {_md_code(cid)}{note_suffix} → {err}',
         )
 
+    if call.tool == 'plan_task':
+        action = str(result.get('action', ''))
+        if action not in ('created', 'updated', 'removed'):
+            return None
+        task_id = _md_code(_truncate(sanitize_text(str(args.get('task_id', ''))), 48))
+        content = _md_text(_truncate(sanitize_text(str(args.get('content', ''))), 110))
+        task = f'{task_id} {content}' if content else task_id
+        status = str(result.get('status', ''))
+        previous_status = str(result.get('previous_status', ''))
+        transitioned = bool(previous_status and previous_status != status)
+        status_note = f' ({_md_code(status)})' if status else ''
+        if transitioned:
+            status_note = f' ({_md_code(previous_status)} → {_md_code(status)})'
+        return JourneyStep(
+            timestamp=timestamp,
+            offset=offset,
+            label='plan_task',
+            headline=f'**Plan task {action}:** {task}{status_note}',
+            minor=action == 'updated' and not (transitioned and status in ('completed', 'blocked', 'cancelled')),
+        )
+
     if call.tool == 'plan_approval':
         decision = sanitize_text(str(result.get('decision', 'unknown')))
         trigger = sanitize_text(str(args.get('trigger', '')))
