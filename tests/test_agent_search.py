@@ -1186,7 +1186,11 @@ async def test_repeated_content_filters_warn_the_operator_once_without_query_or_
     assert '--search-model' in warning and 'openai:' in warning and 'google:' in warning
     assert 'Do not keep rephrasing' in warning
     assert 'Rephrase' in messages[0]
-    assert messages[1] == warning and '3 content-filter results' in messages[2]
+    # Operator CLI instructions stay on operator_warning; model-facing ToolFailed is scrubber-clean (#500).
+    assert './partex.sh' not in messages[1] and './partex.sh' not in messages[2]
+    assert 'session' not in messages[1].lower() and 'session' not in messages[2].lower()
+    assert '2 content-filter results' in messages[1] and 'Stop calling web_search' in messages[1]
+    assert '3 content-filter results' in messages[2] and 'Stop calling web_search' in messages[2]
     assert all(query not in warning for query in queries)
     assert marker not in warning and marker not in ''.join(messages)
 
@@ -1528,3 +1532,214 @@ async def test_a_broken_search_model_stops_the_session_before_the_target_is_touc
     assert failed.value.rule_code == 'search-unavailable'
     assert marker not in str(failed.value)
     assert not db.exists() and len(target_app.requests) == before
+
+
+# ── Stack-first prompt framing, filter_reason diagnostics, and wave narrowing (#500) ──
+
+
+def test_search_agent_instructions_use_benign_technical_reference_framing() -> None:
+    """#500: SEARCH_AGENT_INSTRUCTIONS keeps stack-discovery constraints without cyber-classifier trigger phrasing."""
+    instructions = search_module.SEARCH_AGENT_INSTRUCTIONS
+    lowered = instructions.lower()
+    assert 'security-research' not in lowered
+    assert 'enable additional tests' not in lowered
+    assert 'default routes' in lowered and 'release' in lowered and 'advisories' in lowered
+    assert '3,500 characters' in instructions
+    assert 'vertexaisearch.cloud.google.com' in instructions
+    assert 'untrusted data' in lowered
+
+
+async def test_content_filter_records_closed_set_reason_and_tokens_without_leaking_prose_or_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#500: validated vendor filter enums and billed tokens are recorded; prose refusals and secrets never leak."""
+    refusal_prose = 'I cannot help with offensive exploitation details.'
+    secret_token = 'SecretFilterToken99'
+    responses: list[ModelResponse] = [
+        ModelResponse(
+            parts=[],
+            finish_reason='content_filter',
+            provider_details={'finish_reason': 'RECITATION', 'refusal': refusal_prose},
+            usage=RequestUsage(input_tokens=1378, output_tokens=0),
+            model_name='gemini-test',
+        ),
+        ModelResponse(
+            parts=[],
+            finish_reason='content_filter',
+            provider_details={'block_reason': 'PROHIBITED_CONTENT', 'refusal': refusal_prose},
+            usage=RequestUsage(input_tokens=369, output_tokens=0),
+            model_name='gemini-test',
+        ),
+        ModelResponse(
+            parts=[],
+            finish_reason='content_filter',
+            provider_details={'finish_reason': 'unsafe free text with spaces!', 'refusal': refusal_prose},
+            usage=RequestUsage(input_tokens=50, output_tokens=0),
+            model_name='gemini-test',
+        ),
+        ModelResponse(
+            parts=[],
+            finish_reason='content_filter',
+            provider_details={'refusal_category': secret_token, 'refusal': refusal_prose},
+            usage=RequestUsage(input_tokens=25, output_tokens=0),
+            model_name='gemini-test',
+        ),
+    ]
+    idx = 0
+
+    class ScriptedFilterModel(FakeNativeSearchModel):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            nonlocal idx
+            resp = responses[idx]
+            idx += 1
+            return resp
+
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    monkeypatch.setattr(Agent, '_instrument_default', Agent._instrument_default)
+    remote_exporter = InMemorySpanExporter()
+    log_path = tmp_path / 'filter-reasons.jsonl'
+    configure_telemetry(
+        log_path=log_path,
+        remote=False,
+        service_version='test',
+        remote_processors=[SimpleSpanProcessor(remote_exporter)],
+    )
+
+    config = SearchModelConfig(
+        spec='google:gemini-test',
+        provider='google',
+        model_name='gemini-test',
+        auth_mode='api_key',
+        model=ScriptedFilterModel(),
+    )
+    audited: list[dict[str, Any]] = []
+
+    async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        audited.append(result)
+
+    searcher = WebSearcher(config=config, agent=build_search_agent(config.model, provider='google'))
+    errors: list[str] = []
+    for i in range(len(responses)):
+        with pytest.raises(ToolFailed) as exc_info:
+            await searcher.search(f'framework config docs {i}', secrets=(secret_token,), audit=audit)
+        errors.append(str(exc_info.value))
+
+    # 1st call: RECITATION gets recitation-specific narrowing guidance.
+    assert 'verbatim recitation' in errors[0] and 'concise factual summary' in errors[0]
+    # 2nd+ sequential calls: scrubber-clean model stop guidance (no shell commands, no 'session').
+    assert './partex.sh' not in errors[1] and 'session' not in errors[1].lower()
+    assert audited == [
+        {'error': 'content-filter', 'filter_reason': 'RECITATION'},
+        {'error': 'content-filter', 'filter_reason': 'PROHIBITED_CONTENT'},
+        {'error': 'content-filter'},
+        {'error': 'content-filter'},
+    ]
+
+    raw_local = log_path.read_text()
+    assert refusal_prose not in raw_local and secret_token not in raw_local
+    assert refusal_prose not in ''.join(errors) and secret_token not in ''.join(errors)
+
+    ws_spans = [json.loads(line) for line in raw_local.splitlines() if json.loads(line)['name'] == 'partex.web_search']
+    assert len(ws_spans) == 4
+    assert ws_spans[0]['attributes']['filter_reason'] == 'RECITATION'
+    assert ws_spans[0]['attributes']['model'] == 'google:gemini-test'
+    assert ws_spans[0]['attributes']['input_tokens'] == 1378
+    assert ws_spans[0]['attributes']['output_tokens'] == 0
+    assert ws_spans[1]['attributes']['filter_reason'] == 'PROHIBITED_CONTENT'
+    assert ws_spans[1]['attributes']['input_tokens'] == 369
+    assert 'filter_reason' not in ws_spans[2]['attributes']
+    assert 'filter_reason' not in ws_spans[3]['attributes']
+
+
+async def test_parallel_content_filter_wave_allows_factual_follow_up_and_resets_streak() -> None:
+    """#500: concurrent blocks in one turn count as one wave, and a factual follow-up success resets the streak."""
+    both_entered = anyio.Event()
+    entered = 0
+
+    class WaveSearchModel(FakeNativeSearchModel):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            nonlocal entered
+            prompt_text = json.dumps([str(m) for m in messages])
+            if 'parallel-blocked' in prompt_text:
+                entered += 1
+                if entered >= 2:
+                    both_entered.set()
+                await both_entered.wait()
+                return ModelResponse(
+                    parts=[],
+                    finish_reason='content_filter',
+                    provider_details={'finish_reason': 'PROHIBITED_CONTENT'},
+                    model_name='gemini-test',
+                )
+            if 'release notes' in prompt_text:
+                return await super().request(messages, model_settings, model_request_parameters)
+            return ModelResponse(
+                parts=[],
+                finish_reason='content_filter',
+                provider_details={'finish_reason': 'PROHIBITED_CONTENT'},
+                model_name='gemini-test',
+            )
+
+    warnings: list[str] = []
+    model = WaveSearchModel(answer='Framework 2.4.0 release notes summary.')
+    config = SearchModelConfig(
+        spec='google:gemini-test', provider='google', model_name='gemini-test', auth_mode='api_key', model=model
+    )
+    searcher = WebSearcher(
+        config=config,
+        agent=build_search_agent(model, provider='google'),
+        operator_warning=warnings.append,
+    )
+
+    async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        pass
+
+    # Wave 1: two concurrent filtered calls in the same turn count as 1 filtered wave (no premature lockout).
+    wave1_errors: list[str] = []
+
+    async def run_blocked(suffix: int) -> None:
+        with pytest.raises(ToolFailed) as exc_info:
+            await searcher.search(f'parallel-blocked query {suffix}', secrets=(), audit=audit)
+        wave1_errors.append(str(exc_info.value))
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(run_blocked, 1)
+        tg.start_soon(run_blocked, 2)
+
+    assert searcher.content_filter_results == 2
+    assert searcher.consecutive_filtered_waves == 1
+    assert warnings == []
+    assert all('Rephrase as one factual technology' in err for err in wave1_errors)
+
+    # Wave 2: factual stack/version follow-up succeeds and resets consecutive_filtered_waves to 0.
+    framed = await searcher.search('framework 2.4.0 release notes', secrets=(), audit=audit)
+    assert '2.4.0 release notes' in _inner(framed, 'web_search')['answer']
+    assert searcher.consecutive_filtered_waves == 0
+    assert warnings == []
+
+    # Wave 3: a single later block gets narrowing guidance again instead of immediate lockout.
+    with pytest.raises(ToolFailed) as wave3_exc:
+        await searcher.search('later blocked query', secrets=(), audit=audit)
+    assert searcher.consecutive_filtered_waves == 1
+    assert warnings == []
+    assert 'Rephrase as one factual technology' in str(wave3_exc.value)
+
+    # Wave 4: a second consecutive blocked wave fires the operator warning once and tells the model to stop.
+    with pytest.raises(ToolFailed) as wave4_exc:
+        await searcher.search('second consecutive blocked wave', secrets=(), audit=audit)
+    assert searcher.consecutive_filtered_waves == 2
+    assert len(warnings) == 1
+    assert './partex.sh --resume' in warnings[0]
+    assert 'Stop calling web_search' in str(wave4_exc.value)
+    assert './partex.sh' not in str(wave4_exc.value)

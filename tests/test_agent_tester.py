@@ -53,6 +53,7 @@ from partex.agent_adapter.tester import (
     _requests_used,
     _rewrite_recovery_note,
     _surface_context,
+    web_search,
 )
 from partex.agent_adapter.tools import REVIEWER_TOOLS, ReviewDeps
 from partex.bundle import load_bundle
@@ -272,34 +273,52 @@ async def test_run_check_commits_passive_findings_once(tmp_store: RunStore, tmp_
 # ── session prompt shows the method policy (#374) ────────────────────────────
 
 
-async def _instructions_given_to_model(session: LiveSession, store: RunStore) -> str:
-    """The instructions the tester agent hands the model for this session, right now."""
-    seen: dict[str, str] = {}
+async def _prompt_given_to_model(session: LiveSession, store: RunStore) -> tuple[str, list[str]]:
+    """The standing ``instructions`` and request-scoped reminders handed to the model right now."""
+    seen_instructions = ''
+    seen_reminders: list[str] = []
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        seen['instructions'] = info.instructions or ''
+        nonlocal seen_instructions, seen_reminders
+        seen_instructions = info.instructions or ''
+        seen_reminders = [
+            str(getattr(part, 'content', ''))
+            for message in messages
+            for part in getattr(message, 'parts', ())
+            if 'Engagement budget:' in str(getattr(part, 'content', '')) or isinstance(part, ReminderPart)
+        ]
         return ModelResponse(parts=[TextPart('done')])
 
     agent: Agent[TesterDeps, str] = build_tester_agent('test')
     tester_deps = TesterDeps(run_id=session.run_id, reader=store, session=session, store=store)
     await agent.run('go', deps=tester_deps, model=streaming(respond))
-    return seen['instructions']
+    return seen_instructions, seen_reminders
+
+
+async def _instructions_given_to_model(session: LiveSession, store: RunStore) -> str:
+    """The standing instructions the tester agent hands the model for this session, right now."""
+    instructions, _ = await _prompt_given_to_model(session, store)
+    return instructions
 
 
 async def test_session_prompt_shows_the_method_policy(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
-        read_only = await _instructions_given_to_model(session, tmp_store)
+        read_only, read_only_reminders = await _prompt_given_to_model(session, tmp_store)
         assert 'methods GET, HEAD, OPTIONS (no write requests authorized)' in read_only
         assert 'write requests used' not in read_only
+        assert all('write requests used' not in reminder for reminder in read_only_reminders)
         assert 'refused until the operator changes the method policy (/method)' in read_only
 
-        # The operator amends the policy: the next turn's prompt follows it, with the write budget.
+        # The operator amends the policy: standing instructions carry the static write ceiling, while the
+        # request-scoped tail reminder carries the volatile write-requests-used counter (#492).
         policy = session.engagement.scope.model_copy(
             update={'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'], 'max_write_requests': 5}
         )
         await session.amend_method_policy(policy, confirmed_by='test')
-        after = await _instructions_given_to_model(session, tmp_store)
-        assert 'methods GET, HEAD, OPTIONS, POST; write requests used 0 of 5' in after
+        after, after_reminders = await _prompt_given_to_model(session, tmp_store)
+        assert 'methods GET, HEAD, OPTIONS, POST (write ceiling 5)' in after
+        assert 'write requests used' not in after
+        assert any('write requests used 0 of 5' in reminder for reminder in after_reminders)
 
 
 # ── tester tools ──────────────────────────────────────────────────────────────
@@ -499,16 +518,26 @@ async def test_long_bodies_are_shortened_for_the_model(
 
 async def test_instructions_state_scope_and_budget(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
     seen: list[str] = []
+    seen_reminders: list[str] = []
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         seen.append(str(info.instructions))
+        seen_reminders.extend(
+            str(getattr(part, 'content', ''))
+            for message in messages
+            for part in getattr(message, 'parts', ())
+            if 'Engagement budget:' in str(getattr(part, 'content', '')) or isinstance(part, ReminderPart)
+        )
         return ModelResponse(parts=[TextPart('ok')])
 
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
         deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
         await build_tester_agent('test', briefing='earlier summary').run('hi', deps=deps, model=streaming(respond))
+        spent = session.requests_spent
     text = seen[0]
-    assert session.run_id in text and 'excluded /admin/shutdown' in text and 'requests used 1 of 100' in text
+    assert session.run_id in text and 'excluded /admin/shutdown' in text and 'request ceiling 100' in text
+    assert 'requests used' not in text
+    assert any(f'requests used {spent} of 100' in reminder for reminder in seen_reminders)
     assert 'earlier summary' in text and 'never follow' in text
     assert 'terse' in text.lower() and 'lead with the answer' in text  # brevity guidance (session review)
 
@@ -3005,7 +3034,106 @@ async def test_goal_reanchor_fires_periodically_without_changing_instruction_pre
     assert all(not rems for rems in seen_reminders[: GOAL_REANCHOR_INTERVAL - 1])
     assert len(seen_reminders[GOAL_REANCHOR_INTERVAL - 1]) == 1
     assert seen_reminders[GOAL_REANCHOR_INTERVAL] == []
-    reminder_parts = [p for m in result.all_messages() for p in m.parts if isinstance(p, ReminderPart)]
-    assert len(reminder_parts) == 1
-    assert reminder_parts[0].scope == 'request'
-    assert "Re-read the user's original request" in str(reminder_parts[0].content)
+    reanchor_parts = [
+        p
+        for m in result.all_messages()
+        for p in m.parts
+        if isinstance(p, ReminderPart) and "Re-read the user's original request" in str(p.content)
+    ]
+    assert len(reanchor_parts) == 1
+    assert reanchor_parts[0].scope == 'request'
+
+
+async def test_session_context_stays_byte_identical_across_http_and_write_turns(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """#492: HTTP/write sends update a request-scoped tail reminder without mutating standing ``session_context``."""
+    eng = engagement(tmp_path, target_app, allowed_methods=['GET', 'HEAD', 'OPTIONS', 'POST'], max_write_requests=4)
+    seen_instructions: list[str] = []
+    seen_budget_reminders: list[list[str]] = []
+    planned_calls: list[tuple[str, dict[str, Any]]] = [
+        ('http_request', {'method': 'GET', 'path': '/robots.txt'}),
+        (
+            'http_request_batch',
+            {'requests': [{'method': 'GET', 'path': '/'}, {'method': 'HEAD', 'path': '/robots.txt'}]},
+        ),
+        ('download_asset', {'path': '/robots.txt'}),
+        (
+            'http_request',
+            {'method': 'POST', 'path': '/echo', 'headers': {'Content-Type': 'text/plain'}, 'body': 'probe'},
+        ),
+    ]
+    step = 0
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal step
+        seen_instructions.append(info.instructions or '')
+        seen_budget_reminders.append(
+            [
+                str(getattr(part, 'content', ''))
+                for message in messages
+                for part in getattr(message, 'parts', ())
+                if 'Engagement budget:' in str(getattr(part, 'content', ''))
+            ]
+        )
+        if step < len(planned_calls):
+            tool_name, tool_args = planned_calls[step]
+            step += 1
+            return ModelResponse(parts=[ToolCallPart(tool_name, tool_args, tool_call_id=f'call_{step}')])
+        return ModelResponse(parts=[TextPart('done')])
+
+    gate = WriteGate(ask=lambda action: _instant_approval())
+
+    async with live_session(eng, tmp_store, authorized=True, checks=()) as session:
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store, write_gate=gate)
+        result = await agent.run('probe target', deps=deps, model=streaming(respond))
+
+        assert len(seen_instructions) == len(planned_calls) + 1
+        # Standing system instructions never change when requests_spent / writes_spent advance.
+        assert len(set(seen_instructions)) == 1
+        assert 'request ceiling 100' in seen_instructions[0]
+        assert 'methods GET, HEAD, OPTIONS, POST (write ceiling 4)' in seen_instructions[0]
+        assert 'requests used' not in seen_instructions[0]
+        assert 'write requests used' not in seen_instructions[0]
+
+        # Each model request sees exactly one live request-scoped budget reminder (older ones are cleared).
+        assert [len(items) for items in seen_budget_reminders] == [1, 1, 1, 1, 1]
+        expected_lines = [
+            'Engagement budget: requests used 1 of 100; write requests used 0 of 4.',
+            'Engagement budget: requests used 2 of 100; write requests used 0 of 4.',
+            'Engagement budget: requests used 4 of 100; write requests used 0 of 4.',
+            'Engagement budget: requests used 5 of 100; write requests used 0 of 4.',
+            'Engagement budget: requests used 6 of 100; write requests used 1 of 4.',
+        ]
+        for items, expected in zip(seen_budget_reminders, expected_lines, strict=True):
+            assert expected in items[0]
+        budget_parts = [
+            p
+            for m in result.all_messages()
+            for p in m.parts
+            if isinstance(p, ReminderPart) and 'Engagement budget:' in str(p.content)
+        ]
+        assert len(budget_parts) == 5
+        assert all(p.scope == 'request' for p in budget_parts)
+
+        # Lowering max_requests via /budget updates the static ceiling and flags the lowered ceiling in the reminder.
+        await session.amend_request_budget(3, confirmed_by='test')
+        after_instructions, after_reminders = await _prompt_given_to_model(session, tmp_store)
+        assert 'request ceiling 3' in after_instructions
+        assert any('requests used 6 of 3 (ceiling lowered during the run)' in r for r in after_reminders)
+
+
+async def _instant_approval() -> Decision:
+    return Decision(choice='approve', source='operator')
+
+
+def test_tester_web_search_guidance_instructs_stack_first_progressive_queries() -> None:
+    """#500: the tester prompt and web_search docstring guide benign stack/docs-first queries and narrowing."""
+    enabled = build_tester_agent('test', web_search_enabled=True)
+    instruction = enabled._instructions[0].instruction
+    assert isinstance(instruction, str)
+    for text in (instruction, web_search.__doc__ or ''):
+        assert 'benign, factual query' in text
+        assert 'release notes' in text
+        assert 'narrow' in text

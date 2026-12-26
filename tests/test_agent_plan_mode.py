@@ -580,12 +580,15 @@ def test_real_session_mid_turn_toggle_asks_first_then_full_plan_mode_next_prompt
     async def body(shell: Any, agent: Agent[TesterDeps, str], deps: TesterDeps) -> None:
         assert shell.plan_mode.active is False
         seen: list[tuple[set[str], str]] = []
+        seen_messages: list[str] = []
         step = 0
 
         def respond_and_toggle(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             nonlocal step
-            del messages
             seen.append(({tool.name for tool in info.function_tools}, info.instructions or ''))
+            seen_messages.append(
+                '\n'.join(str(getattr(part, 'content', '')) for msg in messages for part in getattr(msg, 'parts', ()))
+            )
             step += 1
             if step == 1:
                 return ModelResponse(parts=[ToolCallPart(tool_name='discover_js_assets', args={}, tool_call_id='c1')])
@@ -626,11 +629,13 @@ def test_real_session_mid_turn_toggle_asks_first_then_full_plan_mode_next_prompt
         assert deps.session.requests_spent == baseline_spent + 1
         assert len(target_app.requests) == baseline_reqs + 1
 
-        # After the toggle the model is told full Plan Mode starts next prompt, and is not pointed at tools
-        # this turn lacks.
+        # After the toggle the model is told full Plan Mode starts next prompt via PartexPlanModeGuidance's
+        # append-only instruction part (standing instructions stay cache-identical across http_request, #492),
+        # and is not pointed at tools this turn lacks.
         tools_after, instructions_after = seen[-1]
-        assert PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS in instructions_after
-        assert PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS not in seen[1][1]
+        assert instructions_after == seen[0][1]
+        assert PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS in seen_messages[-1]
+        assert PARTEX_PLAN_MODE_PENDING_INSTRUCTIONS not in seen_messages[1]
         assert 'exit_plan_mode' not in tools_after
         assert 'write_plan' not in tools_after
 
