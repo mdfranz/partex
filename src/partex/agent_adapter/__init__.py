@@ -83,7 +83,10 @@ SESSION_MODEL_REQUEST_TIMEOUT_SECONDS = 240.0
 
 __all__ = [
     'BRIEFING_PROMPT',
+    'DEFAULT_AUTO_PLAN_PROMPT',
+    'DEFAULT_AUTO_PROMPT',
     'DEFAULT_REQUEST_LIMIT',
+    'AutoRunResult',
     'ChoiceSpec',
     'DecisionResult',
     'DecisionRunner',
@@ -97,6 +100,7 @@ __all__ = [
     'frame_decision_excerpt',
     'resolve_initial_prompt',
     'run_agent',
+    'run_auto',
     'run_chat',
     'validate_initial_prompt',
 ]
@@ -453,3 +457,6 @@ async def run_agent(
                     current_targets.reset(targets_token)
                     current_control.reset(scope_token)
         return session.run_id
+
+
+from .auto import DEFAULT_AUTO_PLAN_PROMPT, DEFAULT_AUTO_PROMPT, AutoRunResult, run_auto

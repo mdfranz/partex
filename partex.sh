@@ -79,6 +79,10 @@
 #   -p, --prompt TEXT        initial prompt to auto-submit as turn 1 when Pax opens (CLI-only; no env var;
 #                            skips the opening briefing by default; composes with --plan)
 #       --prompt-file PATH   UTF-8 file with the initial prompt (CLI-only; mutually exclusive with -p/--prompt)
+#       --auto               run headlessly without the Pax TUI via agent.iter() [PARTEX_AUTO=1]; forbids write
+#                            flags and is incompatible with --no-tui and --read-only
+#       --json               with --auto: emit structured JSON summary to stdout (default when non-TTY)
+#       --out PATH           with --auto --plan: write the generated Markdown plan to PATH (defaults to stdout)
 #       --no-tui             run `partex test` + show only [NO_TUI=1]
 #   -h, --help
 # Required for the chat step: PYDANTIC_AI_GATEWAY_API_KEY when the model goes through the Gateway (a bare model
@@ -113,6 +117,10 @@ RESUME=${CHAT_ONLY:+1}
 READ_ONLY=${CHAT_ONLY:+1}
 MAX_REQUESTS_SET=${PARTEX_MAX_REQUESTS:+1} MAX_RPS_SET=${PARTEX_MAX_RPS:+1}  # --resume: override the stored budget/rate
 NO_TUI=${NO_TUI:-}
+AUTO_MODE=
+[[ ${PARTEX_AUTO:-} == 1 ]] && AUTO_MODE=1
+OUT_FILE=
+JSON_OUT=
 PLAN_MODE=${PARTEX_PLAN:+1}
 PROMPT=
 PROMPT_SET=
@@ -157,6 +165,9 @@ while [[ $# -gt 0 ]]; do
     -L|--request-limit) REQUEST_LIMIT=${2?$1 needs a value}; shift 2 ;;
     -T|--thinking) THINKING=${2?$1 needs a value}; shift 2 ;;
     --plan) PLAN_MODE=1; shift ;;
+    --auto) AUTO_MODE=1; shift ;;
+    --json) JSON_OUT=1; shift ;;
+    --out) OUT_FILE=${2?$1 needs a value}; shift 2 ;;
     -p|--prompt) PROMPT=${2?$1 needs a value}; PROMPT_SET=1; shift 2 ;;
     --prompt-file) PROMPT_FILE=${2?$1 needs a value}; shift 2 ;;
     --no-tui) NO_TUI=1; shift ;;
@@ -170,6 +181,27 @@ done
 [[ $# -eq 0 || -n $TARGET_URL ]] || TARGET_URL=$1
 [[ -z $PROMPT_SET || -z $PROMPT_FILE ]] || { echo "-p/--prompt and --prompt-file are mutually exclusive" >&2; exit 2; }
 [[ -z $PROMPT_SET || -n ${PROMPT//[[:space:]]/} ]] || { echo "-p/--prompt must not be empty" >&2; exit 2; }
+case $OUT_FILE in ''|/*) ;; *) OUT_FILE=$PWD/$OUT_FILE ;; esac
+if [[ -n $AUTO_MODE && ( -n $NO_TUI || ${PARTEX_NO_TUI:-} == 1 ) ]]; then
+  echo "--auto and --no-tui are mutually exclusive" >&2
+  exit 2
+fi
+if [[ -n $AUTO_MODE && -n $READ_ONLY ]]; then
+  echo "--auto is only for live agent sessions; drop --auto with --read-only" >&2
+  exit 2
+fi
+if [[ -n $AUTO_MODE && ( $METHOD != read || ${#ALLOW_METHODS[@]} -gt 0 || -n $MAX_WRITES ) ]]; then
+  echo "--auto forbids write methods (-M write|delete, --allow-method, --max-writes)" >&2
+  exit 2
+fi
+if [[ -n $OUT_FILE && ( -z $AUTO_MODE || -z $PLAN_MODE ) ]]; then
+  echo "--out requires --auto --plan" >&2
+  exit 2
+fi
+if [[ -n $JSON_OUT && -z $AUTO_MODE ]]; then
+  echo "--json requires --auto" >&2
+  exit 2
+fi
 case $PROMPT_FILE in ''|/*) ;; *) PROMPT_FILE=$PWD/$PROMPT_FILE ;; esac
 if [[ -n $PROMPT_FILE ]]; then
   [[ -f $PROMPT_FILE ]] || { echo "prompt file not found: $PROMPT_FILE" >&2; exit 2; }
@@ -389,6 +421,10 @@ if [[ -n $ROUTE || $MODEL == gateway/* || $MODEL != *:* ]] && [[ -z ${PYDANTIC_A
   echo 'set PYDANTIC_AI_GATEWAY_API_KEY (or NO_TUI=1 to skip the session)' >&2
   exit 1
 fi
-echo "opening a partex agent session on $TARGET_URL (db: $DB)"
-uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" --request-limit "$REQUEST_LIMIT" ${THINKING:+--thinking "$THINKING"} ${PLAN_MODE:+--plan} ${ROUTE:+--gateway-route "$ROUTE"} \
+if [[ -n $AUTO_MODE ]]; then
+  echo "opening a partex agent session on $TARGET_URL (db: $DB)" >&2
+else
+  echo "opening a partex agent session on $TARGET_URL (db: $DB)"
+fi
+uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" --request-limit "$REQUEST_LIMIT" ${THINKING:+--thinking "$THINKING"} ${PLAN_MODE:+--plan} ${AUTO_MODE:+--auto} ${JSON_OUT:+--json} ${OUT_FILE:+--out "$OUT_FILE"} ${ROUTE:+--gateway-route "$ROUTE"} \
   ${SEARCH_MODEL:+--search-model "$SEARCH_MODEL"} ${DECISION_MODEL:+--decision-model "$DECISION_MODEL"} ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive} ${WRITE_ARGS[@]+"${WRITE_ARGS[@]}"} ${RUN_ID:+--from "$RUN_ID"} ${PROMPT_ARGS[@]+"${PROMPT_ARGS[@]}"}

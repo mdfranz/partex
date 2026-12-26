@@ -115,7 +115,10 @@ SEARCH_RECITATION_MESSAGE = (
 SEARCH_CONTENT_FILTER_WARNING_THRESHOLD = 2
 """Consecutive filtered search waves in one session before partex warns the operator (#390, #500)."""
 
-type RefusalReason = Literal['empty', 'length', 'secret', 'id', 'url', 'cap']
+SEARCH_AUTO_ERROR_THRESHOLD = 3
+"""Consecutive timeout or HTTP 5xx failures before an unattended circuit-breaker trips (#488)."""
+
+type RefusalReason = Literal['empty', 'length', 'secret', 'id', 'url', 'cap', 'circuit-open']
 type AuditFn = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[None]]
 
 
@@ -397,10 +400,26 @@ class WebSearcher:
     content_filter_warning_sent: bool = False
     operator_warning: Callable[[str], None] | None = None
     """Operator-only notification channel; the tester receives scrubber-clean model guidance via ``ToolFailed``."""
+    circuit_breaker: bool = False
+    """When true (unattended ``--auto`` runs), trip and stop calling the search provider after repeated failures."""
+    error_threshold: int = SEARCH_AUTO_ERROR_THRESHOLD
+    """Consecutive timeout / HTTP 5xx errors that trip the circuit-breaker when ``circuit_breaker=True``."""
+    consecutive_errors: int = 0
+    circuit_open: bool = False
+    circuit_reason: str | None = None
+    _circuit_warning_sent: bool = False
     _in_flight: int = 0
     _wave_id: int = 0
     _last_filtered_wave: int = 0
     _last_succeeded_wave: int = 0
+
+    def _trip_circuit(self, *, reason: str, warning: str | None = None) -> None:
+        self.circuit_open = True
+        self.circuit_reason = reason
+        if warning is not None and not self._circuit_warning_sent:
+            self._circuit_warning_sent = True
+            if self.operator_warning is not None:
+                self.operator_warning(warning)
 
     def _operator_content_filter_warning(self) -> str:
         """Operator-facing console message recommending a ``--search-model`` switch (#390, #500)."""
@@ -430,6 +449,8 @@ class WebSearcher:
             self.content_filter_warning_sent = True
             if self.operator_warning is not None:
                 self.operator_warning(self._operator_content_filter_warning())
+        if self.circuit_breaker:
+            self._trip_circuit(reason='content-filter')
         return (
             f'web search model {self.config.spec} has returned {self.content_filter_results} content-filter '
             'results across consecutive search turns. Stop calling web_search for filtered topics and continue '
@@ -472,6 +493,15 @@ class WebSearcher:
                 raise ToolFailed(str(exc)) from exc
 
             span.set_attribute('search_query', cleaned)  # see telemetry.keep_target_path
+            if self.circuit_open:
+                reason = self.circuit_reason or 'tripped'
+                await audit('web_search', self._base_audit_args(cleaned), {'refused': 'circuit-open', 'reason': reason})
+                span.set_attribute('refused', 'circuit-open')
+                span.set_attribute('circuit_reason', reason)
+                raise ToolFailed(
+                    f'web search disabled for the rest of this session ({reason}); '
+                    'continue from captured evidence without calling web_search.'
+                )
             if self.calls_used >= self.max_calls:
                 await audit('web_search', self._base_audit_args(cleaned), {'refused': 'cap'})
                 span.set_attribute('refused', 'cap')
@@ -497,6 +527,17 @@ class WebSearcher:
                 )
                 await audit('web_search', self._base_audit_args(cleaned), {'error': error})
                 span.set_attribute('error', error)
+                if self.circuit_breaker:
+                    self.consecutive_errors += 1
+                    if self.consecutive_errors >= self.error_threshold:
+                        self._trip_circuit(
+                            reason='consecutive-errors',
+                            warning=(
+                                f'web search circuit-breaker tripped after {self.consecutive_errors} consecutive '
+                                f'timeout/5xx failures on {self.config.spec}; disabling web_search for the rest of '
+                                'this run.'
+                            ),
+                        )
                 raise ToolFailed(
                     f'{reason}. Continue without search, or ask the operator to resume with a different --search-model.'
                 ) from None
@@ -527,6 +568,17 @@ class WebSearcher:
                 )
                 span.set_attribute('error', type(exc).__name__)
                 span.set_attribute('status_code', exc.status_code)
+                if self.circuit_breaker and exc.status_code >= 500:
+                    self.consecutive_errors += 1
+                    if self.consecutive_errors >= self.error_threshold:
+                        self._trip_circuit(
+                            reason='consecutive-errors',
+                            warning=(
+                                f'web search circuit-breaker tripped after {self.consecutive_errors} consecutive '
+                                f'timeout/5xx failures on {self.config.spec}; disabling web_search for the rest of '
+                                'this run.'
+                            ),
+                        )
                 raise ToolFailed(f'web search failed: HTTP {exc.status_code}') from None
             except (AgentRunError, PartexError) as exc:
                 await audit('web_search', self._base_audit_args(cleaned), {'error': str(exc)})
@@ -535,6 +587,7 @@ class WebSearcher:
 
             self._last_succeeded_wave = wave
             self.consecutive_filtered_waves = 0
+            self.consecutive_errors = 0
 
             usage = result.usage
             span.set_attribute('model_requests', usage.requests)  # more than 1 means the model was asked again

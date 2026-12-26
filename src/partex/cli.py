@@ -49,6 +49,7 @@ from .telemetry import (
 )
 
 DB_ENV = 'PARTEX_DB'
+AUTO_ENV = 'PARTEX_AUTO'
 SKILL_DIR_ARGS: dict[str, Any] = {
     'action': 'append',
     'default': [],
@@ -473,6 +474,22 @@ def build_parser() -> argparse.ArgumentParser:
         '--plan',
         action='store_true',
         help='start chat in Plan Mode after any initial target requests and search provider check',
+    )
+    agent.add_argument(
+        '--auto',
+        action='store_true',
+        help=f'run headlessly without the Pax TUI via agent.iter() (or set {AUTO_ENV}=1); forbids write flags',
+    )
+    agent.add_argument(
+        '--json',
+        action='store_true',
+        help='with --auto: emit structured JSON summary to stdout (default when stdout is not a TTY)',
+    )
+    agent.add_argument(
+        '--out',
+        default=None,
+        metavar='PATH',
+        help='with --auto --plan: write the generated Markdown plan to PATH (defaults to stdout)',
     )
     agent.add_argument('--skill-dir', **SKILL_DIR_ARGS)
     agent.set_defaults(handler=_cmd_agent)
@@ -964,11 +981,21 @@ def _cmd_chat(args: argparse.Namespace) -> int:
 
 
 def _cmd_agent(args: argparse.Namespace) -> int:
-    from .agent_adapter import resolve_initial_prompt, run_agent
+    from .agent_adapter import resolve_initial_prompt, run_agent, run_auto
     from .models_config import DECISION_MODEL_ENV, resolve_decision_model, resolve_model, resolve_search_model
 
+    auto_mode = bool(args.auto) or os.environ.get(AUTO_ENV) == '1'
     if args.recursive and args.urls_file is None:
         print('partex: usage: --recursive requires --urls-file', file=sys.stderr)
+        return EXIT_USAGE
+    if args.out is not None and not (auto_mode and args.plan):
+        print('partex: usage: --out requires --auto --plan', file=sys.stderr)
+        return EXIT_USAGE
+    if args.json and not auto_mode:
+        print('partex: usage: --json requires --auto', file=sys.stderr)
+        return EXIT_USAGE
+    if auto_mode and (args.allow_method or args.max_writes is not None):
+        print('partex: usage: --auto forbids write methods (--allow-method / --max-writes)', file=sys.stderr)
         return EXIT_USAGE
     try:
         initial_prompt = resolve_initial_prompt(
@@ -997,6 +1024,52 @@ def _cmd_agent(args: argparse.Namespace) -> int:
     )
     decision_model = resolve_decision_model(raw_decision) if raw_decision is not None else None
     bundle = Path(args.bundle) if args.bundle is not None else None
+    if auto_mode:
+        result = anyio.run(
+            partial(
+                run_auto,
+                Path(args.engagement),
+                db_path,
+                model,
+                authorized=bool(args.authorized),
+                insecure=bool(args.insecure),
+                urls_file=Path(args.urls_file) if args.urls_file is not None else None,
+                recursive=bool(args.recursive),
+                user_agent=args.user_agent,
+                allow_methods=args.allow_method,
+                max_writes=args.max_writes,
+                checks=checks,
+                from_run=args.from_run,
+                bundle=bundle,
+                initial_prompt=initial_prompt,
+                skills=_session_skills(args),
+                search_model=search_model,
+                decision_model=decision_model,
+                thinking=args.thinking,
+                plan_mode=bool(args.plan),
+                **_request_limit_kwargs(args),
+            )
+        )
+        if args.plan and args.out is not None:
+            out_path = Path(args.out)
+            try:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                text = result.output if result.output.endswith('\n') else f'{result.output}\n'
+                out_path.write_text(text, encoding='utf-8')
+            except OSError as exc:
+                print(f'partex: cannot write plan to {args.out}: {exc}', file=sys.stderr)
+                return EXIT_FATAL
+            print(f'plan written to {args.out}', file=sys.stderr)
+        if _wants_json(args.json):
+            _print_json(result.to_dict(out_path=args.out))
+        else:
+            if not (args.plan and args.out is not None):
+                print(result.output)
+            print(
+                f'session run {result.run_id} saved; review it with: partex show {result.run_id} --db {db_path}',
+                file=sys.stderr,
+            )
+        return _run_exit_code(result.state, result.has_findings)
     run_id = anyio.run(
         partial(
             run_agent,
