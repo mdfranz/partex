@@ -1320,6 +1320,24 @@ class SubtaskHandle:
             _scrub_audit_payload(dict(result or {}), secrets),
         )
 
+    async def _record_refusal(
+        self,
+        refusal: BaseException,
+        tool: str,
+        args: Mapping[str, Any],
+        result: Mapping[str, Any],
+    ) -> None:
+        """Best-effort audit of a refusal without masking it (#484).
+
+        A storage/audit failure (e.g. ``StoreError`` from a transitioned run or a transient SQLite
+        lock) must never replace the original ``ScopeViolation``/``BudgetExhausted``/``PartexError``
+        the caller is about to raise, so it is caught and attached as a note on that exception.
+        """
+        try:
+            await self.record_tool_call(tool, args, result)
+        except Exception as audit_exc:  # noqa: BLE001 — a refusal audit must never mask the refusal itself
+            refusal.add_note(f'also failed to record {tool} refusal audit: {audit_exc!r}')
+
     def _enforce_safe_only_request(
         self,
         verb: str,
@@ -1389,17 +1407,17 @@ class SubtaskHandle:
         except ScopeViolation as exc:
             if audit:
                 refused = 'method' if exc.rule_code == 'safe-methods-only' else 'scope'
-                await self.record_tool_call('http_request', audit_args, {'refused': refused, 'reason': str(exc)})
+                await self._record_refusal(exc, 'http_request', audit_args, {'refused': refused, 'reason': str(exc)})
             raise
         except BudgetExhausted as exc:
             if audit:
-                await self.record_tool_call('http_request', audit_args, {'refused': 'budget', 'reason': str(exc)})
+                await self._record_refusal(exc, 'http_request', audit_args, {'refused': 'budget', 'reason': str(exc)})
             raise
         except PartexError as exc:
             if audit:
                 refused_key = 'refused' if exc.rule_code == 'credential-disallowed' else 'error'
                 val = 'credential' if exc.rule_code == 'credential-disallowed' else str(exc)
-                await self.record_tool_call('http_request', audit_args, {refused_key: val, 'reason': str(exc)})
+                await self._record_refusal(exc, 'http_request', audit_args, {refused_key: val, 'reason': str(exc)})
             raise
         if audit:
             audit_args['header_names'] = _audit_header_names(headers, evidence.http.request.headers)
@@ -1441,17 +1459,17 @@ class SubtaskHandle:
             )
         except ScopeViolation as exc:
             if audit:
-                await self.record_tool_call('download_asset', audit_args, {'refused': 'scope', 'reason': str(exc)})
+                await self._record_refusal(exc, 'download_asset', audit_args, {'refused': 'scope', 'reason': str(exc)})
             raise
         except BudgetExhausted as exc:
             if audit:
-                await self.record_tool_call('download_asset', audit_args, {'refused': 'budget', 'reason': str(exc)})
+                await self._record_refusal(exc, 'download_asset', audit_args, {'refused': 'budget', 'reason': str(exc)})
             raise
         except PartexError as exc:
             if audit:
                 refused_key = 'refused' if exc.rule_code == 'credential-disallowed' else 'error'
                 val = 'credential' if exc.rule_code == 'credential-disallowed' else str(exc)
-                await self.record_tool_call('download_asset', audit_args, {refused_key: val, 'reason': str(exc)})
+                await self._record_refusal(exc, 'download_asset', audit_args, {refused_key: val, 'reason': str(exc)})
             raise
         if audit:
             await self.record_tool_call(
