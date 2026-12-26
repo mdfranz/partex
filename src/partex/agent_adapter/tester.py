@@ -14,7 +14,7 @@ Each ``http_request`` / ``run_check`` call is recorded in ``tool_calls`` without
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import lru_cache, partial
 from importlib.resources import files
@@ -25,16 +25,20 @@ from urllib.parse import urljoin
 import anyio
 import anyio.to_thread
 from pydantic import BaseModel
-from pydantic_ai import Agent, ModelRetry, RunContext, Tool, ToolFailed
+from pydantic_ai import Agent, ModelRetry, RunContext, Tool, ToolFailed, ToolReturn
 from pydantic_ai.capabilities import AgentCapability, HandleDeferredToolCalls
 from pydantic_ai.framing import wrap
+from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
-from pydantic_ai_harness import DetectLoops
+from pydantic_ai.tools import ToolDefinition
+from pydantic_ai_harness import DetectLoops, ToolBudgets
 from pydantic_ai_harness.ask_user import AskUser
-from pydantic_ai_harness.code_mode import CodeMode, CodeModeResourceLimits
+from pydantic_ai_harness.code_mode import CodeMode, CodeModeResourceLimits, running_cell
 from pydantic_ai_harness.plan_mode import PlanApprover, plan_approval_ask
 from pydantic_ai_harness.planning import PlanStore
+from pydantic_ai_harness.system_reminders import GoalReanchor, SystemReminders
+from pydantic_ai_harness.tool_output_limits import Band, ToolOutputLimits, Truncate
 from pydantic_monty import MountDir
 
 from ..checks.js_analysis import discover_js_urls
@@ -845,6 +849,133 @@ ARTIFACTS_MOUNT = '/artifacts'
 CODE_MODE_MAX_TOOL_CALLS = 50
 CODE_MODE_LIMITS = CodeModeResourceLimits(max_duration_seconds=10.0, max_memory=256 * 1024 * 1024)
 
+TOOL_OUTPUT_LIMIT_CHARS = 10_000
+"""Maximum characters kept in a model-facing tool return before ``ToolOutputLimits`` truncates it (#210).
+
+``Truncate(max_chars=TOOL_OUTPUT_LIMIT_CHARS)`` avoids the default 4,000-char cliff when a return just
+exceeds 10,000 chars (for example an ``http_request`` whose ``MODEL_BODY_CHARS`` preview is 8,000 chars).
+"""
+
+REPEAT_REFUSED_TOOLS: frozenset[str] = frozenset(
+    {'http_request', 'http_request_batch', 'download_asset', 'run_check', 'web_search'}
+)
+"""Direct tools whose exact repeated calls within one run are refused by ``ToolBudgets`` (#210)."""
+
+_HARNESS_RERUN_NOTE = '; rerun the original tool for the full output'
+_TRUNCATED_MARKER_RE = re.compile(
+    r'\n\n\[truncated: [0-9,]+ chars omitted from the middle; '
+    r'showing first (?P<head>[0-9,]+) \+ last (?P<tail>[0-9,]+) of [0-9,]+ chars'
+    + re.escape(_HARNESS_RERUN_NOTE)
+    + r'\]\n\n'
+)
+_EVIDENCE_RECOVERY_NOTE = (
+    '; do not repeat this call: use bounded list_evidence() in run_code to find omitted evidence IDs '
+    'and lookup_evidence() to inspect them'
+)
+
+TRUNCATION_RECOVERY_NOTES: dict[str, str] = {
+    'http_request': _EVIDENCE_RECOVERY_NOTE,
+    'http_request_batch': _EVIDENCE_RECOVERY_NOTE,
+    'download_asset': _EVIDENCE_RECOVERY_NOTE,
+    'run_check': (
+        '; do not repeat this call: inspect saved results with list_findings(), get_finding(), '
+        'and list_coverage() in run_code'
+    ),
+    'web_search': (
+        '; do not repeat this call: inspect saved results with list_research() and lookup_research() in run_code'
+    ),
+}
+"""Saved-evidence recovery notes replacing Harness's rerun hint on repeat-refused tools (#210)."""
+
+GOAL_REANCHOR_INTERVAL = 5
+"""Model-step interval for firing ``GoalReanchor`` as a request-scoped reminder (#210)."""
+
+
+def _rewrite_recovery_note(text: str, note: str) -> str:
+    """Replace Harness's ``head_tail`` rerun hint only at the exact splice boundary (never untrusted body text)."""
+    for match in _TRUNCATED_MARKER_RE.finditer(text):
+        head_chars = int(match.group('head').replace(',', ''))
+        tail_chars = int(match.group('tail').replace(',', ''))
+        if match.start() == head_chars and len(text) - match.end() == tail_chars:
+            return text[: match.start()] + match.group(0).replace(_HARNESS_RERUN_NOTE, note, 1) + text[match.end() :]
+    return text
+
+
+@dataclass
+class _PartexToolOutputLimits[DepsT](ToolOutputLimits[DepsT]):
+    """``ToolOutputLimits`` that points repeat-refused tools at saved evidence instead of rerunning (#210)."""
+
+    @classmethod
+    def get_serialization_name(cls) -> str | None:
+        return None
+
+    async def after_tool_execute(
+        self,
+        ctx: RunContext[DepsT],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+        result: Any,
+    ) -> Any:
+        reduced = await super().after_tool_execute(ctx, call=call, tool_def=tool_def, args=args, result=result)
+        if reduced is result or (note := TRUNCATION_RECOVERY_NOTES.get(call.tool_name)) is None:
+            return reduced
+        if isinstance(reduced, str):
+            return _rewrite_recovery_note(reduced, note)
+        if isinstance(reduced, ToolReturn):
+            new_value = (
+                _rewrite_recovery_note(reduced.return_value, note)
+                if isinstance(reduced.return_value, str)
+                else reduced.return_value
+            )
+            new_content = (
+                _rewrite_recovery_note(reduced.content, note) if isinstance(reduced.content, str) else reduced.content
+            )
+            return replace(reduced, return_value=new_value, content=new_content)
+        return reduced
+
+
+def _tester_tool_output_limits() -> _PartexToolOutputLimits[TesterDeps]:
+    """Configure ``ToolOutputLimits`` with room for rewritten recovery notes within ``TOOL_OUTPUT_LIMIT_CHARS``."""
+    per_tool: dict[str, list[Band]] = {
+        name: [
+            Band(
+                over=TOOL_OUTPUT_LIMIT_CHARS,
+                action=Truncate(max_chars=TOOL_OUTPUT_LIMIT_CHARS - max(0, len(note) - len(_HARNESS_RERUN_NOTE))),
+            )
+        ]
+        for name, note in TRUNCATION_RECOVERY_NOTES.items()
+    }
+    return _PartexToolOutputLimits(
+        bands=[Band(over=TOOL_OUTPUT_LIMIT_CHARS, action=Truncate(max_chars=TOOL_OUTPUT_LIMIT_CHARS))],
+        per_tool=per_tool,
+        tools=_model_facing_tool_output,
+    )
+
+
+def _model_facing_tool_output(ctx: RunContext[Any], _tool_def: ToolDefinition) -> bool:
+    """Limit ``ToolOutputLimits`` to model-facing returns, never nested ``run_code`` calls (#210).
+
+    Monty ``CodeMode`` runs nested read-tool calls through the agent's root capability hooks.
+    Truncating a nested ``dict``/``list`` return to a ``str`` inside ``run_code`` would break
+    Python code inspecting large evidence; ``run_code``'s own final return (where
+    ``running_cell(ctx) is None``) is still truncated if it exceeds ``TOOL_OUTPUT_LIMIT_CHARS``.
+    """
+    return running_cell(ctx) is None
+
+
+def _periodic_goal_reanchor() -> Callable[[RunContext[TesterDeps]], str | None]:
+    """Fire ``GoalReanchor`` every ``GOAL_REANCHOR_INTERVAL`` model steps as a request-scoped reminder (#210)."""
+    reanchor = GoalReanchor[TesterDeps]()
+
+    def _remind(ctx: RunContext[TesterDeps]) -> str | None:
+        if ctx.run_step >= GOAL_REANCHOR_INTERVAL and ctx.run_step % GOAL_REANCHOR_INTERVAL == 0:
+            return reanchor(ctx)
+        return None
+
+    return _remind
+
 
 def code_mode_capability(artifacts_dir: Path | None) -> CodeMode[TesterDeps]:
     """Monty ``run_code`` over the read tools and, if given, the run's downloaded artifacts (read-only).
@@ -929,7 +1060,10 @@ def build_tester_agent(
     # target-reaching, check, report-write, and web_search tools also carry Plan Mode denial markers (#441).
     tools = tuple(_wrap_tester_tool(tool) for tool in raw_tools)
     capabilities: list[AgentCapability[TesterDeps]] = [
-        DetectLoops(),
+        _tester_tool_output_limits(),
+        ToolBudgets(refuse_repeats=REPEAT_REFUSED_TOOLS),
+        DetectLoops(action='nudge'),
+        SystemReminders(dynamic_reminders=[_periodic_goal_reanchor()]),
         code_mode_capability(artifacts_dir),
         PartexPlanModeGuidance[TesterDeps](),
         *skills,
