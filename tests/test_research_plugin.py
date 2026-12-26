@@ -122,6 +122,27 @@ async def test_list_shows_saved_and_failed_searches_with_sources_and_citations(t
     assert 'could not be read' not in out
 
 
+async def test_failure_listing_only_shows_recognized_codes(tmp_store: RunStore) -> None:
+    run_id = await _new_run(tmp_store)
+    await _fail(tmp_store, run_id, 'provider failure', {'error': 'HTTP 502: sample provider prose'})
+    await _fail(tmp_store, run_id, 'unknown refusal', {'refused': 'sample refusal prose'})
+    await _fail(tmp_store, run_id, 'http failure', {'error': 'HTTP 503', 'status_code': 503})
+    await _fail(tmp_store, run_id, 'timed out', {'error': 'provider-timeout'})
+    await _fail(tmp_store, run_id, 'rejected query', {'refused': 'length'})
+    await _fail(tmp_store, run_id, 'no saved answer', {})
+
+    out = await ResearchControl.for_db(tmp_store.path).handle([])
+
+    assert 'provider failure\n            failed: reason unavailable' in out
+    assert 'unknown refusal\n            refused: reason unavailable' in out
+    assert 'http failure\n            failed: HTTP 503' in out
+    assert 'failed: provider-timeout' in out
+    assert 'refused: length' in out
+    assert 'answer not saved' in out
+    assert 'sample provider prose' not in out
+    assert 'sample refusal prose' not in out
+
+
 async def test_many_domains_are_deduplicated_and_capped(tmp_store: RunStore) -> None:
     run_id = await _new_run(tmp_store)
     sources = [{'title': None, 'url': f'https://s{i % 5}.example/{i}'} for i in range(10)]

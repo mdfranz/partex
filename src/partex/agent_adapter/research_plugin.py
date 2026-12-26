@@ -56,8 +56,10 @@ _HELP = (
 )
 _NOT_EVIDENCE = 'third-party content, not evidence'
 _QUERY_CHARS = 100
-_ERROR_CHARS = 80
 _SHOWN_DOMAINS = 3
+_SEARCH_REFUSAL_CODES = ('empty', 'length', 'secret', 'id', 'url', 'cap')
+_SEARCH_ERROR_CODES = ('timeout', 'provider-timeout', 'content-filter', 'record-failed')
+_SEARCH_HTTP_ERROR = re.compile(r'HTTP [1-5][0-9]{2}')
 _REDIRECT_HOSTS = frozenset({'vertexaisearch.cloud.google.com'})
 """Hosts of provider redirect links, whose own name says nothing about the source (#277)."""
 
@@ -141,9 +143,11 @@ def _failed_searches(calls: Sequence[ToolCallRecord]) -> list[ToolCallRecord]:
 def _failure_reason(call: ToolCallRecord) -> str:
     result: dict[str, Any] = call.result if isinstance(call.result, dict) else {}
     if refused := result.get('refused'):
-        return f'refused: {refused}'
+        return f'refused: {refused}' if refused in _SEARCH_REFUSAL_CODES else 'refused: reason unavailable'
     if error := result.get('error'):
-        return f'failed: {error}'
+        if isinstance(error, str) and (error in _SEARCH_ERROR_CODES or _SEARCH_HTTP_ERROR.fullmatch(error)):
+            return f'failed: {error}'
+        return 'failed: reason unavailable'
     return 'answer not saved'
 
 
@@ -205,7 +209,7 @@ def _render_run(
         query = call.args.get('query', '') if isinstance(call.args, dict) else ''
         row = [
             f'  -  {_when(call.created_at)}  {view.text(query, _QUERY_CHARS) or "(no query recorded)"}',
-            f'            {view.text(_failure_reason(call), _ERROR_CHARS)}',
+            f'            {view.text(_failure_reason(call))}',
         ]
         rows.append((call.created_at, row))
     for _, row in sorted(rows, key=lambda item: item[0]):
