@@ -61,6 +61,8 @@ See [agent_adapter/IMPL.md](agent_adapter/IMPL.md) for module details and invari
 | Module | Responsibility |
 | --- | --- |
 | [`agent_adapter/__init__.py`](agent_adapter/__init__.py) | `run_chat`, `run_agent`, `brief`, `CHAT_SETTINGS`, and Pax terminal/plugin wiring |
+| [`agent_adapter/auto.py`](agent_adapter/auto.py) | Headless `--auto` / `--auto --plan` runner via `agent.iter(...)` with `RepairToolArguments`, `WrapUpAtLimits`, and `WriteGate(ask=None)` |
+| [`agent_adapter/initial_prompt.py`](agent_adapter/initial_prompt.py) | `InitialPromptPlugin` and prompt validation for CLI-only `-p`/`--prompt` and `--prompt-file` |
 | [`agent_adapter/tester.py`](agent_adapter/tester.py) | `partex_tester_agent`, direct target/check/report tools, and Monty `CodeMode` over read tools plus read-only `/artifacts` |
 | [`agent_adapter/reviewer.py`](agent_adapter/reviewer.py) | `partex_reviewer_agent` for read-only `partex chat <run-id>` |
 | [`agent_adapter/tools.py`](agent_adapter/tools.py) | 10 run-scoped, redacted, `<partex_untrusted_data>`-framed read tools |
