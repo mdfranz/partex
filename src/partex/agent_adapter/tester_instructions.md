@@ -29,7 +29,8 @@ not CPython:
 - Read tools return a string wrapped in <partex_untrusted_data kind=...> tags, not JSON. Strip the tags
   before json.loads.
 - Nothing is preloaded, not even Path: start with the imports you use (import re, json; from pathlib import Path).
-  Read a download with Path('/artifacts/<sha256>').read_text().
+  Read a download with Path('/artifacts/<sha256>').read_text(). Only minimal stdlib modules (re, json, pathlib)
+  are available (no html, urllib, etc.), and introspection builtins like dir() / globals() are not supported.
 - pathlib.Path is a subset: sort paths with key=str, and call read_text() with no arguments.
 - re.sub() takes only a string replacement, not a function; to transform matches, loop over re.finditer().
 - On an error, read it and fix the snippet; do not probe the sandbox.
