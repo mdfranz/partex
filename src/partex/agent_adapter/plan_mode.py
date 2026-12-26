@@ -28,7 +28,7 @@ from typing import Any
 
 from anyio import to_thread
 from pydantic_ai import AgentStreamEvent, RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, on_event
 from pydantic_ai.exceptions import ApprovalRequired, SkipToolExecution
 from pydantic_ai.messages import InstructionPart, ToolCallPart
 from pydantic_ai.tools import ToolDefinition, ToolDenied
@@ -44,7 +44,15 @@ from pydantic_ai_harness.plan_mode import (
     PlanMode,
     plan_mode_guards,
 )
-from pydantic_ai_harness.planning import InMemoryPlanStore, Planning, PlanStore, SqlitePlanStore
+from pydantic_ai_harness.planning import (
+    InMemoryPlanStore,
+    PlanCreatedEvent,
+    PlanDeletedEvent,
+    Planning,
+    PlanStore,
+    PlanUpdatedEvent,
+    SqlitePlanStore,
+)
 from pydantic_ai_pax.builtin_plugins.ask_user_menu import (
     TerminalAnswerer,
     render_question,
@@ -463,6 +471,40 @@ current_plan_mode: ContextVar[PlanModeControl | None] = ContextVar('partex_plan_
 """Set by ``run_agent`` before Pax starts; :class:`PlanModePlugin` reads it when loaded."""
 
 
+@dataclass
+class _PlanTaskAudit(AbstractCapability[Any]):
+    """Keep an operator-facing task history independent of the temporary plan store."""
+
+    control: PlanModeControl
+
+    @on_event(PlanCreatedEvent, PlanUpdatedEvent, PlanDeletedEvent)
+    async def _record_task(
+        self, ctx: RunContext[Any], event: PlanCreatedEvent | PlanUpdatedEvent | PlanDeletedEvent
+    ) -> None:
+        session = self.control.session
+        item = event.item
+        secrets = session_secrets(session)
+        match event:
+            case PlanCreatedEvent():
+                action = 'created'
+            case PlanUpdatedEvent():
+                action = 'updated'
+            case PlanDeletedEvent():
+                action = 'removed'
+        result = {'action': action, 'status': item.status.value}
+        if isinstance(event, PlanUpdatedEvent) and event.previous_item is not None:
+            result['previous_status'] = event.previous_item.status.value
+        await self.control.store.record_tool_call(
+            session.run_id,
+            'plan_task',
+            {
+                'task_id': _bound_scrub(item.id, secrets, 120),
+                'content': _bound_scrub(item.content, secrets, 2_000),
+            },
+            result,
+        )
+
+
 class PlanModePlugin(Plugin[NoSettings, Any]):
     """Compose ``partex`` Plan Mode guard, guidance, ``--plan`` startup, TTY ``AskUser``, and auditing with Pax.
 
@@ -577,7 +619,8 @@ class PlanModePlugin(Plugin[NoSettings, Any]):
     def get_capabilities(self) -> Sequence[Any]:
         if self._control is None:
             return ()
-        capabilities: list[Any] = [PartexPlanModeGuidance[Any]()]
+        # Manual /plan activation binds Pax's own Planning capability on a later turn.
+        capabilities: list[Any] = [PartexPlanModeGuidance[Any](), _PlanTaskAudit(self._control)]
         if not self._control.guard_on_agent:
             capabilities.insert(
                 0,

@@ -6,6 +6,7 @@ import json
 import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 import anyio
@@ -83,8 +84,8 @@ from partex.agent_adapter.tester import TESTER_TOOLS, TesterDeps, build_tester_a
 from partex.cli import build_parser
 from partex.engine import live_session
 from partex.models import REDACTED
-from partex.status import RunStatusInput, build_status_rollup, render_journey
-from partex.storage import RunStore, run_reports_dir
+from partex.status import RunStatusInput, build_status_rollup, gather_run_status, render_journey
+from partex.storage import RunReader, RunStore, run_reports_dir
 
 _TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
 _PARTEX_SH = Path(__file__).parent.parent / 'partex.sh'
@@ -941,6 +942,63 @@ def test_pending_guard_holds_marked_tools_for_a_person_only() -> None:
     anyio.run(go)
 
 
+async def test_plan_tasks_remain_in_journey_after_the_plan_database_is_removed(tmp_path: Path, target_app: Any) -> None:
+    db = tmp_path / 'partex.db'
+    secret = 'synthetic-plan-secret'
+    task_id = f'task-{secret}'
+    eng = _engagement(tmp_path, target_app)
+
+    with TemporaryDirectory(dir=tmp_path) as plan_dir:
+        plan_db = Path(plan_dir) / 'plan.db'
+        async with (
+            await RunStore.open(db) as store,
+            live_session(eng, store, authorized=True, initial_pass=False) as session,
+        ):
+            run_id = session.run_id
+            host = PluginHost[Any](name='partex_plan_mode', console=Console(file=io.StringIO()), settings={})
+            token = current_plan_mode.set(
+                PlanModeControl(session=session, store=store, start_active=True, plan_db_path=plan_db)
+            )
+            try:
+                plugin = PlanModePlugin(host, NoSettings())
+            finally:
+                current_plan_mode.reset(token)
+            session.client.credentials.set('PARTEX_CRED_TEST', secret)
+            model = _scripted(
+                [
+                    [('write_plan', {'items': [{'id': task_id, 'content': f'Review [notes] for {secret}'}]})],
+                    [('add_subtask', {'parent_id': task_id, 'content': 'Read fixture summary'})],
+                    [('update_task_status', {'task_id': task_id, 'status': 'in_progress'})],
+                    [('update_task_statuses', {'updates': [{'task_id': task_id, 'status': 'blocked'}]})],
+                    [('update_task_status', {'task_id': task_id, 'status': 'completed'})],
+                    [('write_plan', {'items': []})],
+                ]
+            )
+            agent = Agent(model, capabilities=plugin.get_capabilities())
+            await agent.run('Maintain a fictional task list', conversation_id=host.conversation.conversation_id)
+            assert plan_db.exists()
+
+            rows = [row for row in await store.tool_calls(run_id) if row.tool == 'plan_task']
+            assert [row.result['action'] for row in rows] == ['created'] * 2 + ['updated'] * 3 + ['removed'] * 2
+            assert rows[0].args == {'task_id': f'task-{REDACTED}', 'content': f'Review [notes] for {REDACTED}'}
+            assert secret not in repr(rows)
+            live_journey = render_journey(await gather_run_status(store, run_id, is_live=True))
+
+    assert not plan_db.exists()
+    async with await RunReader.open(db) as reader:
+        rollup = await gather_run_status(reader, run_id)
+        saved_journey = render_journey(rollup)
+        for journey in (live_journey, saved_journey):
+            assert 'Plan task created:' in journey
+            assert 'Read fixture summary' in journey
+            assert '`in_progress` → `blocked`' in journey
+            assert '`blocked` → `completed`' in journey
+            assert 'Plan task removed:' in journey
+            assert '`pending` → `in_progress`' not in journey
+            assert secret not in journey
+        assert '`pending` → `in_progress`' in render_journey(rollup, show_all=True)
+
+
 def test_skip_audit_and_journey_rendering(tmp_path: Path, target_app: Any) -> None:
     eng = _engagement(tmp_path, target_app)
     db = tmp_path / 'partex.db'
@@ -1182,6 +1240,20 @@ def test_tty_plan_mode_plugin_composes_with_session_plan_mode(tmp_path: Path, ta
             assert any(isinstance(cap, ApprovalHandler) for cap in default_caps)
             await default_plugin.on_session_start(SessionStart(agent=cast(Any, dummy_agent)))
             assert session_plan_default.active is False
+
+            session_plan_default.command(['on'])
+            model = _scripted([[('write_plan', {'items': [{'id': 'note', 'content': 'Review fixture notes'}]})]])
+            agent = Agent(
+                model,
+                capabilities=(
+                    *default_caps,
+                    *session_plan_default.capabilities(has_planning=False, has_panels=False),
+                ),
+            )
+            await agent.run('Make a plan', conversation_id='conv-default')
+            (row,) = [row for row in await store.tool_calls(session.run_id) if row.tool == 'plan_task']
+            assert row.args == {'task_id': 'note', 'content': 'Review fixture notes'}
+            assert row.result == {'action': 'created', 'status': 'pending'}
 
     anyio.run(go)
 
