@@ -69,6 +69,7 @@ See [agent_adapter/IMPL.md](agent_adapter/IMPL.md) for module details and invari
 | [`agent_adapter/cred_command.py`](agent_adapter/cred_command.py) | Hidden-prompt `/cred` subcommand handler |
 | [`agent_adapter/targets_plugin.py`](agent_adapter/targets_plugin.py) | Operator-only `/targets` command and status badge |
 | [`agent_adapter/status_plugin.py`](agent_adapter/status_plugin.py) | Operator-only `/status` and `/journey` commands |
+| [`agent_adapter/research_plugin.py`](agent_adapter/research_plugin.py) | Operator-only `/research` command over saved web research |
 | [`agent_adapter/search.py`](agent_adapter/search.py) | `partex_search_agent`, `WebSearcher`, egress validation, and `web_research` persistence |
 | [`agent_adapter/decide.py`](agent_adapter/decide.py) | `partex_decision_agent`, `DecisionRunner`, `frame_decision_excerpt`, and predicate lint |
 | [`agent_adapter/skills.py`](agent_adapter/skills.py) | Deferred `load_capability` wrapper for inert `skills/` Markdown playbooks |

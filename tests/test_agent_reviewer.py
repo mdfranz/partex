@@ -287,7 +287,11 @@ async def test_run_chat_hands_pax_the_reviewer_with_only_targets_plugin(
     await run_chat(run_id, reader.path, TestModel())
     (call,) = calls
     assert call['load_plugins'] is True
-    assert [plugin.id for plugin in call['builtin_plugins']] == ['partex_targets', 'partex_status']
+    assert [plugin.id for plugin in call['builtin_plugins']] == [
+        'partex_targets',
+        'partex_status',
+        'partex_research',
+    ]
     assert call['store'].path == tmp_path / 'partex.db.clai2' / 'config.db'
     # Saved Pax preferences can't swap the model or fold tools into a run_code sandbox.
     assert (call['settings'].model, call['settings'].code_mode, call['settings'].speculative_code_mode) == (
@@ -402,7 +406,11 @@ async def test_chat_opens_with_a_briefing_the_agent_remembers(
     assert f'briefing · {run_id}' in shown and 'Overview' in shown and finding.id in shown
     (call,) = calls
     assert call['console'] is console and call['load_plugins'] is True
-    assert [plugin.id for plugin in call['builtin_plugins']] == ['partex_targets', 'partex_status']
+    assert [plugin.id for plugin in call['builtin_plugins']] == [
+        'partex_targets',
+        'partex_status',
+        'partex_research',
+    ]
     instructions = call['instructions']
     assert finding.id in instructions  # the chat agent knows what was already said
     assert instructions.count(f'</{BRIEFING_TAG}>') == 1  # the model's text cannot close the frame
