@@ -132,6 +132,30 @@ def test_invalid_non_error_url_does_not_hide_gateway_findings() -> None:
     assert draft.evidence_ids == [route.id]
 
 
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://synthetic-user:synthetic-password@api.test:invalid/private?token=synthetic-query',
+        'https://synthetic-user:synthetic-password@[invalid/private?token=synthetic-query',
+        'synthetic-user:synthetic-password?token=synthetic-query',
+    ],
+)
+def test_malformed_secret_url_is_omitted_without_losing_findings(url: str) -> None:
+    malformed = _http(url, status=522)
+    malformed.secret_fields = ['$.http.request.url']
+    valid = _http('https://api.test/health', status=522)
+
+    malformed_draft, valid_draft = check.review([malformed, valid])
+
+    assert malformed_draft.evidence_ids == [malformed.id]
+    assert malformed_draft.severity == 'info'
+    for secret in (url, 'synthetic-user', 'synthetic-password', 'synthetic-query', '/private'):
+        assert secret not in malformed_draft.subject
+        assert secret not in malformed_draft.description
+    assert valid_draft.subject == 'route:api.test/health'
+    assert valid_draft.evidence_ids == [valid.id]
+
+
 def test_groups_by_host_and_path_pattern() -> None:
     a, b = _http('https://api.test/users/1'), _http('https://api.test/users/2?x=1')
     c = _http('https://api.test/orders/7', body='Fatal error: boom')

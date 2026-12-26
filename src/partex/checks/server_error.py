@@ -67,16 +67,16 @@ _LONG_HEX = re.compile(r'[0-9a-fA-F]{16,}')
 _SEVERITY_RANK: dict[Severity, int] = {'info': 0, 'low': 1, 'medium': 2, 'high': 3, 'critical': 4}
 
 
-def _host_of(url: str) -> str:
-    """Lowercase host with any explicit port (the aggregation identity)."""
+def _host_of(url: str) -> str | None:
+    """Lowercase host with any explicit port, or None for an unparseable URL."""
     try:
         parts = urlsplit(url)
         host = (parts.hostname or '').lower()
         port = parts.port
     except ValueError:
-        return url
+        return None
     if not host:
-        return url
+        return None
     if ':' in host:
         host = f'[{host}]'
     return f'{host}:{port}' if port is not None else host
@@ -133,14 +133,15 @@ class ServerErrorCheck:
         return any(isinstance(ev, HttpEvidence) and 500 <= ev.http.response.status_code <= 599 for ev in evidence)
 
     def review(self, evidence: Sequence[Evidence]) -> Sequence[FindingDraft]:
-        """Cite every 5xx exchange in either a host availability finding or a route finding."""
-        captures: list[tuple[str, HttpEvidence]] = []
+        """Cite every 5xx exchange, omitting the location when its URL is unparseable."""
+        captures: list[tuple[str | None, HttpEvidence]] = []
         by_host: dict[str, list[HttpEvidence]] = {}
         for ev in evidence:
             if isinstance(ev, HttpEvidence):
                 host = _host_of(ev.http.request.url)
                 captures.append((host, ev))
-                by_host.setdefault(host, []).append(ev)
+                if host is not None:
+                    by_host.setdefault(host, []).append(ev)
 
         gateway_hosts = {
             host
@@ -151,15 +152,15 @@ class ServerErrorCheck:
                 for item in items
             )
         }
-        groups: dict[tuple[str, str | None], list[HttpEvidence]] = {}
+        groups: dict[tuple[str | None, str | None], list[HttpEvidence]] = {}
         for host, ev in captures:
             if 500 <= ev.http.response.status_code <= 599:
-                pattern = None if host in gateway_hosts else path_pattern(ev.http.request.url)
+                pattern = path_pattern(ev.http.request.url) if host is not None and host not in gateway_hosts else None
                 groups.setdefault((host, pattern), []).append(ev)
 
         drafts: list[FindingDraft] = []
         for (host, pattern), group in groups.items():
-            if pattern is None:
+            if host is not None and pattern is None:
                 drafts.append(_host_gateway_draft(host, group))
                 continue
             severity: Severity = 'info'
@@ -172,10 +173,14 @@ class ServerErrorCheck:
                     severity = level
             statuses = sorted({ev.http.response.status_code for ev in group})
             methods = sorted({ev.http.request.method for ev in group})
-            description = (
-                f'{len(group)} captured response(s) from {host} for {"/".join(methods)} {pattern} returned '
-                f'HTTP {", ".join(map(str, statuses))}'
-            )
+            method_label = '/'.join(methods)
+            if host is None:
+                subject = 'route:unparseable-url'
+                location = f'for {method_label} with an unparseable request URL'
+            else:
+                subject = f'route:{host}{pattern}'
+                location = f'from {host} for {method_label} {pattern}'
+            description = f'{len(group)} captured response(s) {location} returned HTTP {", ".join(map(str, statuses))}'
             if severity == 'info':
                 description += ', a gateway availability issue.'
                 remediation = _GATEWAY_REMEDIATION
@@ -195,7 +200,7 @@ class ServerErrorCheck:
                     check_id=CHECK_ID,
                     check_version=CHECK_VERSION,
                     severity=severity,
-                    subject=f'route:{host}{pattern}',
+                    subject=subject,
                     title='Unhandled server error (5xx) response',
                     description=description,
                     evidence_ids=[ev.id for ev in group],
