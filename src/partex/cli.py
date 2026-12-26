@@ -432,7 +432,36 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help='review the bundle offline in a separate run and expose its routes without replaying them',
     )
-    agent.add_argument('--no-briefing', action='store_true', help='open the chat without the opening summary')
+    briefing_group = agent.add_mutually_exclusive_group()
+    briefing_group.add_argument(
+        '--briefing',
+        dest='briefing',
+        action='store_true',
+        default=None,
+        help='show the opening model summary before chat opens (default without -p/--prompt-file)',
+    )
+    briefing_group.add_argument(
+        '--no-briefing',
+        dest='briefing',
+        action='store_false',
+        default=None,
+        help='open the chat without the opening summary (default with -p/--prompt-file)',
+    )
+    prompt_group = agent.add_mutually_exclusive_group()
+    prompt_group.add_argument(
+        '-p',
+        '--prompt',
+        default=None,
+        metavar='TEXT',
+        help='initial prompt to auto-submit as turn 1 when Pax opens (CLI-only; skips opening briefing by default)',
+    )
+    prompt_group.add_argument(
+        '--prompt-file',
+        default=None,
+        metavar='PATH',
+        help='UTF-8 file containing the initial prompt to auto-submit as turn 1 '
+        '(CLI-only; mutually exclusive with -p/--prompt)',
+    )
     agent.add_argument('--request-limit', type=_positive_int, default=None, metavar='N', help=_request_limit_help())
     agent.add_argument(
         '--thinking',
@@ -935,11 +964,19 @@ def _cmd_chat(args: argparse.Namespace) -> int:
 
 
 def _cmd_agent(args: argparse.Namespace) -> int:
-    from .agent_adapter import run_agent
+    from .agent_adapter import resolve_initial_prompt, run_agent
     from .models_config import DECISION_MODEL_ENV, resolve_decision_model, resolve_model, resolve_search_model
 
     if args.recursive and args.urls_file is None:
         print('partex: usage: --recursive requires --urls-file', file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        initial_prompt = resolve_initial_prompt(
+            prompt=args.prompt,
+            prompt_file=Path(args.prompt_file) if args.prompt_file is not None else None,
+        )
+    except ValueError as exc:
+        print(f'partex: usage: {exc}', file=sys.stderr)
         return EXIT_USAGE
     _print_credential_advisory(args.engagement)
     db_path = resolve_db_path(args.db)
@@ -976,7 +1013,8 @@ def _cmd_agent(args: argparse.Namespace) -> int:
             checks=checks,
             from_run=args.from_run,
             bundle=bundle,
-            briefing=not args.no_briefing,
+            briefing=(initial_prompt is None) if args.briefing is None else args.briefing,
+            initial_prompt=initial_prompt,
             skills=_session_skills(args),
             search_model=search_model,
             decision_model=decision_model,
