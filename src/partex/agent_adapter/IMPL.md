@@ -9,6 +9,7 @@ See [../IMPL.md](../IMPL.md) for the package overview, [RUNTIME.md](../../../RUN
 | Area | Module | Key symbols & responsibility |
 | --- | --- | --- |
 | **Session orchestration** | [`__init__.py`](__init__.py) | `run_chat`, `run_agent`, `brief`, `CHAT_SETTINGS`, `DEFAULT_REQUEST_LIMIT`, isolated Pax `SettingsStore`, and plugin wiring |
+| | [`auto.py`](auto.py), [`auto_instructions.md`](auto_instructions.md) | `run_auto`, `AutoRunResult`, `DEFAULT_AUTO_PROMPT`, `DEFAULT_AUTO_PLAN_PROMPT` — headless `agent.iter(...)` runner with `RepairToolArguments`, `WrapUpAtLimits`, `WriteGate(ask=None)`, and `--auto --plan` |
 | **Agents & tools** | [`reviewer.py`](reviewer.py) | `partex_reviewer_agent`, `build_reviewer_agent`, `BRIEFING_PROMPT` — read-only saved-run reviewer over `RunReader` |
 | | [`tester.py`](tester.py), [`tester_instructions.md`](tester_instructions.md) | `partex_tester_agent`, `build_tester_agent`, `TesterDeps`, direct tools (`http_request`, `http_request_batch`, `download_asset`, `discover_js_assets`, `run_check`, `save_report`, optional `web_search`), `DetectLoops`, and Monty `CodeMode` over `CODE_MODE_TOOLS` + read-only `/artifacts` |
 | | [`tools.py`](tools.py) | `ReviewDeps`, `frame_untrusted`, `UNTRUSTED_TAG`, and the 11 run-scoped redacted read tools in `REVIEWER_TOOLS` (including `list_surface`) |
@@ -20,6 +21,7 @@ See [../IMPL.md](../IMPL.md) for the package overview, [RUNTIME.md](../../../RUN
 | | [`targets_plugin.py`](targets_plugin.py) | `TargetsPlugin`, `TargetsControl` — operator-only `/targets` command and Pax status bar segment |
 | | [`status_plugin.py`](status_plugin.py) | `StatusPlugin`, `StatusControl` — operator-only `/status` and `/journey` commands |
 | | [`research_plugin.py`](research_plugin.py) | `ResearchPlugin`, `ResearchControl` — operator-only `/research` view of saved `web_research` answers, sources, failures, and citing reports |
+| | [`initial_prompt.py`](initial_prompt.py) | `InitialPromptPlugin`, `InitialPromptControl`, `validate_initial_prompt`, `load_prompt_file`, `resolve_initial_prompt` — operator-only CLI `-p`/`--prompt` and `--prompt-file` auto-submit on startup |
 | **Isolated one-shot model roles** | [`search.py`](search.py) | `partex_search_agent`, `build_search_agent`, `WebSearcher`, `validate_search_query`, `extract_sources` — native-only `WebSearch(local=None)`, egress validation, 20-call/session and 20-source caps, `web_research` persistence |
 | | [`decide.py`](decide.py) | `partex_decision_agent`, `DecisionRunner`, `ChoiceSpec`, `DecisionResult`, `frame_decision_excerpt`, `assert_decision_question` — stateless closed-set classifier with timeout/cap, metadata-only spans, predicate lint, and non-raising typed outcomes |
 
