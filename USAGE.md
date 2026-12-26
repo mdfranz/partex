@@ -92,6 +92,37 @@ Once Pax opens, `--plan` starts the agent in Plan Mode and restores it on `/new`
 
 On an interactive terminal, `exit_plan_mode` lets you approve the plan or request revisions. Approval restores the ordinary permission checks. Writes still pass through the write gate. Credentialed requests require approval every time. Headless sessions cannot approve a plan. Use `/plan off` for an immediate record of a skipped approval in `/journey`. The plugin detects Shift+Tab changes on the next turn, so [quitting immediately can leave a gap](https://github.com/mdfranz/partex/issues/426#issuecomment-8073263739).
 
+### Starting with an initial prompt (`-p` / `--prompt`, `--prompt-file`)
+
+Pass `-p` / `--prompt TEXT` or `--prompt-file PATH` (mutually exclusive) to auto-submit turn 1 as soon as Pax opens, while staying inside the TUI to observe, steer (`Esc`, follow-ups, slash commands), and approve writes via the write gate:
+
+```sh
+./partex.sh -p "Inspect the baseline evidence and summarize coverage gaps." http://127.0.0.1:8765/
+./partex.sh --plan --prompt-file goal.md http://127.0.0.1:8765/
+```
+
+- **CLI-only:** there is no `PARTEX_PROMPT` environment variable, so an exported value cannot unexpectedly auto-fire turn 1 in later interactive sessions.
+- **Briefing and pause:** passing `-p` or `--prompt-file` skips the opening model briefing by default; even if you pass `--briefing` explicitly on `partex agent`, startup never pauses at `Press Enter to open the chat…`.
+- **Command-injection guard:** prompts starting with `/`, starting with `!`, or equal to bare `clear` are rejected before any store or socket opens, so the initial prompt always runs as a model turn rather than a Pax slash command or shell line.
+- **Composes with `--plan`:** Plan Mode activates before turn 1 is submitted, keeping `http_request`, `http_request_batch`, `download_asset`, `run_check`, `save_report`, and `web_search` blocked until `exit_plan_mode` is approved.
+- **Wrapper exclusions:** in `partex.sh`, `-p` / `--prompt-file` are rejected with `--read-only` and `--no-tui`.
+
+### Headless `--auto` and `--auto --plan`
+
+Pass `--auto` (or set `PARTEX_AUTO=1`, strict `== '1'`; never unprefixed `AUTO`) to drive `partex_tester_agent` headlessly via `async with agent.iter(...)` with no Pax TUI or TTY requirement. Progress prints concisely to `stderr` only; the final summary prints to `stdout` (JSON automatically when non-TTY or with `--json`):
+
+```sh
+./partex.sh --auto -a "Authorized test" http://127.0.0.1:8765/
+./partex.sh --auto --plan --out plan.md -a "Authorized test" http://127.0.0.1:8765/
+```
+
+- **`--no-tui` is unchanged:** `./partex.sh --no-tui` remains model-free deterministic `partex test` + `partex show`. Combining `--auto` with `--no-tui` or `--read-only` fails fast with exit `2`.
+- **Fail-closed writes:** pairing `--auto` with `-M write|delete`, `--allow-method`, or `--max-writes` fails fast with exit `2`. `WriteGate(ask=None)` remains active at runtime so any write method or `{{cred:...}}` placeholder declared in an engagement file is denied without opening a socket.
+- **Exit codes and findings:** exit `0` (no committed findings) or `3` (committed findings) is computed from committed engine findings (`store.findings(run_id)` via `_run_exit_code`); model prose and `save_report` files alone do not trigger exit `3`. Fatal errors exit `1`; interruption exits `130`.
+- **Limit wrap-up:** `WrapUpAtLimits` disables function tools (`save_report`, `web_search`) on the final turn so `--auto` finishes cleanly with a text summary (`result.output` and `wrapped_up_by` in JSON).
+- **Headless planning (`--auto --plan`):** pre-plan capture matches interactive `--plan` (baseline on a fresh target; skipped with `--from` / `--resume`), skips `verify_search_model` with `searcher=None`, keeps all Plan Mode-denied tools blocked in code, and emits the Markdown plan to `stdout` (or `--out PATH`).
+- **Web search circuit-breaker:** with `-S` / `PARTEX_SEARCH_MODEL`, `operator_warning` routes to `stderr` and JSON `warnings`, `search_model` and `web_searches_used` are always reported, and `web_search` trips closed for the rest of the run after 2 consecutive content-filter refusal waves or 3 consecutive timeout/HTTP 5xx failures.
+
 ## Multi-model configuration: analyst, search, and decision models
 
 `partex review` and `partex test` are model-free by default. Saved-run chat uses the reviewer model. Live sessions support up to three independent model roles.
@@ -241,6 +272,9 @@ uv run partex nmap sweep.xml sv.xml --out targets.txt
 | Model turn limit | `-L N` / `PARTEX_REQUEST_LIMIT` (default `40`) | `--request-limit N` (`agent` / `chat`, default `200`) | Caps model turns per prompt before pausing for the operator |
 | Reasoning effort | `-T LEVEL` / `PARTEX_THINKING` | `--thinking minimal\|low\|medium\|high\|xhigh\|max` (`agent`) | Controls tester model reasoning effort; lower values reduce latency and spend |
 | Plan Mode startup | `--plan` / `PARTEX_PLAN=1` | `--plan` (`agent`) | Start Pax in [Plan Mode](#plan-mode-and-startup-traffic) after the startup pass. Incompatible with the wrapper's `--read-only` and `--no-tui`. |
+| Initial prompt | `-p TEXT` / `--prompt TEXT`, `--prompt-file PATH` (CLI-only) | `-p` / `--prompt`, `--prompt-file` (`agent`) | Auto-submit turn 1 on startup (no env var); skips briefing by default and never pauses on `--briefing`. Incompatible with `--read-only` and `--no-tui`. |
+| Opening briefing | (default on without `-p`) | `--briefing` / `--no-briefing` (`agent`) | Control whether `partex agent` prints an opening model summary before chat opens. |
+| Headless `--auto` | `--auto` / `PARTEX_AUTO=1`, `--json`, `--out PATH` | `--auto`, `--json`, `--out PATH` (`agent`) | Run `partex_tester_agent` headlessly via `agent.iter()` (forbids write flags and `--no-tui`; `--out` requires `--auto --plan`). Exit `0`/`3` from committed findings. |
 | TLS verification | `-k` / `PARTEX_INSECURE=1` | `--insecure` (`test` / `agent`) | Accepts invalid target certs; recorded on run/evidence and announced on `/scope add` confirmations |
 | Local trace log | `--log-file PATH\|off` / `PARTEX_LOG_FILE` | `--log-file PATH\|off` | Retains detailed model and tool context with registered credentials redacted. Treat as sensitive. Written as mode-`0600` JSONL under `logs/` by default for `review`/`test`/`verify`/`chat`/`agent` |
 | Remote Logfire | `--logfire` / `PARTEX_LOGFIRE=1` | `--logfire` | Opt-in remote span export (requires `LOGFIRE_TOKEN`); off by default |
