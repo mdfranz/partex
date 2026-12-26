@@ -31,7 +31,16 @@ from .bundle import MANIFEST_NAME, MAX_CONTENT_BYTES, MAX_HEADERS, MAX_URL_BYTES
 from .errors import ValidationFailed
 from .export import ExportStore, IncludeSecretsWarning
 from .ids import canonical_json, evidence_id
-from .models import Headers, HttpEvidence, HttpExchange, HttpRequest, HttpResponse, redact
+from .models import (
+    CREDENTIAL_REQUEST_HEADERS,
+    CREDENTIAL_RESPONSE_HEADERS,
+    Headers,
+    HttpEvidence,
+    HttpExchange,
+    HttpRequest,
+    HttpResponse,
+    redact,
+)
 from .storage import RunRecord
 
 __all__ = [
@@ -46,9 +55,6 @@ MAX_HAR_BYTES = 64 * 1024 * 1024
 
 _EVIDENCE_DIR = 'evidence'
 
-# Request headers whose values are always credentials in an operator capture, mirroring the live
-# client's blanket marking (target.py `_CREDENTIAL_REQUEST_HEADERS`); response Set-Cookie values too.
-_CREDENTIAL_REQUEST_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie'})
 _CREDENTIAL_BODY_KEY_RE = re.compile(
     r'(?:pass(?:word|wd|phrase)|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|'
     r'credential|csrf|xsrf|jwt|bearer|session[_-]?id|auth[_-]?token)|^(?:pass|pwd|otp|totp|mfa|pin|auth)$',
@@ -466,21 +472,20 @@ def _body_has_secret(body: str) -> bool:
 
 
 def _secret_fields(exchange: HttpExchange) -> list[str]:
-    """Blanket-mark credential header values and secret-bearing request bodies, mirroring live captures.
-
-    An operator capture carries whatever the browser sent and the target issued: request
-    ``Cookie``/``Authorization``/``Proxy-Authorization`` values, login/credential request bodies,
-    and every response ``Set-Cookie`` value are secrets until proven otherwise, so export/show
-    redaction works unchanged.
-    """
+    """Mark credential headers and secret-bearing request URLs and bodies in a validated HAR exchange."""
     paths: list[str] = []
+    url = urllib.parse.urlsplit(exchange.request.url)
+    if url.username is not None or any(
+        value and _CREDENTIAL_BODY_KEY_RE.search(name) for name, value in urllib.parse.parse_qsl(url.query)
+    ):
+        paths.append('$.http.request.url')
     for index, (name, _) in enumerate(exchange.request.headers):
-        if name.lower() in _CREDENTIAL_REQUEST_HEADERS:
+        if name.lower() in CREDENTIAL_REQUEST_HEADERS:
             paths.append(f'$.http.request.headers[{index}][1]')
     if exchange.request.body and _body_has_secret(exchange.request.body):
         paths.append('$.http.request.body')
     for index, (name, _) in enumerate(exchange.response.headers):
-        if name.lower() == 'set-cookie':
+        if name.lower() in CREDENTIAL_RESPONSE_HEADERS:
             paths.append(f'$.http.response.headers[{index}][1]')
     return paths
 

@@ -61,6 +61,9 @@ from partex.engagement import Engagement
 from partex.errors import BudgetExhausted, PartexError, ScopeViolation
 from partex.ids import evidence_id
 from partex.models import (
+    CREDENTIAL_REQUEST_HEADERS,
+    CREDENTIAL_RESPONSE_HEADERS,
+    CUSTOM_CREDENTIAL_HEADERS,
     REDACTED,
     SAFE_METHODS,
     ArtifactAsset,
@@ -108,12 +111,7 @@ never lands in memory, storage, or a model's context whole."""
 # exports, bundles, and lookup_evidence redact them) and stripped from outbound requests on
 # cross-origin redirects (#396). Live http_request output uses a narrowly scoped view that still
 # exposes target-issued response values so interactive login flows can echo them.
-LIVE_VISIBLE_RESPONSE_HEADERS = frozenset({'x-auth-token', 'x-csrf-token', 'x-xsrf-token'})
-
-_CREDENTIAL_REQUEST_HEADERS = (
-    frozenset({'authorization', 'proxy-authorization', 'cookie'}) | LIVE_VISIBLE_RESPONSE_HEADERS
-)
-_CREDENTIAL_RESPONSE_HEADERS = frozenset({'set-cookie'}) | LIVE_VISIBLE_RESPONSE_HEADERS
+LIVE_VISIBLE_RESPONSE_HEADERS = CUSTOM_CREDENTIAL_HEADERS
 
 
 def _default_resolver(host: str) -> str:
@@ -1195,7 +1193,7 @@ class ScopedHttpClient:
             secret_fields = [
                 f'$.artifact.headers[{index}][1]'
                 for index, (name, _) in enumerate(resp_headers)
-                if name.lower() in _CREDENTIAL_RESPONSE_HEADERS
+                if name.lower() in CREDENTIAL_RESPONSE_HEADERS
             ]
             asset = ArtifactAsset(
                 url=scrub_url(requested_url, self._secrets),
@@ -1267,7 +1265,7 @@ class ScopedHttpClient:
             excluded.add('content-type')
         source_url = evidence._wire_url or evidence.http.request.url
         if not _same_origin(source_url, destination):
-            excluded |= _CREDENTIAL_REQUEST_HEADERS
+            excluded |= CREDENTIAL_REQUEST_HEADERS
         return [(key, value) for key, value in evidence.http.request.headers if key.lower() not in excluded]
 
     async def _pin_host(self, url: str) -> None:
@@ -1345,12 +1343,12 @@ class ScopedHttpClient:
         custom auth/CSRF response headers (redacted in default exports and ``lookup_evidence``)."""
         paths: list[str] = []
         for index, (name, value) in enumerate(request.headers):
-            if name.lower() in _CREDENTIAL_REQUEST_HEADERS or self._carries_secret(value):
+            if name.lower() in CREDENTIAL_REQUEST_HEADERS or self._carries_secret(value):
                 paths.append(f'$.http.request.headers[{index}][1]')
         if body is not None and self._carries_secret(body):
             paths.append('$.http.request.body')
         for index, (name, _) in enumerate(response.headers):
-            if name.lower() in _CREDENTIAL_RESPONSE_HEADERS:
+            if name.lower() in CREDENTIAL_RESPONSE_HEADERS:
                 paths.append(f'$.http.response.headers[{index}][1]')
         return paths
 

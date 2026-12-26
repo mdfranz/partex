@@ -36,6 +36,7 @@ from partex.models import (
     redact,
 )
 from partex.storage import RunStore
+from partex.target import is_replayable
 
 FIXTURES = Path(__file__).parent.parent / 'fixtures'
 FIXTURE_HAR = FIXTURES / 'har' / 'fixture.har'
@@ -355,7 +356,7 @@ def test_import_keeps_responses_of_interest_on_static_paths(tmp_path: Path) -> N
 
 
 def test_import_marks_credential_headers_secret(tmp_path: Path) -> None:
-    """Import blanket-marks request Cookie/Authorization and response Set-Cookie values."""
+    """Import marks credential headers on each side while keeping other headers visible."""
     har = write_har(
         tmp_path / 'creds.har',
         [
@@ -364,20 +365,78 @@ def test_import_marks_credential_headers_secret(tmp_path: Path) -> None:
                 request_headers=[
                     ('Cookie', f'session={SECRET}'),
                     ('Authorization', SECRET),
+                    ('Proxy-Authorization', SECRET),
+                    ('X-Auth-Token', SECRET),
+                    ('x-Csrf-Token', SECRET),
+                    ('X-XSRF-TOKEN', SECRET),
+                    ('X-Info', 'fine'),
                 ],
-                response_headers=[('Set-Cookie', f'sid={SECRET}; Path=/; Secure'), ('X-Info', 'fine')],
+                response_headers=[
+                    ('Set-Cookie', f'sid={SECRET}; Path=/; Secure'),
+                    ('X-Auth-Token', SECRET),
+                    ('x-Csrf-Token', SECRET),
+                    ('X-XSRF-TOKEN', SECRET),
+                    ('X-Info', 'fine'),
+                ],
             )
         ],
     )
     out = tmp_path / 'bundle'
     import_har(har, out)
-    record = json.loads((out / 'evidence' / '0001.json').read_text())
-    assert record['secret_fields'] == [
-        '$.http.request.headers[0][1]',
-        '$.http.request.headers[1][1]',
-        '$.http.response.headers[0][1]',
+    [evidence] = load_bundle(out).evidence
+    assert isinstance(evidence, HttpEvidence)
+    assert evidence.secret_fields == [f'$.http.request.headers[{index}][1]' for index in range(6)] + [
+        f'$.http.response.headers[{index}][1]' for index in range(4)
     ]
-    load_bundle(out)  # paths resolve (V2): a bad marking would fail validation
+    redacted = redact(evidence)
+    assert isinstance(redacted, HttpEvidence)
+    assert SECRET not in redacted.model_dump_json()
+    assert redacted.http.request.headers[-1] == ('X-Info', 'fine')
+    assert redacted.http.response.headers[-1] == ('X-Info', 'fine')
+
+
+async def test_import_and_default_export_redact_credential_urls_and_headers(
+    tmp_store: RunStore, tmp_path: Path
+) -> None:
+    secret_urls = [
+        'https://synthetic-user:synthetic-password@app.example.test/login',
+        'https://synthetic-user@app.example.test/profile',
+        'https://app.example.test/key?API%5FKEY=synthetic-key',
+        'https://app.example.test/access?access_token=synthetic-access',
+        'https://app.example.test/token?token=&token=synthetic-token',
+        'https://app.example.test/password?password=synthetic-query-password',
+    ]
+    public_url = 'https://app.example.test/search?token=&q=public'
+    headers = [(name, SECRET) for name in ('X-Auth-Token', 'X-CSRF-Token', 'X-XSRF-Token')]
+    entries = [har_entry(url) for url in secret_urls]
+    entries.append(har_entry(public_url, request_headers=headers, response_headers=headers))
+    imported = tmp_path / 'imported'
+    import_har(write_har(tmp_path / 'creds.har', entries), imported)
+    for evidence in load_bundle(imported).evidence:
+        assert isinstance(evidence, HttpEvidence)
+        redacted = redact(evidence)
+        assert isinstance(redacted, HttpEvidence)
+        if evidence.http.request.url == public_url:
+            assert '$.http.request.url' not in evidence.secret_fields
+            assert redacted.http.request.url == public_url
+        else:
+            assert evidence.http.request.url in secret_urls
+            assert '$.http.request.url' in evidence.secret_fields
+            assert redacted.http.request.url == '<redacted>'
+            assert not is_replayable(redacted)
+
+    result = await run_review(imported, tmp_store, ['header-security'])
+    assert result.state == 'checks_complete'
+    exported = tmp_path / 'exported'
+    await export_bundle(tmp_store, result.run_id, exported)
+
+    files = bundle_files(exported)
+    assert json.loads(files[MANIFEST_NAME])['target']['base_url'] == 'https://app.example.test'
+    assert all(b'synthetic-' not in content and SECRET.encode() not in content for content in files.values())
+    exported_urls = [
+        json.loads(content)['http']['request']['url'] for name, content in files.items() if name.startswith('evidence/')
+    ]
+    assert sorted(exported_urls) == ['<redacted>'] * len(secret_urls) + [public_url]
 
 
 # ── import → review: the round-trip experiment ───────────────────────────────

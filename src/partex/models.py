@@ -33,6 +33,10 @@ Serialized as a JSON array of two-element arrays: ``[["Set-Cookie", "a=1"], ["Se
 Look headers up with :func:`get_header` / :func:`get_all` (case-insensitive), never by position.
 """
 
+CUSTOM_CREDENTIAL_HEADERS = frozenset({'x-auth-token', 'x-csrf-token', 'x-xsrf-token'})
+CREDENTIAL_REQUEST_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie'}) | CUSTOM_CREDENTIAL_HEADERS
+CREDENTIAL_RESPONSE_HEADERS = frozenset({'set-cookie'}) | CUSTOM_CREDENTIAL_HEADERS
+
 
 def get_header(headers: Sequence[tuple[str, str]], name: str) -> str | None:
     """Return the first value of header *name* (case-insensitive), or ``None``."""
