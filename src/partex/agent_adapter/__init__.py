@@ -43,6 +43,14 @@ from ..storage import RunReader, RunStore, run_artifact_dir
 from ..telemetry import run_span
 from .approval import WriteGate
 from .decide import ChoiceSpec, DecisionResult, DecisionRunner, frame_decision_excerpt
+from .initial_prompt import (
+    INITIAL_PROMPT_PLUGIN_FACTORY,
+    INITIAL_PROMPT_PLUGIN_ID,
+    InitialPromptControl,
+    current_initial_prompt,
+    resolve_initial_prompt,
+    validate_initial_prompt,
+)
 from .plan_mode import (
     PLAN_MODE_PLUGIN_FACTORY,
     PLAN_MODE_PLUGIN_ID,
@@ -76,7 +84,10 @@ SESSION_MODEL_REQUEST_TIMEOUT_SECONDS = 240.0
 
 __all__ = [
     'BRIEFING_PROMPT',
+    'DEFAULT_AUTO_PLAN_PROMPT',
+    'DEFAULT_AUTO_PROMPT',
     'DEFAULT_REQUEST_LIMIT',
+    'AutoRunResult',
     'ChoiceSpec',
     'DecisionResult',
     'DecisionRunner',
@@ -88,8 +99,11 @@ __all__ = [
     'build_search_agent',
     'build_tester_agent',
     'frame_decision_excerpt',
+    'resolve_initial_prompt',
     'run_agent',
+    'run_auto',
     'run_chat',
+    'validate_initial_prompt',
 ]
 
 
@@ -242,7 +256,8 @@ async def run_agent(
     checks: tuple[str, ...] | None = None,
     from_run: str | None = None,
     bundle: Path | None = None,
-    briefing: bool = True,
+    briefing: bool | None = None,
+    initial_prompt: str | None = None,
     skills: Sequence[AgentCapability[TesterDeps]] = (),
     search_model: SearchModelConfig | None = None,
     decision_model: DecisionModelConfig | None = None,
@@ -266,6 +281,7 @@ async def run_agent(
     *thinking* sets the tester model's reasoning effort (None leaves the provider default).
     Returns the session's run ID.
     """
+    validated_prompt = validate_initial_prompt(initial_prompt) if initial_prompt is not None else None
     console = console or Console()
     # Resolve before any run row or socket: a bad filter spec refuses startup (#218), fail closed.
     safety, search_safety = resolve_session_google_safety(model, search_model)
@@ -372,8 +388,10 @@ async def run_agent(
                 if from_run is not None and not initial_pass
                 else deps
             )
-            summary = await brief(recorded, briefing_deps, console, model_settings=safety) if briefing else None
-            await _pause_on(summary, console)
+            run_briefing = (validated_prompt is None) if briefing is None else briefing
+            summary = await brief(recorded, briefing_deps, console, model_settings=safety) if run_briefing else None
+            if validated_prompt is None:
+                await _pause_on(summary, console)
             artifacts = run_artifact_dir(store.path, session.run_id)
             artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
             # The operator-only /scope command is a Pax plugin (slash commands exist only as plugins). A
@@ -409,27 +427,43 @@ async def run_agent(
                 )
                 research_token = current_research.set(ResearchControl.for_session(session))
                 plan_token = current_plan_mode.set(plan_control)
+                initial_prompt_token = (
+                    current_initial_prompt.set(InitialPromptControl(validated_prompt))
+                    if validated_prompt is not None
+                    else None
+                )
+                builtin_plugins = [
+                    PluginSettings(id=SCOPE_PLUGIN_ID, factory=SCOPE_PLUGIN_FACTORY),
+                    PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),
+                    PluginSettings(id=STATUS_PLUGIN_ID, factory=STATUS_PLUGIN_FACTORY),
+                    PluginSettings(id=RESEARCH_PLUGIN_ID, factory=RESEARCH_PLUGIN_FACTORY),
+                    PluginSettings(id=PLAN_MODE_PLUGIN_ID, factory=PLAN_MODE_PLUGIN_FACTORY),
+                ]
+                if validated_prompt is not None:
+                    # Registered after PlanModePlugin so Plan Mode activates before turn 1 submits.
+                    builtin_plugins.append(
+                        PluginSettings(id=INITIAL_PROMPT_PLUGIN_ID, factory=INITIAL_PROMPT_PLUGIN_FACTORY)
+                    )
                 try:
                     await chat(
                         agent,
                         deps=deps,
                         load_plugins=True,
                         store=SettingsStore(Path(config_dir) / 'config.db'),
-                        builtin_plugins=(
-                            PluginSettings(id=SCOPE_PLUGIN_ID, factory=SCOPE_PLUGIN_FACTORY),
-                            PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),
-                            PluginSettings(id=STATUS_PLUGIN_ID, factory=STATUS_PLUGIN_FACTORY),
-                            PluginSettings(id=RESEARCH_PLUGIN_ID, factory=RESEARCH_PLUGIN_FACTORY),
-                            PluginSettings(id=PLAN_MODE_PLUGIN_ID, factory=PLAN_MODE_PLUGIN_FACTORY),
-                        ),
+                        builtin_plugins=tuple(builtin_plugins),
                         console=console,
                         settings=CHAT_SETTINGS,
                         usage_limits=UsageLimits(request_limit=request_limit),
                     )
                 finally:
+                    if initial_prompt_token is not None:
+                        current_initial_prompt.reset(initial_prompt_token)
                     current_plan_mode.reset(plan_token)
                     current_research.reset(research_token)
                     current_status.reset(status_token)
                     current_targets.reset(targets_token)
                     current_control.reset(scope_token)
         return session.run_id
+
+
+from .auto import DEFAULT_AUTO_PLAN_PROMPT, DEFAULT_AUTO_PROMPT, AutoRunResult, run_auto
