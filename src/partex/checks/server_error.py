@@ -63,19 +63,24 @@ DEBUG_MARKERS = (
 _NUMERIC = re.compile(r'\d+')
 _UUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
 _LONG_HEX = re.compile(r'[0-9a-fA-F]{16,}')
+_URL_CONTROL = re.compile(r'[\x00-\x1f\x7f]')
+_REQUEST_URL_FIELD = '$.http.request.url'
 
 _SEVERITY_RANK: dict[Severity, int] = {'info': 0, 'low': 1, 'medium': 2, 'high': 3, 'critical': 4}
 
 
 def _host_of(url: str) -> str | None:
-    """Lowercase host with any explicit port, or None for an unparseable URL."""
+    """Lowercase HTTP(S) host with any explicit port, or None for an invalid URL."""
+    # urlsplit strips leading spaces and certain control characters before parsing.
+    if url.startswith(' ') or _URL_CONTROL.search(url):
+        return None
     try:
         parts = urlsplit(url)
         host = (parts.hostname or '').lower()
         port = parts.port
     except ValueError:
         return None
-    if not host:
+    if parts.scheme not in {'http', 'https'} or not host or any(ch.isspace() for ch in host):
         return None
     if ':' in host:
         host = f'[{host}]'
@@ -133,12 +138,12 @@ class ServerErrorCheck:
         return any(isinstance(ev, HttpEvidence) and 500 <= ev.http.response.status_code <= 599 for ev in evidence)
 
     def review(self, evidence: Sequence[Evidence]) -> Sequence[FindingDraft]:
-        """Cite every 5xx exchange, omitting the location when its URL is unparseable."""
+        """Cite every 5xx exchange, omitting the location when its URL is secret or invalid."""
         captures: list[tuple[str | None, HttpEvidence]] = []
         by_host: dict[str, list[HttpEvidence]] = {}
         for ev in evidence:
             if isinstance(ev, HttpEvidence):
-                host = _host_of(ev.http.request.url)
+                host = None if _REQUEST_URL_FIELD in ev.secret_fields else _host_of(ev.http.request.url)
                 captures.append((host, ev))
                 if host is not None:
                     by_host.setdefault(host, []).append(ev)
@@ -155,7 +160,10 @@ class ServerErrorCheck:
         groups: dict[tuple[str | None, str | None], list[HttpEvidence]] = {}
         for host, ev in captures:
             if 500 <= ev.http.response.status_code <= 599:
-                pattern = path_pattern(ev.http.request.url) if host is not None and host not in gateway_hosts else None
+                if host is None:
+                    pattern = 'redacted-url' if _REQUEST_URL_FIELD in ev.secret_fields else 'unparseable-url'
+                else:
+                    pattern = None if host in gateway_hosts else path_pattern(ev.http.request.url)
                 groups.setdefault((host, pattern), []).append(ev)
 
         drafts: list[FindingDraft] = []
@@ -175,8 +183,9 @@ class ServerErrorCheck:
             methods = sorted({ev.http.request.method for ev in group})
             method_label = '/'.join(methods)
             if host is None:
-                subject = 'route:unparseable-url'
-                location = f'for {method_label} with an unparseable request URL'
+                subject = f'route:{pattern}'
+                url_label = 'a redacted' if pattern == 'redacted-url' else 'an unparseable'
+                location = f'for {method_label} with {url_label} request URL'
             else:
                 subject = f'route:{host}{pattern}'
                 location = f'from {host} for {method_label} {pattern}'
