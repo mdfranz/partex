@@ -12,10 +12,17 @@ from partex.models import ConfigEvidence, HttpEvidence, HttpExchange, HttpReques
 check = ServerErrorCheck()
 
 
-def _http(url: str = 'https://api.test/users/1', status: int = 500, body: str | None = 'oops', method: str = 'GET'):
+def _http(
+    url: str = 'https://api.test/users/1',
+    status: int = 500,
+    body: str | None = 'oops',
+    method: str = 'GET',
+    secret_fields: list[str] | None = None,
+) -> HttpEvidence:
     ev = HttpEvidence(
         id='placeholder',
         source='test',
+        secret_fields=secret_fields or [],
         http=HttpExchange(
             request=HttpRequest(method=method, url=url, headers=[]),
             response=HttpResponse(status_code=status, headers=[], body=body),
@@ -130,6 +137,67 @@ def test_invalid_non_error_url_does_not_hide_gateway_findings() -> None:
     route = _http('https://api.test/', status=522)
     [draft] = check.review([invalid, route])
     assert draft.evidence_ids == [route.id]
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://synthetic-user:synthetic-password@api.test:invalid/private?token=synthetic-query',
+        'https://synthetic-user:synthetic-password@[invalid/private?token=synthetic-query',
+        'synthetic-user:synthetic-password?token=synthetic-query',
+        '//synthetic-host.test/private?token=synthetic-query',
+        'custom://synthetic-host.test/private?token=synthetic-query',
+        'http://synthetic-host .test/private?token=synthetic-query',
+        'http://synthetic-host\t.test/private?token=synthetic-query',
+        'http://synthetic-host\x7f.test/private?token=synthetic-query',
+    ],
+)
+@pytest.mark.parametrize('secret_fields', [[], ['$.http.request.url']])
+def test_malformed_url_is_omitted_without_losing_findings(url: str, secret_fields: list[str]) -> None:
+    malformed = _http(url, status=522, secret_fields=secret_fields)
+    repeated = _http(url, status=522, method='POST', secret_fields=secret_fields)
+    valid = _http('https://api.test/health', status=522)
+
+    malformed_draft, valid_draft = check.review([malformed, valid, repeated])
+
+    assert malformed_draft.subject == ('route:redacted-url' if secret_fields else 'route:unparseable-url')
+    assert malformed_draft.evidence_ids == [malformed.id, repeated.id]
+    assert malformed_draft.severity == 'info'
+    for secret in (url, 'synthetic-host', 'synthetic-user', 'synthetic-password', 'synthetic-query', '/private'):
+        assert secret not in malformed_draft.subject
+        assert secret not in malformed_draft.description
+    assert valid_draft.subject == 'route:api.test/health'
+    assert valid_draft.evidence_ids == [valid.id]
+
+
+def test_secret_parseable_urls_are_redacted_and_excluded_from_gateway_rollups() -> None:
+    secret_fields = ['$.http.request.url']
+    first = _http(
+        'https://synthetic-host.test/reset/synthetic-path-token?token=synthetic-query',
+        status=522,
+        secret_fields=secret_fields,
+    )
+    second = _http('https://synthetic-host.test/recover/synthetic-other-token', status=522, secret_fields=secret_fields)
+    public = _http('https://synthetic-host.test/health', status=522)
+
+    redacted, visible = check.review([first, second, public])
+
+    assert (redacted.subject, redacted.severity, redacted.evidence_ids) == (
+        'route:redacted-url',
+        'info',
+        [first.id, second.id],
+    )
+    assert 'with a redacted request URL' in redacted.description
+    for secret in (
+        'synthetic-host',
+        '/reset',
+        '/recover',
+        'synthetic-path-token',
+        'synthetic-other-token',
+        'synthetic-query',
+    ):
+        assert secret not in redacted.description
+    assert (visible.subject, visible.evidence_ids) == ('route:synthetic-host.test/health', [public.id])
 
 
 def test_groups_by_host_and_path_pattern() -> None:
