@@ -260,15 +260,24 @@ async def test_live_session_reads_new_research_scrubs_credentials_and_writes_not
                 assert registry.runs_during_turn(text)
 
             assert 'No web research in' in await registry.execute_async('/research')
-            secret = 'hunter2-long-secret-value'
-            await _add(tmp_store, session.run_id, f'{"x" * 80} {secret}', answer=f'the value is {secret}')
+            secret = 'Hunter2-long-secret-value'
+            research_id = await _add(
+                tmp_store,
+                session.run_id,
+                f'{"x" * 80} {secret}',
+                answer=f'the value is {secret}',
+                sources=[{'url': f'https://{secret}.example/info', 'title': None}],
+            )
+            _save_report(tmp_store, session.run_id, f'notes-{secret}', research_id)
             session.client.credentials.set('PARTEX_CRED_TEST', secret)
             calls = await tmp_store.tool_calls(session.run_id)
             sent = len(target_app.requests)
             for text in ('/research', '/research 1', '/research --all'):
                 out = await registry.execute_async(text)
                 assert 'x' * 80 in out
-                assert 'hunter2' not in out  # not even a truncated prefix
+                assert 'hunter2' not in out.lower()  # Includes truncated and lowercased forms.
+                assert 'notes-<redacted>.md' in out
+                assert '1 source: <redacted>' in out or '  1. <redacted>' in out
             assert await tmp_store.tool_calls(session.run_id) == calls
             assert len(target_app.requests) == sent
         finally:

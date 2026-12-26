@@ -25,7 +25,7 @@ from pydantic_ai_pax.plugins import Plugin
 
 from ..engine import LiveSession
 from ..errors import PartexError
-from ..models import scrub_secrets
+from ..models import REDACTED, carries_secret, scrub_secrets
 from ..status import latest_usable_run_id
 from ..storage import (
     RunReader,
@@ -159,10 +159,13 @@ def _when(created_at: str, *, date: bool = False) -> str:
     return stamp.strftime('%Y-%m-%d %H:%M' if date else '%H:%M')
 
 
-def _source_name(source: dict[str, Any]) -> str:
-    """The site a source names: its host, or its title when the link is only a provider redirect."""
+def _source_name(view: _View, source: dict[str, Any]) -> str:
+    """Get the source label, checking the raw URL before hostname normalization."""
+    url = str(source.get('url') or '')
+    if carries_secret(url, view.secrets):
+        return REDACTED
     try:
-        host = urlsplit(str(source.get('url') or '')).hostname or ''
+        host = urlsplit(url).hostname or ''
     except ValueError:
         host = ''
     if not host or host in _REDIRECT_HOSTS:
@@ -171,7 +174,7 @@ def _source_name(source: dict[str, Any]) -> str:
 
 
 def _sources_summary(view: _View, entry: WebResearchRecord) -> str:
-    names = list(dict.fromkeys(view.text(_source_name(source), 40) for source in entry.sources))
+    names = list(dict.fromkeys(view.text(_source_name(view, source), 40) for source in entry.sources))
     count = len(entry.sources)
     if not names:
         return 'no sources'
@@ -199,7 +202,7 @@ def _render_run(
         if entry.truncated:
             details.append('answer truncated')
         if reports := citations.reports.get(entry.id):
-            details.append(f'cited in {", ".join(reports)}')
+            details.append(f'cited in {", ".join(map(view.text, reports))}')
         row = [
             f'{label:>3}  {_when(entry.created_at)}  {entry.id}  {view.text(entry.query, _QUERY_CHARS)}',
             f'            {" · ".join(details)}',
@@ -221,14 +224,14 @@ def _render_run(
 
 def _render_entry(view: _View, run_id: str, entry: WebResearchRecord, citations: _Citations) -> str:
     where = '' if run_id == view.run_id else ' (not the current run)'
+    reports = ', '.join(map(view.text, citations.reports.get(entry.id, ()))) or 'no saved report'
     lines = [
         f'Web research {entry.id} ({_NOT_EVIDENCE})',
         f'Query:    {view.text(entry.query)}',
         f'Run:      {run_id}{where}',
         f'Time:     {_when(entry.created_at, date=True)} UTC',
         f'Model:    {view.text(entry.model)}',
-        f'Cited in: {", ".join(citations.reports.get(entry.id, ())) or "no saved report"}'
-        + (' (some reports could not be read)' if citations.incomplete else ''),
+        f'Cited in: {reports}' + (' (some reports could not be read)' if citations.incomplete else ''),
         '',
         'Answer' + (' (truncated when it was saved):' if entry.truncated else ':'),
         *view.block(entry.answer),
@@ -236,7 +239,7 @@ def _render_entry(view: _View, run_id: str, entry: WebResearchRecord, citations:
         f'Sources ({len(entry.sources)}; links are not checked):',
     ]
     for number, source in enumerate(entry.sources, start=1):
-        lines.append(f'{number:>3}. {view.text(source.get("title") or _source_name(source))}')
+        lines.append(f'{number:>3}. {view.text(source.get("title") or _source_name(view, source))}')
         lines.append(f'     {view.text(source.get("url") or "(no link)")}')
     return '\n'.join(lines)
 
