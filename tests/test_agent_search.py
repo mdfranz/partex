@@ -882,9 +882,7 @@ async def test_web_search_persists_research_and_read_tools_expose_it_across_sess
         result = _inner(framed, 'web_search')
         research_id = result['research_id']
         assert research_id.startswith('wr_')
-        assert result['sources'] == [
-            {'url': 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA', 'title': 'nvd.nist.gov'}
-        ]
+        assert result['sources'] == [{'title': 'nvd.nist.gov'}]
         (entry,) = await store.web_research(session.run_id)
         assert (entry.id, entry.model, entry.auth_mode) == (research_id, 'google-cloud:gemini-test', 'adc')
         calls = [call for call in await store.tool_calls(session.run_id) if call.tool == 'web_search']
@@ -1743,3 +1741,190 @@ async def test_parallel_content_filter_wave_allows_factual_follow_up_and_resets_
     assert './partex.sh --resume' in warnings[0]
     assert 'Stop calling web_search' in str(wave4_exc.value)
     assert './partex.sh' not in str(wave4_exc.value)
+
+
+async def test_google_redirect_urls_stripped_from_model_payload_only() -> None:
+    """#500: opaque Google redirect URLs stay in audit/record rows while model output keeps deduplicated titles."""
+    raw_sources = [
+        {'uri': 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA1', 'domain': 'vite.dev'},
+        {'uri': 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA2', 'domain': 'vite.dev'},
+        {'uri': 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA3'},
+        {'uri': 'https://rolldown.rs/guide/', 'title': 'Rolldown Guide'},
+        {'uri': 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA4', 'title': 'rolldown.rs'},
+    ]
+    model = FakeNativeSearchModel(answer='Rolldown is the default Vite 8 bundler.', sources_content=raw_sources)
+    config = SearchModelConfig(
+        spec='google:gemini-test', provider='google', model_name='gemini-test', auth_mode='api_key', model=model
+    )
+    searcher = WebSearcher(config=config, agent=build_search_agent(model, provider='google'))
+    recorded_sources: list[dict[str, Any]] = []
+    audited_sources: list[str] = []
+
+    async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        audited_sources.extend(result['sources'])
+
+    async def record(**kwargs: Any) -> str:
+        recorded_sources.extend(kwargs['sources'])
+        return 'wr_test1234567890'
+
+    framed = await searcher.search('rolldown vite bundler', secrets=(), audit=audit, record=record)
+    inner = _inner(framed, 'web_search')
+    assert inner['sources'] == [
+        {'title': 'vite.dev'},
+        {'url': 'https://rolldown.rs/guide/', 'title': 'Rolldown Guide'},
+        {'title': 'rolldown.rs'},
+    ]
+    assert inner['research_id'] == 'wr_test1234567890'
+    expected_urls = [s['uri'] for s in raw_sources]
+    assert audited_sources == []  # record() owns the audit row when supplied
+    assert [s['url'] for s in recorded_sources] == expected_urls
+
+    # Plain audit path (no record callback) also keeps raw URLs.
+    await searcher.search('rolldown vite bundler again', secrets=(), audit=audit)
+    assert audited_sources == expected_urls
+
+
+async def test_mixed_outcome_concurrent_wave_is_order_independent() -> None:
+    """#500: a sibling success in a mixed concurrent wave prevents/resets streak inflation regardless of order."""
+
+    async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        pass
+
+    def make_model(
+        *, ok_entered: anyio.Event, release_ok: anyio.Event, bad_entered: anyio.Event, release_bad: anyio.Event
+    ) -> FakeNativeSearchModel:
+        class MixedWaveModel(FakeNativeSearchModel):
+            async def request(
+                self,
+                messages: list[ModelMessage],
+                model_settings: ModelSettings | None,
+                model_request_parameters: ModelRequestParameters,
+            ) -> ModelResponse:
+                prompt_text = json.dumps([str(m) for m in messages])
+                if 'wave-ok' in prompt_text:
+                    ok_entered.set()
+                    await release_ok.wait()
+                    return await super().request(messages, model_settings, model_request_parameters)
+                if 'wave-bad' in prompt_text:
+                    bad_entered.set()
+                    await release_bad.wait()
+                return ModelResponse(
+                    parts=[],
+                    finish_reason='content_filter',
+                    provider_details={'finish_reason': 'PROHIBITED_CONTENT'},
+                    model_name='gemini-test',
+                )
+
+        return MixedWaveModel(answer='Factual docs answer.')
+
+    # Order 1: success finishes first, sibling hits content_filter second.
+    ok1, rel_ok1, bad1, rel_bad1 = anyio.Event(), anyio.Event(), anyio.Event(), anyio.Event()
+    warnings1: list[str] = []
+    model1 = make_model(ok_entered=ok1, release_ok=rel_ok1, bad_entered=bad1, release_bad=rel_bad1)
+    searcher1 = WebSearcher(
+        config=SearchModelConfig(
+            spec='google:gemini-test', provider='google', model_name='gemini-test', auth_mode='api_key', model=model1
+        ),
+        agent=build_search_agent(model1, provider='google'),
+        operator_warning=warnings1.append,
+    )
+    with pytest.raises(ToolFailed):
+        await searcher1.search('prior block', secrets=(), audit=audit)
+    assert searcher1.consecutive_filtered_waves == 1
+
+    async def run_ok(searcher: WebSearcher) -> None:
+        await searcher.search('wave-ok query', secrets=(), audit=audit)
+
+    async def run_bad(searcher: WebSearcher) -> None:
+        with pytest.raises(ToolFailed):
+            await searcher.search('wave-bad query', secrets=(), audit=audit)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(run_ok, searcher1)
+        tg.start_soon(run_bad, searcher1)
+        await ok1.wait()
+        await bad1.wait()
+        rel_ok1.set()
+        await anyio.wait_all_tasks_blocked()
+        rel_bad1.set()
+
+    assert searcher1.consecutive_filtered_waves == 0
+    assert warnings1 == []
+
+    # Order 2: sibling hits content_filter first, success finishes second -> wave still ends reset to 0.
+    ok2, rel_ok2, bad2, rel_bad2 = anyio.Event(), anyio.Event(), anyio.Event(), anyio.Event()
+    model2 = make_model(ok_entered=ok2, release_ok=rel_ok2, bad_entered=bad2, release_bad=rel_bad2)
+    searcher2 = WebSearcher(
+        config=SearchModelConfig(
+            spec='google:gemini-test', provider='google', model_name='gemini-test', auth_mode='api_key', model=model2
+        ),
+        agent=build_search_agent(model2, provider='google'),
+    )
+    with pytest.raises(ToolFailed):
+        await searcher2.search('prior block', secrets=(), audit=audit)
+    assert searcher2.consecutive_filtered_waves == 1
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(run_ok, searcher2)
+        tg.start_soon(run_bad, searcher2)
+        await ok2.wait()
+        await bad2.wait()
+        rel_bad2.set()
+        await anyio.wait_all_tasks_blocked()
+        rel_ok2.set()
+
+    assert searcher2.consecutive_filtered_waves == 0
+    with pytest.raises(ToolFailed):
+        await searcher2.search('next single block', secrets=(), audit=audit)
+    assert searcher2.consecutive_filtered_waves == 1
+
+
+async def test_web_search_span_records_model_on_error_and_refusal_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#500: partex.web_search emits model on HTTP errors, egress refusals, and cap refusals too."""
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    class HttpErrorModel(FakeNativeSearchModel):
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            raise ModelHTTPError(status_code=429, model_name='gemini-test', body={'error': 'rate limit'})
+
+    monkeypatch.setattr(Agent, '_instrument_default', Agent._instrument_default)
+    log_path = tmp_path / 'model-attr.jsonl'
+    configure_telemetry(
+        log_path=log_path,
+        remote=False,
+        service_version='test',
+        remote_processors=[SimpleSpanProcessor(InMemorySpanExporter())],
+    )
+    model = HttpErrorModel()
+    config = SearchModelConfig(
+        spec='google:gemini-test', provider='google', model_name='gemini-test', auth_mode='api_key', model=model
+    )
+    searcher = WebSearcher(config=config, agent=build_search_agent(model, provider='google'), max_calls=1)
+
+    async def audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        pass
+
+    with pytest.raises(ToolFailed, match='HTTP 429'):
+        await searcher.search('framework docs', secrets=(), audit=audit)
+    with pytest.raises(ToolFailed, match='empty'):
+        await searcher.search('   ', secrets=(), audit=audit)
+    with pytest.raises(ToolFailed, match='cap reached'):
+        await searcher.search('second framework docs', secrets=(), audit=audit)
+
+    ws_spans = [
+        json.loads(line)
+        for line in log_path.read_text().splitlines()
+        if json.loads(line)['name'] == 'partex.web_search'
+    ]
+    assert len(ws_spans) == 3
+    assert [s['attributes'].get('model') for s in ws_spans] == ['google:gemini-test'] * 3
+    assert ws_spans[0]['attributes']['status_code'] == 429
+    assert ws_spans[1]['attributes']['refused'] == 'empty'
+    assert ws_spans[2]['attributes']['refused'] == 'cap'

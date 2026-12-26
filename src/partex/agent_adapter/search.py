@@ -142,6 +142,7 @@ _PARTEX_ID_RE = re.compile(r'\b(?:ev|fn)_[A-Za-z0-9_-]+\b')
 _URL_RE = re.compile(r'[a-zA-Z][a-zA-Z0-9+.-]*://\S+')
 _SAFE_FILTER_REASON_RE = re.compile(r'^[A-Za-z0-9_-]{1,40}$')
 _RECITATION_REASONS = frozenset({'RECITATION', 'IMAGE_RECITATION'})
+_GOOGLE_GROUNDING_REDIRECT_HOST = 'vertexaisearch.cloud.google.com'
 
 SEARCH_AGENT_INSTRUCTIONS = """\
 Answer the technical documentation, software architecture, configuration, release-notes, or public advisory question concisely and factually using only web search results.
@@ -282,6 +283,26 @@ def extract_source_urls(messages: Sequence[ModelMessage]) -> list[str]:
     return [source['url'] or '' for source in extract_sources(messages)]
 
 
+def _model_facing_sources(sources: Sequence[dict[str, str | None]]) -> list[dict[str, str | None]]:
+    """Strip opaque Google grounding redirect URLs from model-facing ``sources`` while keeping direct URLs.
+
+    Raw redirect URLs remain in SQLite ``web_research`` and ``tool_calls`` audit rows for provenance (#113);
+    the tester model receives only deduplicated ``{"title": ...}`` labels for those entries (#500).
+    """
+    out: list[dict[str, str | None]] = []
+    seen_redirect_titles: set[str] = set()
+    for source in sources:
+        url = source.get('url')
+        if isinstance(url, str) and urlsplit(url).hostname == _GOOGLE_GROUNDING_REDIRECT_HOST:
+            title = source.get('title')
+            if isinstance(title, str) and title and title not in seen_redirect_titles:
+                seen_redirect_titles.add(title)
+                out.append({'title': title})
+        else:
+            out.append(source)
+    return out
+
+
 def _search_settings(provider: SearchProvider) -> AnthropicModelSettings | OpenAIResponsesModelSettings | None:
     match provider:
         case 'anthropic':
@@ -379,6 +400,7 @@ class WebSearcher:
     _in_flight: int = 0
     _wave_id: int = 0
     _last_filtered_wave: int = 0
+    _last_succeeded_wave: int = 0
 
     def _operator_content_filter_warning(self) -> str:
         """Operator-facing console message recommending a ``--search-model`` switch (#390, #500)."""
@@ -395,7 +417,7 @@ class WebSearcher:
         self.content_filter_results += 1
         if wave is None:
             self.consecutive_filtered_waves += 1
-        elif self._last_filtered_wave != wave:
+        elif self._last_succeeded_wave != wave and self._last_filtered_wave != wave:
             self._last_filtered_wave = wave
             self.consecutive_filtered_waves += 1
 
@@ -437,6 +459,7 @@ class WebSearcher:
         with logfire.span(
             'partex.web_search',
             provider=self.config.provider,
+            model=self.config.spec,
             mode=self.config.auth_mode,
             project=self.config.project,
         ) as span:
@@ -460,8 +483,11 @@ class WebSearcher:
             wave = self._wave_id
             self._in_flight += 1
             try:
-                with anyio.fail_after(SEARCH_TIMEOUT) as deadline:
-                    result = await self.agent.run(cleaned)
+                try:
+                    with anyio.fail_after(SEARCH_TIMEOUT) as deadline:
+                        result = await self.agent.run(cleaned)
+                finally:
+                    self._in_flight -= 1
             except TimeoutError:
                 error = 'timeout' if deadline.cancelled_caught else 'provider-timeout'
                 reason = (
@@ -483,7 +509,6 @@ class WebSearcher:
                     audit_error['filter_reason'] = filter_reason
                     span.set_attribute('filter_reason', filter_reason)
                 span.set_attribute('error', 'content-filter')
-                span.set_attribute('model', self.config.spec)
                 if filter_usage is not None:
                     span.set_attribute('input_tokens', filter_usage.input_tokens)
                     span.set_attribute('output_tokens', filter_usage.output_tokens)
@@ -507,14 +532,11 @@ class WebSearcher:
                 await audit('web_search', self._base_audit_args(cleaned), {'error': str(exc)})
                 span.set_attribute('error', type(exc).__name__)  # str(exc) can carry the response body
                 raise ToolFailed(f'web search failed: {exc}') from exc
-            finally:
-                self._in_flight -= 1
 
-            if self._last_filtered_wave != wave:
-                self.consecutive_filtered_waves = 0
+            self._last_succeeded_wave = wave
+            self.consecutive_filtered_waves = 0
 
             usage = result.usage
-            span.set_attribute('model', self.config.spec)
             span.set_attribute('model_requests', usage.requests)  # more than 1 means the model was asked again
             span.set_attribute('input_tokens', usage.input_tokens)
             span.set_attribute('output_tokens', usage.output_tokens)
@@ -531,7 +553,7 @@ class WebSearcher:
             payload: dict[str, Any] = {
                 'query': cleaned,
                 'answer': bounded_answer,
-                'sources': sources,
+                'sources': _model_facing_sources(sources),
                 'truncated': truncated,
                 **sources_extra,
             }
