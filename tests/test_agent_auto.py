@@ -434,6 +434,7 @@ def test_partex_sh_auto_flags_and_no_tui_unchanged(tmp_path: Path) -> None:
         (['--auto', '--max-writes', '5'], None, 'forbids write methods'),
         (['--auto', '--read-only', 'run_' + '1' * 32], None, '--read-only'),
         (['--auto', '--out', 'plan.md'], None, '--out requires --auto --plan'),
+        (['--auto', '--plan', '--out', ''], None, '--out must not be empty'),
         (['--out', 'plan.md'], None, '--out requires --auto --plan'),
         (['--json'], None, '--json requires --auto'),
     ]:

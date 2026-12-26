@@ -120,11 +120,13 @@ NO_TUI=${NO_TUI:-}
 AUTO_MODE=
 [[ ${PARTEX_AUTO:-} == 1 ]] && AUTO_MODE=1
 OUT_FILE=
+OUT_FILE_SET=
 JSON_OUT=
 PLAN_MODE=${PARTEX_PLAN:+1}
 PROMPT=
 PROMPT_SET=
 PROMPT_FILE=
+PROMPT_FILE_SET=
 MAX_REQUESTS=${PARTEX_MAX_REQUESTS:-50}
 MAX_RPS=${PARTEX_MAX_RPS:-2}
 ALLOW_METHODS=(${PARTEX_ALLOW_METHODS:-})
@@ -167,9 +169,9 @@ while [[ $# -gt 0 ]]; do
     --plan) PLAN_MODE=1; shift ;;
     --auto) AUTO_MODE=1; shift ;;
     --json) JSON_OUT=1; shift ;;
-    --out) OUT_FILE=${2?$1 needs a value}; shift 2 ;;
+    --out) OUT_FILE=${2?$1 needs a value}; OUT_FILE_SET=1; shift 2 ;;
     -p|--prompt) PROMPT=${2?$1 needs a value}; PROMPT_SET=1; shift 2 ;;
-    --prompt-file) PROMPT_FILE=${2?$1 needs a value}; shift 2 ;;
+    --prompt-file) PROMPT_FILE=${2?$1 needs a value}; PROMPT_FILE_SET=1; shift 2 ;;
     --no-tui) NO_TUI=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
@@ -179,8 +181,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ $# -eq 0 || -n $TARGET_URL ]] || TARGET_URL=$1
-[[ -z $PROMPT_SET || -z $PROMPT_FILE ]] || { echo "-p/--prompt and --prompt-file are mutually exclusive" >&2; exit 2; }
-[[ -z $PROMPT_SET || -n ${PROMPT//[[:space:]]/} ]] || { echo "-p/--prompt must not be empty" >&2; exit 2; }
+[[ -z $PROMPT_SET || -z $PROMPT_FILE_SET ]] || { echo "-p/--prompt and --prompt-file are mutually exclusive" >&2; exit 2; }
+[[ -z $PROMPT_FILE_SET || -n $PROMPT_FILE ]] || { echo "--prompt-file must not be empty" >&2; exit 2; }
+[[ -z $OUT_FILE_SET || -n $OUT_FILE ]] || { echo "--out must not be empty" >&2; exit 2; }
+if [[ ( -n $PROMPT_SET || -n $PROMPT_FILE_SET ) && -n $READ_ONLY ]]; then
+  echo "-p/--prompt and --prompt-file are only for live agent sessions; drop them with --read-only" >&2
+  exit 2
+fi
+if [[ ( -n $PROMPT_SET || -n $PROMPT_FILE_SET ) && ( -n $NO_TUI || ${PARTEX_NO_TUI:-} == 1 ) ]]; then
+  echo "-p/--prompt and --prompt-file need an agent session; drop them with --no-tui" >&2
+  exit 2
+fi
 case $OUT_FILE in ''|/*) ;; *) OUT_FILE=$PWD/$OUT_FILE ;; esac
 if [[ -n $AUTO_MODE && ( -n $NO_TUI || ${PARTEX_NO_TUI:-} == 1 ) ]]; then
   echo "--auto and --no-tui are mutually exclusive" >&2
@@ -194,7 +205,7 @@ if [[ -n $AUTO_MODE && ( $METHOD != read || ${#ALLOW_METHODS[@]} -gt 0 || -n $MA
   echo "--auto forbids write methods (-M write|delete, --allow-method, --max-writes)" >&2
   exit 2
 fi
-if [[ -n $OUT_FILE && ( -z $AUTO_MODE || -z $PLAN_MODE ) ]]; then
+if [[ -n $OUT_FILE_SET && ( -z $AUTO_MODE || -z $PLAN_MODE ) ]]; then
   echo "--out requires --auto --plan" >&2
   exit 2
 fi
@@ -203,7 +214,24 @@ if [[ -n $JSON_OUT && -z $AUTO_MODE ]]; then
   exit 2
 fi
 case $PROMPT_FILE in ''|/*) ;; *) PROMPT_FILE=$PWD/$PROMPT_FILE ;; esac
-if [[ -n $PROMPT_FILE ]]; then
+_validate_prompt_text() {
+  python3 -c 'import sys
+text = sys.argv[1].strip()
+if not text:
+    print("initial prompt must not be empty", file=sys.stderr)
+    raise SystemExit(2)
+if text.startswith(("/", "!")) or text.lower() == "clear":
+    print(
+        "initial prompt cannot start with '\''/'\'' or '\''!'\'' or be '\''clear'\'' "
+        "(Pax treats those as commands); phrase it as a model prompt instead",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)' "$1"
+}
+if [[ -n $PROMPT_SET ]]; then
+  _validate_prompt_text "$PROMPT" || exit 2
+fi
+if [[ -n $PROMPT_FILE_SET ]]; then
   [[ -f $PROMPT_FILE ]] || { echo "prompt file not found: $PROMPT_FILE" >&2; exit 2; }
   python3 -c 'import pathlib, sys
 try:
@@ -214,13 +242,21 @@ except UnicodeDecodeError:
 except OSError as exc:
     print(f"cannot read prompt file {sys.argv[1]}: {exc.strerror or exc}", file=sys.stderr)
     raise SystemExit(2)
-if not text.strip():
+stripped = text.strip()
+if not stripped:
     print("initial prompt must not be empty", file=sys.stderr)
+    raise SystemExit(2)
+if stripped.startswith(("/", "!")) or stripped.lower() == "clear":
+    print(
+        "initial prompt cannot start with '\''/'\'' or '\''!'\'' or be '\''clear'\'' "
+        "(Pax treats those as commands); phrase it as a model prompt instead",
+        file=sys.stderr,
+    )
     raise SystemExit(2)' "$PROMPT_FILE" || exit 2
 fi
 PROMPT_ARGS=()
 [[ -z $PROMPT_SET ]] || PROMPT_ARGS=("--prompt=$PROMPT")
-[[ -z $PROMPT_FILE ]] || PROMPT_ARGS=(--prompt-file "$PROMPT_FILE")
+[[ -z $PROMPT_FILE_SET ]] || PROMPT_ARGS=(--prompt-file "$PROMPT_FILE")
 [[ $MAX_REQUESTS =~ ^(0|[1-9][0-9]*)$ ]] || { echo "MAX_REQUESTS must be 0 (unlimited) or a positive integer, got: $MAX_REQUESTS" >&2; exit 2; }
 [[ $REQUEST_LIMIT =~ ^[1-9][0-9]*$ ]] || { echo "REQUEST_LIMIT must be a positive integer, got: $REQUEST_LIMIT" >&2; exit 2; }
 [[ -z $THINKING || $THINKING =~ ^(minimal|low|medium|high|xhigh|max)$ ]] || { echo "THINKING must be minimal, low, medium, high, xhigh or max, got: $THINKING" >&2; exit 2; }
@@ -287,7 +323,6 @@ print(runs[-1]["id"] if runs else "")')
   if [[ -n $READ_ONLY ]]; then
     [[ -z $BUNDLE ]] || { echo "--read-only reviews a saved run; drop -b/--bundle (nothing is sent)" >&2; exit 2; }
     [[ -z $PLAN_MODE ]] || { echo "--plan is only for live agent sessions; drop --plan with --read-only" >&2; exit 2; }
-    [[ -z $PROMPT_SET && -z $PROMPT_FILE ]] || { echo "-p/--prompt and --prompt-file are only for live agent sessions; drop them with --read-only" >&2; exit 2; }
     exec uv run --quiet partex chat "$RUN_ID" --db "$DB" --model "$MODEL" ${ROUTE:+--gateway-route "$ROUTE"}
   fi
   [[ -z $TARGET_URL ]] || { echo "--resume continues the run's recorded target; drop $TARGET_URL (or start a new session without --resume)" >&2; exit 2; }
@@ -407,7 +442,6 @@ fi
 
 if [[ -n $NO_TUI ]]; then
   [[ -z $PLAN_MODE ]] || { echo "--plan needs the interactive agent session; drop --plan with --no-tui" >&2; exit 2; }
-  [[ -z $PROMPT_SET && -z $PROMPT_FILE ]] || { echo "-p/--prompt and --prompt-file need the interactive agent session; drop them with --no-tui" >&2; exit 2; }
   rc=0
   result=$(partex test "$eng" --authorized --checks version-disclosure --db "$DB" ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive}) || rc=$?
   printf '%s\n' "$result"

@@ -339,6 +339,8 @@ def test_cli_ignores_partex_prompt_env_and_forwards_briefing_default(
 
     monkeypatch.setenv('PARTEX_PROMPT', 'should be ignored')
     monkeypatch.setattr(partex.agent_adapter, 'run_agent', fake_run_agent)
+    monkeypatch.setattr('sys.stdin.isatty', lambda: True)
+    monkeypatch.setattr('sys.stdout.isatty', lambda: True)
 
     assert main(['agent', str(eng), '--authorized', '--model', 'openai:gpt-5']) == 0
     assert seen[-1]['initial_prompt'] is None
@@ -361,6 +363,86 @@ def test_cli_ignores_partex_prompt_env_and_forwards_briefing_default(
     assert main(['agent', str(eng), '--authorized', '--model', 'openai:gpt-5', '--no-briefing']) == 0
     assert seen[-1]['initial_prompt'] is None
     assert seen[-1]['briefing'] is False
+
+
+def test_cli_interactive_prompt_without_tty_fails_before_store_or_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    eng = tmp_path / 'engagement.json'
+    eng.write_text('{}', encoding='utf-8')
+    db = tmp_path / 'missing.db'
+    opened: list[str] = []
+
+    async def forbid_open(*args: Any, **kwargs: Any) -> Any:
+        opened.append('open')
+        raise AssertionError('RunReader.open should not be called')
+
+    async def forbid_run(*args: Any, **kwargs: Any) -> Any:
+        opened.append('run')
+        raise AssertionError('run_agent should not be called')
+
+    async def fake_auto(*args: Any, **kwargs: Any) -> Any:
+        from partex.agent_adapter.auto import AutoRunResult
+
+        return AutoRunResult(
+            run_id='run_' + 'e' * 32,
+            state='checks_complete',
+            plan_mode=False,
+            output='ok',
+            findings_count=0,
+            has_findings=False,
+            requests_spent=0,
+            model_requests=1,
+            input_tokens=0,
+            output_tokens=0,
+            wrapped_up_by=None,
+            search_model=None,
+            web_searches_used=0,
+        )
+
+    monkeypatch.setattr(RunReader, 'open', forbid_open)
+    monkeypatch.setattr(partex.agent_adapter, 'run_agent', forbid_run)
+    monkeypatch.setattr(partex.agent_adapter, 'run_auto', fake_auto)
+
+    # stdin non-TTY
+    monkeypatch.setattr('sys.stdin.isatty', lambda: False)
+    monkeypatch.setattr('sys.stdout.isatty', lambda: True)
+    assert (
+        main(['agent', str(eng), '--authorized', '--db', str(db), '--model', 'openai:gpt-5', '-p', 'Check headers'])
+        == EXIT_USAGE
+    )
+    assert opened == []
+    assert 'require an interactive terminal' in capsys.readouterr().err
+
+    # stdout non-TTY
+    monkeypatch.setattr('sys.stdin.isatty', lambda: True)
+    monkeypatch.setattr('sys.stdout.isatty', lambda: False)
+    assert (
+        main(['agent', str(eng), '--authorized', '--db', str(db), '--model', 'openai:gpt-5', '-p', 'Check headers'])
+        == EXIT_USAGE
+    )
+    assert opened == []
+    assert 'require an interactive terminal' in capsys.readouterr().err
+
+    # --auto is allowed without a TTY.
+    monkeypatch.setattr('sys.stdin.isatty', lambda: False)
+    assert (
+        main(
+            [
+                'agent',
+                str(eng),
+                '--authorized',
+                '--db',
+                str(db),
+                '--model',
+                'openai:gpt-5',
+                '--auto',
+                '-p',
+                'Check headers',
+            ]
+        )
+        == 0
+    )
 
 
 # ── partex.sh wrapper validation and forwarding ───────────────────────────────
@@ -395,6 +477,10 @@ def test_partex_sh_ignores_partex_prompt_env_and_rejects_bad_combos(tmp_path: Pa
     empty_file.write_text('  \n', encoding='utf-8')
     binary_file = tmp_path / 'bad.md'
     binary_file.write_bytes(b'\xff\xfe')
+    cmd_file = tmp_path / 'cmd.md'
+    cmd_file.write_text('/plan\n', encoding='utf-8')
+    fake_har = tmp_path / 'traffic.har'
+    fake_har.write_text('{}', encoding='utf-8')
 
     proc, calls = _run_wrapper(
         tmp_path,
@@ -409,11 +495,19 @@ def test_partex_sh_ignores_partex_prompt_env_and_rejects_bad_combos(tmp_path: Pa
 
     for extra, msg in [
         (['-p', 'hi', '--prompt-file', str(prompt_file)], 'mutually exclusive'),
+        (['-p', 'hi', '--prompt-file', ''], 'mutually exclusive'),
+        (['--prompt-file', ''], 'must not be empty'),
         (['-p', '   '], 'must not be empty'),
+        (['-p', '/plan'], "cannot start with '/'"),
+        (['-p', '!ls'], "cannot start with '/'"),
+        (['-p', 'clear'], "cannot start with '/'"),
+        (['--prompt-file', str(cmd_file)], "cannot start with '/'"),
         (['--prompt-file', str(tmp_path / 'missing.md')], 'not found'),
         (['--prompt-file', str(empty_file)], 'must not be empty'),
         (['--prompt-file', str(binary_file)], 'valid UTF-8'),
         (['--no-tui', '-p', 'hi'], '--no-tui'),
+        (['--no-tui', '-b', str(fake_har), '-p', 'hi'], '--no-tui'),
+        (['--read-only', '-p', 'hi'], '--read-only'),
         (['--read-only', 'run_' + '1' * 32, '-p', 'hi'], '--read-only'),
         (['--read-only', 'run_' + '1' * 32, '--prompt-file', str(prompt_file)], '--read-only'),
     ]:

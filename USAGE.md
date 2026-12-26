@@ -291,6 +291,7 @@ Slash commands are intercepted by the Pax terminal host and never exposed to the
 | `/targets [host \| --all \| --findings]` | `agent`, `chat`, standalone Pax | Deterministic, secret-redacted rollup of discovered targets, paths, banners, findings, and coverage gaps across the current run or saved runs. Usable standalone in Pax via `partex.agent_adapter.targets_plugin:TargetsPlugin`. |
 | `/status [run_id \| --all]` | `agent`, `chat`, standalone Pax | Summarizes checks, skills and coverage gaps. Use `--all` for the full list. |
 | `/journey [run_id \| --all]` | `agent`, `chat`, standalone Pax | Shows the recorded timeline. Use `--all` to include unchanged discovery passes and untruncated steps. |
+| `/research [n \| wr_id \| run_id \| --all]` | `agent`, `chat`, standalone Pax | Lists saved web searches, including failed ones, or shows one answer with its sources and the reports that cite it. Runs immediately, even during a turn. The content is third-party text, not evidence. |
 | `/scope` | `agent` | Shows the current scope and engagement limits. |
 | `/scope add <host[:port]\|url>` | `agent` | Stages a scope extension (and announces `-k` insecure TLS status if active); takes effect only after `/scope confirm`. |
 | `/scope nmap <scan.xml>` | `agent` | Stages an `nmap -oX` import batch; `/scope confirm` applies it atomically and records the scan path and SHA-256 hash. |

@@ -1005,6 +1005,13 @@ def _cmd_agent(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f'partex: usage: {exc}', file=sys.stderr)
         return EXIT_USAGE
+    if not auto_mode and initial_prompt is not None and (not sys.stdin.isatty() or not sys.stdout.isatty()):
+        print(
+            'partex: usage: -p/--prompt and --prompt-file require an interactive terminal '
+            '(or pass --auto for headless execution)',
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
     _print_credential_advisory(args.engagement)
     db_path = resolve_db_path(args.db)
     checks = tuple(_split_checks(args.checks)) if args.checks is not None else None
