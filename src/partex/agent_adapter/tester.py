@@ -862,7 +862,12 @@ REPEAT_REFUSED_TOOLS: frozenset[str] = frozenset(
 """Direct tools whose exact repeated calls within one run are refused by ``ToolBudgets`` (#210)."""
 
 _HARNESS_RERUN_NOTE = '; rerun the original tool for the full output'
-_TRUNCATED_MARKER_RE = re.compile(r'(\[truncated: [^\]]*)' + re.escape(_HARNESS_RERUN_NOTE) + r'(\])')
+_TRUNCATED_MARKER_RE = re.compile(
+    r'\n\n\[truncated: [0-9,]+ chars omitted from the middle; '
+    r'showing first (?P<head>[0-9,]+) \+ last (?P<tail>[0-9,]+) of [0-9,]+ chars'
+    + re.escape(_HARNESS_RERUN_NOTE)
+    + r'\]\n\n'
+)
 _EVIDENCE_RECOVERY_NOTE = (
     '; do not repeat this call: use bounded list_evidence() in run_code to find omitted evidence IDs '
     'and lookup_evidence() to inspect them'
@@ -873,8 +878,8 @@ TRUNCATION_RECOVERY_NOTES: dict[str, str] = {
     'http_request_batch': _EVIDENCE_RECOVERY_NOTE,
     'download_asset': _EVIDENCE_RECOVERY_NOTE,
     'run_check': (
-        '; do not repeat this call: inspect saved results with list_findings() and list_coverage() in run_code '
-        '(or pass refresh=True to re-probe)'
+        '; do not repeat this call: inspect saved results with list_findings(), get_finding(), '
+        'and list_coverage() in run_code'
     ),
     'web_search': (
         '; do not repeat this call: inspect saved results with list_research() and lookup_research() in run_code'
@@ -887,7 +892,13 @@ GOAL_REANCHOR_INTERVAL = 5
 
 
 def _rewrite_recovery_note(text: str, note: str) -> str:
-    return _TRUNCATED_MARKER_RE.sub(lambda match: f'{match.group(1)}{note}{match.group(2)}', text, count=1)
+    """Replace Harness's ``head_tail`` rerun hint only at the exact splice boundary (never untrusted body text)."""
+    for match in _TRUNCATED_MARKER_RE.finditer(text):
+        head_chars = int(match.group('head').replace(',', ''))
+        tail_chars = int(match.group('tail').replace(',', ''))
+        if match.start() == head_chars and len(text) - match.end() == tail_chars:
+            return text[: match.start()] + match.group(0).replace(_HARNESS_RERUN_NOTE, note, 1) + text[match.end() :]
+    return text
 
 
 @dataclass
