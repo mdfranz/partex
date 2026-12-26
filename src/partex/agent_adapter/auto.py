@@ -23,11 +23,12 @@ from typing import Any
 import anyio.to_thread
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import AgentCapability
+from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ThinkingLevel
 from pydantic_ai.usage import UsageLimits
-from pydantic_ai_harness.planning import InMemoryPlanStore
+from pydantic_ai_harness.planning import InMemoryPlanStore, PlanItem, TaskStatus
 from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
 from pydantic_ai_harness.wrap_up_at_limits import WrapUpAtLimits, wrapped_up_by
 from rich.console import Console
@@ -64,6 +65,76 @@ DEFAULT_AUTO_PLAN_PROMPT = (
 )
 """Reviewed default planning prompt used when ``--auto --plan`` is invoked without ``-p``/``--prompt-file``."""
 
+HEADLESS_AUTO_INSTRUCTIONS = (
+    'Headless unattended execution (--auto): there is no interactive operator at a terminal. '
+    'Override any interactive pacing rule that asks you to pause after about 15 calls, propose next steps, or wait '
+    'for confirmation — complete the requested task in this single run within the request budget. '
+    'Never ask the operator to run /scope, /method, /budget, or /cred. '
+    'State-changing write requests and {{cred:...}} placeholders are denied automatically, so never retry denied '
+    'writes. Stop calling web_search if it is unavailable or circuit-broken. '
+    'If you want to persist a report via save_report, call it during a normal tool-calling turn '
+    '(a final wrap-up turn triggered at the request limit disables all function tools).'
+)
+"""Mandatory headless instructions appended on every ``--auto`` run, even with a custom ``-p``/``--prompt-file``."""
+
+HEADLESS_AUTO_PLAN_INSTRUCTIONS = (
+    'Headless plan mode (--auto --plan): plans cannot be approved interactively and exit_plan_mode fails closed. '
+    'Do not call target-reaching, check, report-write, or web_search tools, and do not retry exit_plan_mode if '
+    'denied. Put the complete, concrete Markdown test plan in your final response (and/or record steps with '
+    'write_plan).'
+)
+"""Additional instructions appended on every ``--auto --plan`` run, even with a custom ``-p``/``--prompt-file``."""
+
+_PLAN_STATUS_MARKS: dict[TaskStatus, str] = {
+    TaskStatus.pending: '[ ]',
+    TaskStatus.in_progress: '[~]',
+    TaskStatus.completed: '[x]',
+    TaskStatus.blocked: '[!]',
+    TaskStatus.cancelled: '[-]',
+}
+
+
+def _format_plan_line(item: PlanItem, prefix: str) -> str:
+    mark = _PLAN_STATUS_MARKS.get(item.status, '[ ]')
+    deps = f' (depends on: {", ".join(item.depends_on)})' if item.depends_on else ''
+    return f'{prefix}{mark} {item.content}{deps}'
+
+
+def _format_plan_items(items: Sequence[PlanItem]) -> str:
+    """Render saved ``InMemoryPlanStore`` steps as Markdown with nested subtasks and dependency notes."""
+    ids = {item.id for item in items}
+    children: dict[str, list[PlanItem]] = {}
+    roots: list[PlanItem] = []
+    for item in items:
+        if item.parent_id is not None and item.parent_id in ids:
+            children.setdefault(item.parent_id, []).append(item)
+        else:
+            roots.append(item)
+
+    lines = ['## Plan', '']
+
+    def _emit_children(parent_id: str, depth: int) -> None:
+        indent = '  ' * depth
+        for child in children.get(parent_id, ()):
+            lines.append(_format_plan_line(child, f'{indent}- '))
+            _emit_children(child.id, depth + 1)
+
+    for index, root in enumerate(roots, start=1):
+        lines.append(_format_plan_line(root, f'{index}. '))
+        _emit_children(root.id, 1)
+    return '\n'.join(lines)
+
+
+def _format_agent_error(exc: AgentRunError) -> str:
+    """Format an ``AgentRunError`` as a concise single line without leaking raw HTTP response bodies."""
+    if isinstance(exc, ModelHTTPError):
+        return f'model HTTP {exc.status_code} error ({exc.model_name})'
+    raw = str(exc).strip()
+    first_line = raw.splitlines()[0].strip() if raw else ''
+    if not first_line:
+        return type(exc).__name__
+    return f'{type(exc).__name__}: {first_line[:240]}'
+
 
 @dataclass(frozen=True, slots=True)
 class AutoRunResult:
@@ -83,6 +154,7 @@ class AutoRunResult:
     search_model: str | None
     web_searches_used: int
     warnings: tuple[str, ...] = ()
+    error: str | None = None
 
     def to_dict(self, *, out_path: str | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -101,6 +173,8 @@ class AutoRunResult:
             'web_searches_used': self.web_searches_used,
             'warnings': list(self.warnings),
         }
+        if self.error is not None:
+            payload['error'] = self.error
         if out_path is not None:
             payload['out'] = out_path
         return payload
@@ -176,6 +250,8 @@ async def run_auto(
     output_tokens = 0
     web_searches_used = 0
     run_id = ''
+    run_error: str | None = None
+    searcher: WebSearcher | None = None
 
     async with await RunStore.open(db_path) as store:
         if from_run is not None:
@@ -183,133 +259,156 @@ async def run_auto(
         bundle_run_id = None
         if bundle is not None and authorized:
             bundle_run_id = await _review_bundle(bundle, store, console)
-        async with engine.live_session(
-            engagement_path,
-            store,
-            authorized=authorized,
-            insecure=insecure,
-            urls_file=urls_file,
-            recursive=recursive,
-            user_agent=user_agent,
-            allow_methods=(),
-            max_writes=None,
-            checks=engine.DEFAULT_AGENT_CHECKS if checks is None else checks,
-            initial_pass=initial_pass,
-        ) as session:
-            run_id = session.run_id
-            surface = ()
-            if seed_bundle is not None:
-                seed_plan = await anyio.to_thread.run_sync(lambda: plan_seed_probes(seed_bundle, session.engagement))
-                surface = await anyio.to_thread.run_sync(lambda: bundle_surface(seed_bundle, session.engagement))
-                lines = seed_lines(seed_plan)
-                console.print(Text(f'seed surface from {bundle}: {plan_summary(seed_plan)}', style='dim'))
-                await store.record_tool_call(
-                    session.run_id,
-                    'seed_surface',
-                    {'bundle': str(bundle), 'candidates': len(lines)},
-                    {'paths': list(lines)},
-                )
-            recorded = UsageRecordingModel(model, store=store, run_id=session.run_id, role='tester')
-            await store.set_model(session.run_id, recorded.model_name)
-
-            searcher: WebSearcher | None = None
-            if active_search_model is not None:
-                if probe_usage is not None:
-                    await store.record_model_usage(
+        try:
+            async with engine.live_session(
+                engagement_path,
+                store,
+                authorized=authorized,
+                insecure=insecure,
+                urls_file=urls_file,
+                recursive=recursive,
+                user_agent=user_agent,
+                allow_methods=(),
+                max_writes=None,
+                checks=engine.DEFAULT_AGENT_CHECKS if checks is None else checks,
+                initial_pass=initial_pass,
+            ) as session:
+                run_id = session.run_id
+                surface = ()
+                if seed_bundle is not None:
+                    seed_plan = await anyio.to_thread.run_sync(
+                        lambda: plan_seed_probes(seed_bundle, session.engagement)
+                    )
+                    surface = await anyio.to_thread.run_sync(lambda: bundle_surface(seed_bundle, session.engagement))
+                    lines = seed_lines(seed_plan)
+                    console.print(Text(f'seed surface from {bundle}: {plan_summary(seed_plan)}', style='dim'))
+                    await store.record_tool_call(
                         session.run_id,
-                        input_tokens=probe_usage.input_tokens,
-                        output_tokens=probe_usage.output_tokens,
-                        calls=probe_usage.requests,
+                        'seed_surface',
+                        {'bundle': str(bundle), 'candidates': len(lines)},
+                        {'paths': list(lines)},
                     )
-                recorded_search = UsageRecordingModel(
-                    active_search_model.model, store=store, run_id=session.run_id, role='search'
+                recorded = UsageRecordingModel(model, store=store, run_id=session.run_id, role='tester')
+                await store.set_model(session.run_id, recorded.model_name)
+
+                if active_search_model is not None:
+                    if probe_usage is not None:
+                        await store.record_model_usage(
+                            session.run_id,
+                            input_tokens=probe_usage.input_tokens,
+                            output_tokens=probe_usage.output_tokens,
+                            calls=probe_usage.requests,
+                        )
+                    recorded_search = UsageRecordingModel(
+                        active_search_model.model, store=store, run_id=session.run_id, role='search'
+                    )
+                    searcher = WebSearcher(
+                        config=active_search_model,
+                        agent=build_search_agent(
+                            recorded_search, provider=active_search_model.provider, model_settings=search_safety
+                        ),
+                        operator_warning=_record_warning,
+                        circuit_breaker=True,
+                        error_threshold=SEARCH_AUTO_ERROR_THRESHOLD,
+                    )
+
+                _decision_runner: DecisionRunner | None = None
+                if decision_model is not None:
+                    console.print(Text(f'decision model: {decision_model.startup_summary()}', style='dim'))
+                    recorded_decision = UsageRecordingModel(
+                        decision_model.model, store=store, run_id=session.run_id, role='decision'
+                    )
+                    _decision_runner = DecisionRunner(config=decision_model, model=recorded_decision)
+
+                # Defense-in-depth: even if engagement JSON declares write methods or credentials, headless denies all.
+                write_gate = WriteGate(ask=None)
+                deps = TesterDeps(
+                    run_id=session.run_id,
+                    reader=store,
+                    previous_run_id=from_run,
+                    bundle_run_id=bundle_run_id,
+                    bundle_secrets=partial(_session_secrets, session),
+                    session=session,
+                    store=store,
+                    seed_surface=surface,
+                    searcher=searcher,
+                    write_gate=write_gate,
                 )
-                searcher = WebSearcher(
-                    config=active_search_model,
-                    agent=build_search_agent(
-                        recorded_search, provider=active_search_model.provider, model_settings=search_safety
+                artifacts = run_artifact_dir(store.path, session.run_id)
+                artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
+                plan_store = InMemoryPlanStore() if plan_mode else None
+                agent = build_tester_agent(
+                    recorded,
+                    skills=skills,
+                    artifacts_dir=artifacts,
+                    web_search_enabled=searcher is not None,
+                    model_settings=_session_model_settings(tester_settings(safety, thinking)),
+                    plan_mode=plan_mode,
+                    plan_store=plan_store,
+                    plan_approver=(
+                        headless_plan_approver(
+                            store=store,
+                            run_id=session.run_id,
+                            secrets_provider=partial(_session_secrets, session),
+                        )
+                        if plan_mode
+                        else None
                     ),
-                    operator_warning=_record_warning,
-                    circuit_breaker=True,
-                    error_threshold=SEARCH_AUTO_ERROR_THRESHOLD,
                 )
-
-            _decision_runner: DecisionRunner | None = None
-            if decision_model is not None:
-                console.print(Text(f'decision model: {decision_model.startup_summary()}', style='dim'))
-                recorded_decision = UsageRecordingModel(
-                    decision_model.model, store=store, run_id=session.run_id, role='decision'
+                goal = (
+                    validated_prompt
+                    if validated_prompt is not None
+                    else (DEFAULT_AUTO_PLAN_PROMPT if plan_mode else DEFAULT_AUTO_PROMPT)
                 )
-                _decision_runner = DecisionRunner(config=decision_model, model=recorded_decision)
-
-            # Defense-in-depth: even if engagement JSON declares write methods or credentials, headless denies all.
-            write_gate = WriteGate(ask=None)
-            deps = TesterDeps(
-                run_id=session.run_id,
-                reader=store,
-                previous_run_id=from_run,
-                bundle_run_id=bundle_run_id,
-                bundle_secrets=partial(_session_secrets, session),
-                session=session,
-                store=store,
-                seed_surface=surface,
-                searcher=searcher,
-                write_gate=write_gate,
-            )
-            artifacts = run_artifact_dir(store.path, session.run_id)
-            artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
-            agent = build_tester_agent(
-                recorded,
-                skills=skills,
-                artifacts_dir=artifacts,
-                web_search_enabled=searcher is not None,
-                model_settings=_session_model_settings(tester_settings(safety, thinking)),
-                plan_mode=plan_mode,
-                plan_store=InMemoryPlanStore() if plan_mode else None,
-                plan_approver=(
-                    headless_plan_approver(
-                        store=store,
-                        run_id=session.run_id,
-                        secrets_provider=partial(_session_secrets, session),
-                    )
+                headless_instructions = (
+                    f'{HEADLESS_AUTO_INSTRUCTIONS}\n\n{HEADLESS_AUTO_PLAN_INSTRUCTIONS}'
                     if plan_mode
-                    else None
-                ),
-            )
-            goal = (
-                validated_prompt
-                if validated_prompt is not None
-                else (DEFAULT_AUTO_PLAN_PROMPT if plan_mode else DEFAULT_AUTO_PROMPT)
-            )
-            step = 0
-            async with (
-                agent,
-                agent.iter(
-                    goal,
-                    deps=deps,
-                    usage_limits=UsageLimits(request_limit=request_limit),
-                    capabilities=[RepairToolArguments(), WrapUpAtLimits()],
-                ) as agent_run,
-            ):
-                async for node in agent_run:
-                    if Agent.is_model_request_node(node):
-                        step += 1
-                        console.print(Text(f'auto: step {step} (requesting model)', style='dim'))
-                    elif Agent.is_call_tools_node(node):
-                        names = [part.tool_name for part in node.model_response.parts if isinstance(part, ToolCallPart)]
-                        if names:
-                            console.print(Text(f'auto: tools -> {", ".join(names)}', style='dim'))
-                result = agent_run.result
-                if result is not None:
-                    output = result.output
-                    wrap_limit = wrapped_up_by(result.new_messages())
-                    usage = result.usage
-                else:
-                    usage = agent_run.usage
-                model_requests = usage.requests
-                input_tokens = usage.input_tokens
-                output_tokens = usage.output_tokens
+                    else HEADLESS_AUTO_INSTRUCTIONS
+                )
+                step = 0
+                async with (
+                    agent,
+                    agent.iter(
+                        goal,
+                        deps=deps,
+                        instructions=headless_instructions,
+                        usage_limits=UsageLimits(request_limit=request_limit),
+                        capabilities=[RepairToolArguments(), WrapUpAtLimits()],
+                    ) as agent_run,
+                ):
+                    async for node in agent_run:
+                        if Agent.is_model_request_node(node):
+                            step += 1
+                            console.print(Text(f'auto: step {step} (requesting model)', style='dim'))
+                        elif Agent.is_call_tools_node(node):
+                            names = [
+                                part.tool_name for part in node.model_response.parts if isinstance(part, ToolCallPart)
+                            ]
+                            if names:
+                                console.print(Text(f'auto: tools -> {", ".join(names)}', style='dim'))
+                    result = agent_run.result
+                    if result is not None:
+                        output = result.output
+                        wrap_limit = wrapped_up_by(result.new_messages())
+                        usage = result.usage
+                    else:
+                        usage = agent_run.usage
+                    model_requests = usage.requests
+                    input_tokens = usage.input_tokens
+                    output_tokens = usage.output_tokens
+                if plan_store is not None and (plan_items := await plan_store.get_items()):
+                    rendered_plan = _format_plan_items(plan_items)
+                    if not output.strip():
+                        output = rendered_plan
+                    elif any(item.content not in output for item in plan_items):
+                        output = f'{output.rstrip()}\n\n{rendered_plan}'
+                web_searches_used = 0 if searcher is None else searcher.calls_used
+        except AgentRunError as exc:
+            if not run_id:
+                raise
             web_searches_used = 0 if searcher is None else searcher.calls_used
+            run_error = _format_agent_error(exc)
+            console.print(Text(f'partex: auto run {run_id} failed: {run_error}'), soft_wrap=True)
 
         run = await store.get_run(run_id)
         findings = await store.findings(run_id)
@@ -328,4 +427,5 @@ async def run_auto(
             search_model=None if active_search_model is None else active_search_model.spec,
             web_searches_used=web_searches_used,
             warnings=tuple(warnings),
+            error=run_error,
         )

@@ -980,6 +980,31 @@ def _cmd_chat(args: argparse.Namespace) -> int:
 # ── agent ─────────────────────────────────────────────────────────────────────
 
 
+def _validate_out_path(raw: str) -> Path:
+    """Fail fast before target or model calls when ``--out`` cannot be written."""
+    if not raw.strip():
+        raise ValueError('--out must not be empty')
+    path = Path(raw)
+    if path.exists():
+        if path.is_dir():
+            raise ValueError(f'--out path is a directory: {raw}')
+        if not os.access(path, os.W_OK):
+            raise ValueError(f'--out path is not writable: {raw}')
+        return path
+    parent = path.parent
+    while not parent.exists():
+        next_parent = parent.parent
+        if next_parent == parent:
+            break
+        parent = next_parent
+    if parent.exists():
+        if not parent.is_dir():
+            raise ValueError(f'--out parent path is not a directory: {parent}')
+        if not os.access(parent, os.W_OK):
+            raise ValueError(f'--out parent directory is not writable: {parent}')
+    return path
+
+
 def _cmd_agent(args: argparse.Namespace) -> int:
     from .agent_adapter import resolve_initial_prompt, run_agent, run_auto
     from .models_config import DECISION_MODEL_ENV, resolve_decision_model, resolve_model, resolve_search_model
@@ -991,6 +1016,13 @@ def _cmd_agent(args: argparse.Namespace) -> int:
     if args.out is not None and not (auto_mode and args.plan):
         print('partex: usage: --out requires --auto --plan', file=sys.stderr)
         return EXIT_USAGE
+    out_path: Path | None = None
+    if args.out is not None:
+        try:
+            out_path = _validate_out_path(args.out)
+        except ValueError as exc:
+            print(f'partex: usage: {exc}', file=sys.stderr)
+            return EXIT_USAGE
     if args.json and not auto_mode:
         print('partex: usage: --json requires --auto', file=sys.stderr)
         return EXIT_USAGE
@@ -1057,21 +1089,35 @@ def _cmd_agent(args: argparse.Namespace) -> int:
                 **_request_limit_kwargs(args),
             )
         )
-        if args.plan and args.out is not None:
-            out_path = Path(args.out)
+        use_json = bool(args.json) if args.plan else _wants_json(args.json)
+        if result.error is not None:
+            if use_json:
+                _print_json(result.to_dict(out_path=None))
+            else:
+                print(
+                    f'session run {result.run_id} saved; review it with: partex show {result.run_id} --db {db_path}',
+                    file=sys.stderr,
+                )
+            return _run_exit_code(result.state, result.has_findings)
+        safe_output = neutralize_controls(result.output)
+        if args.plan and out_path is not None:
             try:
                 out_path.parent.mkdir(parents=True, exist_ok=True)
-                text = result.output if result.output.endswith('\n') else f'{result.output}\n'
+                text = safe_output if safe_output.endswith('\n') else f'{safe_output}\n'
                 out_path.write_text(text, encoding='utf-8')
             except OSError as exc:
                 print(f'partex: cannot write plan to {args.out}: {exc}', file=sys.stderr)
+                if use_json:
+                    _print_json(result.to_dict(out_path=None))
+                else:
+                    print(safe_output)
                 return EXIT_FATAL
             print(f'plan written to {args.out}', file=sys.stderr)
-        if _wants_json(args.json):
+        if use_json:
             _print_json(result.to_dict(out_path=args.out))
         else:
-            if not (args.plan and args.out is not None):
-                print(result.output)
+            if not (args.plan and out_path is not None):
+                print(safe_output)
             print(
                 f'session run {result.run_id} saved; review it with: partex show {result.run_id} --db {db_path}',
                 file=sys.stderr,

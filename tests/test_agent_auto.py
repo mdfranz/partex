@@ -12,7 +12,7 @@ from typing import Any
 import anyio
 import pytest
 from pydantic_ai import ToolFailed
-from pydantic_ai.exceptions import ContentFilterError, ModelHTTPError
+from pydantic_ai.exceptions import ContentFilterError, ModelHTTPError, ToolRetriesExceeded
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -30,19 +30,22 @@ import partex.agent_adapter.auto as auto_mod
 from partex.agent_adapter.auto import (
     DEFAULT_AUTO_PLAN_PROMPT,
     DEFAULT_AUTO_PROMPT,
+    HEADLESS_AUTO_INSTRUCTIONS,
+    HEADLESS_AUTO_PLAN_INSTRUCTIONS,
     AutoRunResult,
     run_auto,
 )
 from partex.agent_adapter.plan_mode import PLAN_MODE_DENIED_TOOLS, UNATTENDED_PLAN_DENIAL
+from partex.agent_adapter.research_plugin import _failure_reason
 from partex.agent_adapter.search import (
     SEARCH_AUTO_ERROR_THRESHOLD,
     SEARCH_CONTENT_FILTER_WARNING_THRESHOLD,
     WebSearcher,
     build_search_agent,
 )
-from partex.cli import EXIT_FINDINGS, EXIT_OK, EXIT_USAGE, main
+from partex.cli import EXIT_FATAL, EXIT_FINDINGS, EXIT_OK, EXIT_USAGE, main
 from partex.models_config import SearchModelConfig
-from partex.storage import RunReader
+from partex.storage import RunReader, ToolCallRecord
 
 _TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
 _PARTEX_SH = Path(__file__).parent.parent / 'partex.sh'
@@ -177,11 +180,15 @@ def _tool_returns(messages: list[ModelMessage]) -> dict[str, list[ToolReturnPart
 def test_default_auto_prompts_cover_key_constraints() -> None:
     assert 'list_surface' in DEFAULT_AUTO_PROMPT
     assert 'save_report' in DEFAULT_AUTO_PROMPT
-    assert 'never retry denied writes' in DEFAULT_AUTO_PROMPT
     assert 'web_search' in DEFAULT_AUTO_PROMPT
     assert 'fn_' in DEFAULT_AUTO_PROMPT and 'ev_' in DEFAULT_AUTO_PROMPT
     assert 'list_surface' in DEFAULT_AUTO_PLAN_PROMPT
     assert 'exit_plan_mode' in DEFAULT_AUTO_PLAN_PROMPT
+    assert 'never retry denied writes' in HEADLESS_AUTO_INSTRUCTIONS
+    assert '15 calls' in HEADLESS_AUTO_INSTRUCTIONS
+    assert '/scope' in HEADLESS_AUTO_INSTRUCTIONS and '/cred' in HEADLESS_AUTO_INSTRUCTIONS
+    assert 'exit_plan_mode' in HEADLESS_AUTO_PLAN_INSTRUCTIONS
+    assert 'write_plan' in HEADLESS_AUTO_PLAN_INSTRUCTIONS
 
 
 # ── Headless run_auto, progress on stderr, findings & exit codes ──────────────
@@ -767,3 +774,395 @@ def test_run_auto_reports_search_model_usage_and_warnings(
     assert len(result.warnings) == 1
     assert 'web search: google:fake-search' in stderr_buf.getvalue()
     assert 'web search warning:' in stderr_buf.getvalue()
+
+
+# ── Review fixes (#517 round 2) ───────────────────────────────────────────────
+
+
+def test_run_auto_plan_appends_write_plan_steps_when_omitted_from_final_message(
+    tmp_path: Path, target_app: Any
+) -> None:
+    eng = _engagement(tmp_path, target_app)
+    db = tmp_path / 'auto_plan_items.db'
+    model = _scripted(
+        [
+            [
+                (
+                    'write_plan',
+                    {
+                        'items': [
+                            {'id': 's1', 'content': 'Inspect response headers on /', 'status': 'pending'},
+                            {
+                                'id': 's1a',
+                                'content': 'Verify CSP and HSTS directives',
+                                'status': 'in_progress',
+                                'parent_id': 's1',
+                            },
+                            {
+                                'id': 's2',
+                                'content': 'Check robots.txt endpoints',
+                                'status': 'completed',
+                                'depends_on': ['s1'],
+                            },
+                        ]
+                    },
+                )
+            ]
+        ],
+        final_text='The plan is written and waiting for approval.',
+    )
+
+    result = anyio.run(
+        lambda: run_auto(
+            eng,
+            db,
+            model,
+            authorized=True,
+            checks=(),
+            plan_mode=True,
+            stderr_console=Console(file=io.StringIO(), force_terminal=False),
+        )
+    )
+    assert result.state == 'checks_complete'
+    assert 'The plan is written and waiting for approval.' in result.output
+    assert '## Plan' in result.output
+    assert '1. [ ] Inspect response headers on /' in result.output
+    assert '  - [~] Verify CSP and HSTS directives' in result.output
+    assert '2. [x] Check robots.txt endpoints (depends on: s1)' in result.output
+
+
+def test_cli_auto_plan_out_validates_early_and_falls_back_to_stdout_on_write_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    eng = tmp_path / 'engagement.json'
+    eng.write_text('{}', encoding='utf-8')
+    db = tmp_path / 'missing.db'
+
+    async def forbid(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError('must not open store or run agent on invalid --out path')
+
+    monkeypatch.setattr(RunReader, 'open', forbid)
+    monkeypatch.setattr(partex.agent_adapter, 'run_auto', forbid)
+
+    # Existing directory fails before opening store or model.
+    existing_dir = tmp_path / 'adir'
+    existing_dir.mkdir()
+    code = main(
+        [
+            'agent',
+            str(eng),
+            '--authorized',
+            '--db',
+            str(db),
+            '--model',
+            'openai:gpt-5',
+            '--auto',
+            '--plan',
+            '--out',
+            str(existing_dir),
+        ]
+    )
+    assert code == EXIT_USAGE
+    assert 'is a directory' in capsys.readouterr().err
+
+    # Simulated write OSError after run_auto prints plan to stdout and exits 1.
+    async def fake_run_auto(*args: Any, **kwargs: Any) -> AutoRunResult:
+        return AutoRunResult(
+            run_id='run_' + 'e' * 32,
+            state='checks_complete',
+            plan_mode=True,
+            output='# Fallback Plan\n\n1. Check headers',
+            findings_count=0,
+            has_findings=False,
+            requests_spent=0,
+            model_requests=1,
+            input_tokens=1,
+            output_tokens=1,
+            wrapped_up_by=None,
+            search_model=None,
+            web_searches_used=0,
+        )
+
+    def fail_write(self: Path, *args: Any, **kwargs: Any) -> int:
+        raise OSError('disk full')
+
+    monkeypatch.setattr(partex.agent_adapter, 'run_auto', fake_run_auto)
+    monkeypatch.setattr(Path, 'write_text', fail_write)
+
+    target_out = tmp_path / 'plans' / 'plan.md'
+    code = main(
+        [
+            'agent',
+            str(eng),
+            '--authorized',
+            '--db',
+            str(db),
+            '--model',
+            'openai:gpt-5',
+            '--auto',
+            '--plan',
+            '--out',
+            str(target_out),
+        ]
+    )
+    assert code == EXIT_FATAL
+    captured = capsys.readouterr()
+    assert 'disk full' in captured.err
+    assert '# Fallback Plan' in captured.out
+
+
+def test_partex_sh_auto_json_keeps_stdout_clean_for_urls_resume_and_har(tmp_path: Path) -> None:
+    # 1. -u URLs file: target selection note goes to stderr.
+    urls_file = tmp_path / 'urls.txt'
+    urls_file.write_text('http://127.0.0.1:9/\n', encoding='utf-8')
+    proc, calls = _run_wrapper(tmp_path, '-a', 'test auth', '--auto', '--json', '-u', str(urls_file))
+    assert proc.returncode == 0, proc.stderr
+    assert calls and '--auto' in calls[-1]
+    assert proc.stdout == ''
+    assert 'target: http://127.0.0.1:9/' in proc.stderr
+    assert 'opening a partex agent session' in proc.stderr
+
+    # 2. --resume (no run id): stub `uv` to emit a JSON run list for `runs`, a URL for `resume_engagement.py`.
+    log = tmp_path / 'uv-calls-resume.jsonl'
+    stub = tmp_path / 'uv'
+    stub.write_text(
+        '#!/usr/bin/env python3\n'
+        'import json, sys\n'
+        f'with open({str(log)!r}, "a", encoding="utf-8") as fh:\n'
+        '    fh.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+        'args = sys.argv[1:]\n'
+        'if "runs" in args:\n'
+        '    print(json.dumps([{"id": "run_" + "a" * 32, "state": "checks_complete", "input_kind": "engagement"}]))\n'
+        'elif any(a.endswith("resume_engagement.py") for a in args):\n'
+        '    if "--target" in args:\n'
+        '        print("http://127.0.0.1:9/")\n'
+        '    else:\n'
+        '        print("{}")\n'
+        'elif "import-har" in args:\n'
+        '    print("imported 1 entries into bundle")\n',
+        encoding='utf-8',
+    )
+    stub.chmod(0o755)
+    full_env = {**os.environ, 'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'PYDANTIC_AI_GATEWAY_API_KEY': 'stub-key'}
+    proc = subprocess.run(
+        ['bash', str(_PARTEX_SH), '--auto', '--json', '--resume'],
+        cwd=tmp_path,
+        env=full_env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == ''
+    assert 'resuming run_' in proc.stderr
+    assert 'continuing run_' in proc.stderr
+
+    # 3. -b <har>: import-har stdout and wrapper note both go to stderr.
+    har = tmp_path / 'capture.har'
+    har.write_text('{"log": {"entries": []}}', encoding='utf-8')
+    # Create the target bundle dir the stub doesn't make so `-d $BUNDLE` passes.
+    # Instead, let the stub handle `--out <dir>` by creating it.
+    stub.write_text(
+        '#!/usr/bin/env python3\n'
+        'import json, pathlib, sys\n'
+        'args = sys.argv[1:]\n'
+        'if "import-har" in args:\n'
+        '    out = pathlib.Path(args[args.index("--out") + 1])\n'
+        '    out.mkdir(parents=True, exist_ok=True)\n'
+        '    print("imported 1 entries into bundle")\n',
+        encoding='utf-8',
+    )
+    stub.chmod(0o755)
+    proc = subprocess.run(
+        ['bash', str(_PARTEX_SH), '-a', 'test auth', '--auto', '--json', '-b', str(har), 'http://127.0.0.1:9/'],
+        cwd=tmp_path,
+        env=full_env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == ''
+    assert 'imported 1 entries into bundle' in proc.stderr
+    assert 'seed bundle imported from HAR' in proc.stderr
+
+
+def test_run_auto_custom_prompt_still_includes_headless_instructions(tmp_path: Path, target_app: Any) -> None:
+    eng = _engagement(tmp_path, target_app)
+    db = tmp_path / 'auto_custom_prompt.db'
+    seen_instructions: list[str] = []
+
+    def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen_instructions.append(info.instructions or '')
+        return ModelResponse(parts=[TextPart('custom done')])
+
+    result = anyio.run(
+        lambda: run_auto(
+            eng,
+            db,
+            _streaming(respond),
+            authorized=True,
+            checks=(),
+            initial_prompt='Review the login page',
+            stderr_console=Console(file=io.StringIO(), force_terminal=False),
+        )
+    )
+    assert result.output == 'custom done'
+    assert seen_instructions
+    assert HEADLESS_AUTO_INSTRUCTIONS in seen_instructions[0]
+
+
+def test_run_auto_and_cli_handle_agent_run_errors_without_body_leak(
+    tmp_path: Path,
+    target_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    eng = _engagement(tmp_path, target_app)
+    db = tmp_path / 'auto_errors.db'
+
+    def raise_http(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(status_code=503, model_name='fake-model', body='secret upstream body')
+
+    stderr_buf = io.StringIO()
+    http_res = anyio.run(
+        lambda: run_auto(
+            eng,
+            db,
+            _streaming(raise_http),
+            authorized=True,
+            checks=(),
+            stderr_console=Console(file=stderr_buf, force_terminal=False),
+        )
+    )
+    assert http_res.state == 'checks_failed'
+    assert http_res.run_id.startswith('run_')
+    assert http_res.error == 'model HTTP 503 error (fake-model)'
+    assert 'secret upstream body' not in (http_res.error or '')
+    assert 'secret upstream body' not in stderr_buf.getvalue()
+    assert f'partex: auto run {http_res.run_id} failed: model HTTP 503 error (fake-model)' in stderr_buf.getvalue()
+
+    def raise_retries(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        raise ToolRetriesExceeded('bad args\nsecond line', 'http_request', 3, 'validation_error')
+
+    retries_buf = io.StringIO()
+    retries_res = anyio.run(
+        lambda: run_auto(
+            eng,
+            db,
+            _streaming(raise_retries),
+            authorized=True,
+            checks=(),
+            stderr_console=Console(file=retries_buf, force_terminal=False),
+        )
+    )
+    assert retries_res.state == 'checks_failed'
+    assert retries_res.error == 'ToolRetriesExceeded: bad args'
+    assert '\n' not in (retries_res.error or '')
+
+    # CLI with --json emits structured error payload and returns EXIT_FATAL (no raw traceback).
+    monkeypatch.setattr('partex.models_config.resolve_model', lambda _m, **_kw: _streaming(raise_http))
+    code = main(
+        ['agent', str(eng), '--authorized', '--db', str(db), '--model', 'test', '--auto', '--json', '--checks', '']
+    )
+    assert code == EXIT_FATAL
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload['state'] == 'checks_failed'
+    assert payload['error'] == 'model HTTP 503 error (fake-model)'
+    assert 'secret upstream body' not in captured.out
+    assert 'secret upstream body' not in captured.err
+    assert 'Traceback' not in captured.err
+
+
+def test_cli_auto_neutralizes_terminal_controls_in_stdout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    eng = tmp_path / 'engagement.json'
+    eng.write_text('{}', encoding='utf-8')
+    db = tmp_path / 'ctrl.db'
+
+    async def fake_run_auto(*args: Any, **kwargs: Any) -> AutoRunResult:
+        return AutoRunResult(
+            run_id='run_' + 'f' * 32,
+            state='checks_complete',
+            plan_mode=True,
+            output='\x1b]0;pwned\x07\n# Plan\t1',
+            findings_count=0,
+            has_findings=False,
+            requests_spent=0,
+            model_requests=1,
+            input_tokens=1,
+            output_tokens=1,
+            wrapped_up_by=None,
+            search_model=None,
+            web_searches_used=0,
+        )
+
+    monkeypatch.setattr(partex.agent_adapter, 'run_auto', fake_run_auto)
+    code = main(['agent', str(eng), '--authorized', '--db', str(db), '--model', 'openai:gpt-5', '--auto', '--plan'])
+    assert code == EXIT_OK
+    out = capsys.readouterr().out
+    assert '\x1b' not in out and '\x07' not in out
+    assert '\\x1b]0;pwned\\x07\n# Plan\t1' in out
+
+
+def test_cli_auto_plan_non_tty_defaults_to_markdown_unless_json_explicit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    eng = tmp_path / 'engagement.json'
+    eng.write_text('{}', encoding='utf-8')
+    db = tmp_path / 'plan_tty.db'
+
+    async def fake_run_auto(*args: Any, **kwargs: Any) -> AutoRunResult:
+        return AutoRunResult(
+            run_id='run_' + '9' * 32,
+            state='checks_complete',
+            plan_mode=True,
+            output='# Markdown Plan\n\n- Step 1',
+            findings_count=0,
+            has_findings=False,
+            requests_spent=0,
+            model_requests=1,
+            input_tokens=1,
+            output_tokens=1,
+            wrapped_up_by=None,
+            search_model=None,
+            web_searches_used=0,
+        )
+
+    monkeypatch.setattr(partex.agent_adapter, 'run_auto', fake_run_auto)
+    monkeypatch.setattr('sys.stdout.isatty', lambda: False)
+
+    code = main(['agent', str(eng), '--authorized', '--db', str(db), '--model', 'openai:gpt-5', '--auto', '--plan'])
+    assert code == EXIT_OK
+    out = capsys.readouterr().out
+    assert out.strip() == '# Markdown Plan\n\n- Step 1'
+
+    code = main(
+        ['agent', str(eng), '--authorized', '--db', str(db), '--model', 'openai:gpt-5', '--auto', '--plan', '--json']
+    )
+    assert code == EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['output'] == '# Markdown Plan\n\n- Step 1'
+
+
+def test_research_plugin_renders_circuit_open_refusal_code() -> None:
+    call = ToolCallRecord(
+        call_id='tc_1',
+        tool='web_search',
+        args={'query': 'test'},
+        result={'refused': 'circuit-open', 'reason': 'consecutive-errors'},
+        created_at='2026-12-26T00:00:00+00:00',
+    )
+    reason = _failure_reason(call)
+    assert reason == 'refused: circuit-open'
+    assert 'reason unavailable' not in reason

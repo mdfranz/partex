@@ -293,6 +293,13 @@ case $BUNDLE in ''|/*) ;; *) BUNDLE=$PWD/$BUNDLE ;; esac  # and likewise
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)  # absolute, resolved before the cd (works from any directory)
 cd "$SCRIPT_DIR"
 partex() { uv run --quiet partex "$@"; }
+auto_note() {
+  if [[ -n $AUTO_MODE ]]; then
+    printf '%s\n' "$*" >&2
+  else
+    printf '%s\n' "$*"
+  fi
+}
 
 if [[ -n $LIST ]]; then  # saved runs + available sandboxes; resume any with --resume RUN_ID
   if [[ -e $DB ]]; then
@@ -318,7 +325,7 @@ runs = [r for r in json.load(sys.stdin) if r["state"] != "invalid"]
 runs = [r for r in runs if r["input_kind"] != "bundle"] or runs  # a session has its own offline bundle run (#433)
 print(runs[-1]["id"] if runs else "")')
     [[ -n $RUN_ID ]] || { echo "no runs in $DB to resume" >&2; exit 1; }
-    echo "resuming $RUN_ID (pick another with --resume RUN_ID)"
+    auto_note "resuming $RUN_ID (pick another with --resume RUN_ID)"
   fi
   if [[ -n $READ_ONLY ]]; then
     [[ -z $BUNDLE ]] || { echo "--read-only reviews a saved run; drop -b/--bundle (nothing is sent)" >&2; exit 2; }
@@ -328,7 +335,7 @@ print(runs[-1]["id"] if runs else "")')
   [[ -z $TARGET_URL ]] || { echo "--resume continues the run's recorded target; drop $TARGET_URL (or start a new session without --resume)" >&2; exit 2; }
   [[ -z $NMAP_FILE ]] || { echo "--resume keeps the run's recorded scope; -N needs a new session and attestation" >&2; exit 2; }
   TARGET_URL=$(uv run --quiet python "$SCRIPT_DIR/scripts/resume_engagement.py" "$DB" "$RUN_ID" --target) || exit 1
-  echo "continuing $RUN_ID on $TARGET_URL (a new run; the earlier one stays unchanged)"
+  auto_note "continuing $RUN_ID on $TARGET_URL (a new run; the earlier one stays unchanged)"
 fi
 
 [[ -z $URLS_FILE || -f $URLS_FILE ]] || { echo "URLs file not found: $URLS_FILE" >&2; exit 1; }
@@ -339,7 +346,11 @@ trap 'rc=$?; [[ -n $nmap_urls ]] && rm -f "$nmap_urls"; rm -rf "$eng"; exit $rc'
 nmap_hosts= nmap_urls_count=
 if [[ -n $NMAP_FILE ]]; then  # -N: the scan's open HTTP(S) ports become the authorized-URL list (#215)
   nmap_urls=$(mktemp "${TMPDIR:-/tmp}/partex-nmap-urls.XXXXXX")
-  partex nmap "$NMAP_FILE" --out "$nmap_urls" || exit 1  # prints the entries + skip notes for review
+  if [[ -n $AUTO_MODE ]]; then
+    partex nmap "$NMAP_FILE" --out "$nmap_urls" >&2 || exit 1  # keep stdout clean for --auto/--json
+  else
+    partex nmap "$NMAP_FILE" --out "$nmap_urls" || exit 1  # prints the entries + skip notes for review
+  fi
   [[ -z $URLS_FILE ]] || cat "$URLS_FILE" >> "$nmap_urls"  # -u entries merge in after the scan's
   URLS_FILE=$nmap_urls
   read -r nmap_hosts nmap_urls_count <<<"$(python3 - "$nmap_urls" <<'PY'
@@ -361,7 +372,7 @@ PY
   if (( MAX_REQUESTS > 0 && nmap_urls_count + 20 > MAX_REQUESTS )); then
     MAX_REQUESTS=$((nmap_urls_count + 20))
     (( MAX_REQUESTS > 100000 )) && MAX_REQUESTS=100000  # the engagement scope ceiling (E3)
-    echo "imported $nmap_urls_count URL target(s): raising --max-requests to $MAX_REQUESTS so the initial probe pass fits"
+    auto_note "imported $nmap_urls_count URL target(s): raising --max-requests to $MAX_REQUESTS so the initial probe pass fits"
   fi
 fi
 if [[ -z $TARGET_URL && -n $URLS_FILE ]]; then  # no <target-url>: the first URL in the file is the baseline target
@@ -372,16 +383,20 @@ if [[ -z $TARGET_URL && -n $URLS_FILE ]]; then  # no <target-url>: the first URL
     break
   done < "$URLS_FILE"
   [[ -n $TARGET_URL ]] || { echo "no URLs in $URLS_FILE" >&2; exit 1; }
-  echo "target: $TARGET_URL (first URL in $URLS_FILE)"
+  auto_note "target: $TARGET_URL (first URL in $URLS_FILE)"
 fi
 if [[ -n $BUNDLE ]]; then  # -b: seed the session with a captured surface (#76; wrapper wiring #304)
   if [[ -f $BUNDLE && $BUNDLE == *.[hH][aA][rR] ]]; then  # any case: app.HAR (bash 3.2 has no ${,,})
     # Imported into the session temp dir (cleaned with the engagement). With a <target-url>, entries outside
     # its origin are dropped; a HAR with none in scope refuses as `har-empty`. Without one, the import's
     # own target inference writes the manifest the proposal below reads.
-    partex import-har "$BUNDLE" --out "$eng/seed-bundle" ${TARGET_URL:+--target "$TARGET_URL"} ${KEEP_STATIC:+--keep-static}
+    if [[ -n $AUTO_MODE ]]; then
+      partex import-har "$BUNDLE" --out "$eng/seed-bundle" ${TARGET_URL:+--target "$TARGET_URL"} ${KEEP_STATIC:+--keep-static} >&2
+    else
+      partex import-har "$BUNDLE" --out "$eng/seed-bundle" ${TARGET_URL:+--target "$TARGET_URL"} ${KEEP_STATIC:+--keep-static}
+    fi
     BUNDLE=$eng/seed-bundle
-    echo "seed bundle imported from HAR${TARGET_URL:+ (surface filtered to ${TARGET_URL} origin)}"
+    auto_note "seed bundle imported from HAR${TARGET_URL:+ (surface filtered to ${TARGET_URL} origin)}"
   fi
   [[ -d $BUNDLE ]] || { echo "-b needs a bundle directory or a HAR file named *.har, not: $BUNDLE" >&2; exit 1; }
   if [[ -z $TARGET_URL ]]; then  # the bundle proposes the target; the authorization prompt below confirms it
@@ -389,7 +404,7 @@ if [[ -n $BUNDLE ]]; then  # -b: seed the session with a captured surface (#76; 
 manifest = json.load(open(sys.argv[1], encoding="utf-8"))
 print(manifest.get("target", {}).get("base_url", ""))' "$BUNDLE/bundle.json" 2>/dev/null) || TARGET_URL=
     [[ -n $TARGET_URL ]] || { echo "no target.base_url in $BUNDLE/bundle.json — pass a <target-url>" >&2; exit 1; }
-    echo "target: $TARGET_URL (from the bundle)"
+    auto_note "target: $TARGET_URL (from the bundle)"
   fi
 fi
 [[ -n $TARGET_URL ]] || { echo "usage: $0 [options] [<target-url> | -u URLS_FILE | -N NMAP_XML]  (-h for options)" >&2; exit 2; }
@@ -455,10 +470,6 @@ if [[ -n $ROUTE || $MODEL == gateway/* || $MODEL != *:* ]] && [[ -z ${PYDANTIC_A
   echo 'set PYDANTIC_AI_GATEWAY_API_KEY (or NO_TUI=1 to skip the session)' >&2
   exit 1
 fi
-if [[ -n $AUTO_MODE ]]; then
-  echo "opening a partex agent session on $TARGET_URL (db: $DB)" >&2
-else
-  echo "opening a partex agent session on $TARGET_URL (db: $DB)"
-fi
+auto_note "opening a partex agent session on $TARGET_URL (db: $DB)"
 uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" --request-limit "$REQUEST_LIMIT" ${THINKING:+--thinking "$THINKING"} ${PLAN_MODE:+--plan} ${AUTO_MODE:+--auto} ${JSON_OUT:+--json} ${OUT_FILE:+--out "$OUT_FILE"} ${ROUTE:+--gateway-route "$ROUTE"} \
   ${SEARCH_MODEL:+--search-model "$SEARCH_MODEL"} ${DECISION_MODEL:+--decision-model "$DECISION_MODEL"} ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive} ${WRITE_ARGS[@]+"${WRITE_ARGS[@]}"} ${RUN_ID:+--from "$RUN_ID"} ${PROMPT_ARGS[@]+"${PROMPT_ARGS[@]}"}
