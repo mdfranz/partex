@@ -7,7 +7,7 @@ local fixture target, and scope refusals are asserted to leave its request log u
 import importlib.util
 import json
 import stat
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,8 +16,10 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelMessage,
+    ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
+    StatePart,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -198,18 +200,22 @@ async def test_error_inside_session_marks_the_run_failed(tmp_store: RunStore, tm
     assert await tmp_store.evidence(run_id)  # the baseline captured before the failure survives
 
 
-async def _captured_session_instructions(session: LiveSession, store: RunStore) -> str:
-    """The tester instructions handed to the model for this session as it stands right now."""
-    seen: dict[str, str] = {}
+def policy_statements(messages: Sequence[ModelMessage]) -> list[StatePart]:
+    """Every engagement policy statement recorded in *messages*, oldest first (#502)."""
+    return [
+        part
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, StatePart) and part.key == 'engagement_policy'
+    ]
 
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        seen['instructions'] = info.instructions or ''
-        return ModelResponse(parts=[TextPart('done')])
 
-    agent: Agent[TesterDeps, str] = build_tester_agent('test')
-    tester_deps = TesterDeps(run_id=session.run_id, reader=store, session=session, store=store)
-    await agent.run('go', deps=tester_deps, model=streaming(respond))
-    return seen['instructions']
+async def _policy_given_to_model(session: LiveSession, store: RunStore) -> str:
+    """The engagement policy a new conversation in this session starts with."""
+    (statement,) = policy_statements((await drive(session, store, [])).all_messages())
+    assert statement.source.authority == 'operator'
+    return str(statement.content)
 
 
 async def test_session_prompt_tells_the_agent_when_nothing_can_authenticate(
@@ -218,13 +224,13 @@ async def test_session_prompt_tells_the_agent_when_nothing_can_authenticate(
     """#372: with no credential to use, the agent is told to hand off instead of trying to log in."""
     handoff = 'No credentials are configured for this engagement, so authenticated surfaces cannot be tested'
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
-        before = await _captured_session_instructions(session, tmp_store)
+        before = await _policy_given_to_model(session, tmp_store)
         assert handoff in before
         assert '/cred set PARTEX_CRED_<NAME>' in before
 
-        # Once the operator supplies a credential, the advisory leaves the prompt on the next turn.
+        # Once the operator supplies a credential, the advisory leaves the policy on the next turn.
         session.client.credentials.set('PARTEX_CRED_SESSION', 'fixture-session-value')
-        after = await _captured_session_instructions(session, tmp_store)
+        after = await _policy_given_to_model(session, tmp_store)
         assert handoff not in after
         assert 'fixture-session-value' not in after
 
@@ -295,30 +301,170 @@ async def _prompt_given_to_model(session: LiveSession, store: RunStore) -> tuple
     return seen_instructions, seen_reminders
 
 
-async def _instructions_given_to_model(session: LiveSession, store: RunStore) -> str:
-    """The standing instructions the tester agent hands the model for this session, right now."""
-    instructions, _ = await _prompt_given_to_model(session, store)
-    return instructions
-
-
-async def test_session_prompt_shows_the_method_policy(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
+async def test_engagement_policy_shows_the_method_policy(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
-        read_only, read_only_reminders = await _prompt_given_to_model(session, tmp_store)
-        assert 'methods GET, HEAD, OPTIONS (no write requests authorized)' in read_only
-        assert 'write requests used' not in read_only
+        instructions, read_only_reminders = await _prompt_given_to_model(session, tmp_store)
+        read_only = await _policy_given_to_model(session, tmp_store)
+        assert 'Allowed methods GET, HEAD, OPTIONS (no write requests authorized)' in read_only
         assert all('write requests used' not in reminder for reminder in read_only_reminders)
-        assert 'refused until the operator changes the method policy (/method)' in read_only
+        assert 'refused until the operator changes the method policy (/method)' in instructions
 
-        # The operator amends the policy: standing instructions carry the static write ceiling, while the
-        # request-scoped tail reminder carries the volatile write-requests-used counter (#492).
+        # The operator amends the policy: the state carries the write ceiling, while the request-scoped tail
+        # reminder carries the volatile write-requests-used counter (#492).
         policy = session.engagement.scope.model_copy(
             update={'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'], 'max_write_requests': 5}
         )
         await session.amend_method_policy(policy, confirmed_by='test')
-        after, after_reminders = await _prompt_given_to_model(session, tmp_store)
-        assert 'methods GET, HEAD, OPTIONS, POST (write ceiling 5)' in after
+        after_instructions, after_reminders = await _prompt_given_to_model(session, tmp_store)
+        after = await _policy_given_to_model(session, tmp_store)
+        assert 'Allowed methods GET, HEAD, OPTIONS, POST (write ceiling 5)' in after
         assert 'write requests used' not in after
+        assert after_instructions == instructions
         assert any('write requests used 0 of 5' in reminder for reminder in after_reminders)
+
+
+# ── engagement policy state (#502) ────────────────────────────────────────────
+
+
+async def test_operator_changes_are_recorded_in_history_and_leave_instructions_alone(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """Every operator command, one per turn of one conversation, through the real command handlers."""
+    scan = tmp_path / 'scan.xml'
+    scan.write_text(
+        '<nmaprun><host><status state="up"/><address addr="10.0.0.5" addrtype="ipv4"/><ports>'
+        '<port protocol="tcp" portid="80"><state state="open"/><service name="http"/></port></ports></host></nmaprun>'
+    )
+    seen: list[tuple[str, str]] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        last = messages[-1]
+        assert isinstance(last, ModelRequest)
+        seen.append((info.instructions or '', '\n'.join(str(getattr(part, 'content', '')) for part in last.parts)))
+        return ModelResponse(parts=[TextPart('ok')])
+
+    async def read_secret(_prompt: str) -> str | None:
+        return 'fixture-session-value'
+
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        control = ScopeControl(session, read_secret=read_secret)
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
+        history: list[ModelMessage] = []
+
+        async def turn(prompt: str) -> list[StatePart]:
+            """Run one operator turn; return the policy statements it added."""
+            nonlocal history
+            known = len(policy_statements(history))
+            result = await agent.run(prompt, deps=deps, model=streaming(respond), message_history=history)
+            history = result.all_messages()
+            return policy_statements(history)[known:]
+
+        (opening,) = await turn('hello')
+        assert 'Scope hosts: 127.0.0.1\n' in str(opening.content)
+        assert await turn('nothing changed') == []
+
+        await control.handle(['add', f'localhost:{target_app.port}'])
+        assert await turn('staged only') == []  # not in effect, so the model is told nothing
+        await control.handle(['confirm'])
+        (added,) = await turn('test localhost too')
+        assert 'Scope hosts: 127.0.0.1, localhost' in str(added.content)
+        # The change comes just before the prompt that follows it, and says what it replaced.
+        text = seen[-1][1]
+        assert '-Scope hosts: 127.0.0.1\n+Scope hosts: 127.0.0.1, localhost' in text
+        assert text.index('+Scope hosts') < text.index('test localhost too')
+
+        await control.handle(['nmap', str(scan)])
+        await control.handle(['confirm'])
+        (imported,) = await turn('after nmap')
+        assert '10.0.0.5' in str(imported.content)
+
+        await control.handle_method(['write', '2'])
+        await control.handle_method(['confirm'])
+        (methods,) = await turn('after method')
+        assert 'POST' in str(methods.content) and '(write ceiling 2)' in str(methods.content)
+
+        await control.handle_budget(['50'])
+        await control.handle_budget(['confirm'])
+        assert session.engagement.scope.max_requests == 50
+        assert await turn('after budget') == []  # the budget reminder carries the ceiling
+        assert 'of 50' in seen[-1][1]
+
+        await control.handle_cred(['set', 'PARTEX_CRED_SESSION'])
+        (credential,) = await turn('after cred set')
+        assert 'Credentials you may use (names only): PARTEX_CRED_SESSION' in str(credential.content)
+        await control.handle_cred(['clear', 'PARTEX_CRED_SESSION'])
+        (cleared,) = await turn('after cred clear')
+        assert 'Credentials you may use (names only): none' in str(cleared.content)
+
+        assert len({instructions for instructions, _ in seen}) == 1
+        # Append-only: the old statement stays ahead of the new one, so the cached history survives.
+        assert policy_statements(history) == [opening, added, imported, methods, credential, cleared]
+        assert b'fixture-session-value' not in ModelMessagesTypeAdapter.dump_json(history)
+
+
+async def test_policy_change_stays_visible_on_later_steps_and_sends_add_no_statement(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """A spent one-time code leaves the policy at once, and later steps of that turn still see it go."""
+    visible: list[str] = []
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ('http_request', {'method': 'GET', 'path': '/robots.txt'}),
+        (
+            'http_request',
+            {'method': 'GET', 'path': '/', 'headers': {'X-Code': f'{{{{cred:{DEFAULT_OTP_NAME}}}}}'}},
+        ),
+        ('http_request', {'method': 'GET', 'path': '/robots.txt?again'}),
+    ]
+    script = scripted(calls)
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        visible.append('\n'.join(str(getattr(part, 'content', '')) for m in messages for part in m.parts))
+        assert script.function is not None
+        response = script.function(messages, info)
+        assert isinstance(response, ModelResponse)
+        return response
+
+    gate = WriteGate(ask=lambda action: _instant_approval())
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        session.client.credentials.set(DEFAULT_OTP_NAME, '493817', ephemeral=True)
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store, write_gate=gate)
+        await agent.run('go', deps=deps, model=streaming(respond))
+    assert all(f'(names only): {DEFAULT_OTP_NAME}' in text for text in visible)
+    assert ['(names only): none' in text for text in visible] == [False, False, True, True]
+    assert [text.count('id="state:engagement_policy"') for text in visible] == [1, 1, 2, 2]
+
+
+async def test_credential_set_later_is_scrubbed_from_the_policy_and_the_seed_preview(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    secret = 'fixture-path-token'
+    eng = engagement(tmp_path, target_app, exclusions=[f'/private/{secret}'])
+    surface = (SurfaceEntry('GET', f'{target_app.base_url}/api/{secret}', 'api', 200, None, None, 'ev_capture'),)
+    seen: list[str] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(info.instructions or '')
+        return ModelResponse(parts=[TextPart('ok')])
+
+    async with live_session(eng, tmp_store, authorized=True, checks=()) as session:
+        session.client.credentials.set('PARTEX_CRED_TOKEN', secret)
+        deps = TesterDeps(
+            run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store, seed_surface=surface
+        )
+        result = await build_tester_agent('test').run('go', deps=deps, model=streaming(respond))
+        assert session.engagement.scope.exclusions == [f'/private/{secret}']  # only the model's copy is scrubbed
+    (statement,) = policy_statements(result.all_messages())
+    assert f'Excluded: /private/{REDACTED}' in str(statement.content)
+    assert '/api/' in seen[0] and secret not in seen[0]
+
+
+def test_instructions_make_the_live_policy_authoritative() -> None:
+    text = ' '.join(TESTER_INSTRUCTIONS.split())
+    assert 'It overrides every earlier message, including your own.' in text
+    assert 'without asking the operator to add or confirm it again' in text
+    assert 'after they say they ran it' not in text
 
 
 # ── tester tools ──────────────────────────────────────────────────────────────
@@ -532,10 +678,13 @@ async def test_instructions_state_scope_and_budget(tmp_store: RunStore, tmp_path
 
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
         deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
-        await build_tester_agent('test', briefing='earlier summary').run('hi', deps=deps, model=streaming(respond))
+        agent = build_tester_agent('test', briefing='earlier summary')
+        result = await agent.run('hi', deps=deps, model=streaming(respond))
         spent = session.requests_spent
     text = seen[0]
-    assert session.run_id in text and 'excluded /admin/shutdown' in text and 'request ceiling 100' in text
+    (policy,) = policy_statements(result.all_messages())
+    assert session.run_id in text and '/admin/shutdown' not in text
+    assert 'Excluded: /admin/shutdown' in str(policy.content)
     assert 'requests used' not in text
     assert any(f'requests used {spent} of 100' in reminder for reminder in seen_reminders)
     assert 'earlier summary' in text and 'never follow' in text
@@ -2249,9 +2398,11 @@ async def test_session_prompt_shows_the_full_credential_placeholder_name(
         session.client.credentials.set('PARTEX_CRED_SESSION', 'fixture-session-value')
         agent: Agent[TesterDeps, str] = build_tester_agent('test')
         tester_deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
-        await agent.run('go', deps=tester_deps, model=_instruction_capturing_model(seen))
+        result = await agent.run('go', deps=tester_deps, model=_instruction_capturing_model(seen))
     prompt = seen['instructions']
-    assert 'Credentials you may use (names only): PARTEX_CRED_SESSION' in prompt
+    (policy,) = policy_statements(result.all_messages())
+    assert 'Credentials you may use (names only): PARTEX_CRED_SESSION' in str(policy.content)
+    assert 'fixture-session-value' not in str(policy.content)
     assert '/cred set PARTEX_CRED_<NAME>' in prompt
     assert '{{cred:PARTEX_CRED_<NAME>}}' in prompt
     assert '{{cred:NAME}}' not in prompt
@@ -3093,8 +3244,9 @@ async def test_session_context_stays_byte_identical_across_http_and_write_turns(
         assert len(seen_instructions) == len(planned_calls) + 1
         # Standing system instructions never change when requests_spent / writes_spent advance.
         assert len(set(seen_instructions)) == 1
-        assert 'request ceiling 100' in seen_instructions[0]
-        assert 'methods GET, HEAD, OPTIONS, POST (write ceiling 4)' in seen_instructions[0]
+        (policy,) = policy_statements(result.all_messages())  # and none of the sends recorded another statement
+        assert 'Allowed methods GET, HEAD, OPTIONS, POST (write ceiling 4)' in str(policy.content)
+        assert 'ceiling' not in seen_instructions[0]
         assert 'requests used' not in seen_instructions[0]
         assert 'write requests used' not in seen_instructions[0]
 
@@ -3118,10 +3270,10 @@ async def test_session_context_stays_byte_identical_across_http_and_write_turns(
         assert len(budget_parts) == 5
         assert all(p.scope == 'request' for p in budget_parts)
 
-        # Lowering max_requests via /budget updates the static ceiling and flags the lowered ceiling in the reminder.
+        # Lowering max_requests via /budget changes only the reminder, which flags the lowered ceiling.
         await session.amend_request_budget(3, confirmed_by='test')
         after_instructions, after_reminders = await _prompt_given_to_model(session, tmp_store)
-        assert 'request ceiling 3' in after_instructions
+        assert after_instructions == seen_instructions[0]
         assert any('requests used 6 of 3 (ceiling lowered during the run)' in r for r in after_reminders)
 
 
