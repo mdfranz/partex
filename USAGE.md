@@ -270,9 +270,9 @@ uv run partex nmap sweep.xml sv.xml --out targets.txt
 | Request budget | `-n N` / `PARTEX_MAX_REQUESTS` (default `50`) | `scope.max_requests` in `engagement.json` | Hard ceiling (`100000` max); `0` means unlimited requests (still paced by `max_rps`; booleans like `false` are rejected) |
 | Rate limit | `-R N` / `PARTEX_MAX_RPS` (default `2`) | `scope.max_rps` in `engagement.json` | Requests per second ceiling (`64` max) |
 | Write methods | `-M read\|write\|delete`, `-w METHOD`, `-W N` | `--allow-method METHOD`, `--max-writes N` (`test` / `agent`) | `read` = `GET`/`HEAD`/`OPTIONS` only (default); `write` adds `POST`/`PUT`/`PATCH`; `delete` adds `DELETE`. Every write waits for terminal approval; `--no-tui` / headless sessions deny all writes |
-| Model turn limit | `-L N` / `PARTEX_REQUEST_LIMIT` (default `40`) | `--request-limit N` (`agent` / `chat`, default `200`) | Caps model turns per prompt before pausing for the operator |
+| Model turn limit | `-L N` / `PARTEX_REQUEST_LIMIT` (default: the CLI's) | `--request-limit N` (`agent` / `chat`, default `200`) | Caps model turns per prompt before pausing for the operator |
 | Reasoning effort | `-T LEVEL` / `PARTEX_THINKING` | `--thinking minimal\|low\|medium\|high\|xhigh\|max` (`agent`) | Controls tester model reasoning effort; lower values reduce latency and spend |
-| Plan Mode startup | `--plan` / `PARTEX_PLAN=1` | `--plan` (`agent`) | Start Pax in [Plan Mode](#plan-mode-and-startup-traffic) after the startup pass. Incompatible with the wrapper's `--read-only` and `--no-tui`. |
+| Plan Mode startup | `--plan` / `PARTEX_PLAN=1`, `--no-plan` | `--plan` (`agent`) | Start Pax in [Plan Mode](#plan-mode-and-startup-traffic) after the startup pass. Incompatible with the wrapper's `--read-only` and `--no-tui`, which ignore `PARTEX_PLAN=1`. |
 | Initial prompt | `-p TEXT` / `--prompt TEXT`, `--prompt-file PATH` (CLI-only) | `-p` / `--prompt`, `--prompt-file` (`agent`) | Auto-submit turn 1 on startup (no env var); skips briefing by default and never pauses on `--briefing`. Incompatible with `--read-only` and `--no-tui`. |
 | Opening briefing | (default on without `-p`) | `--briefing` / `--no-briefing` (`agent`) | Control whether `partex agent` prints an opening model summary before chat opens. |
 | Headless `--auto` | `--auto` / `PARTEX_AUTO=1`, `--json`, `--out PATH` | `--auto`, `--json`, `--out PATH` (`agent`) | Run `partex_tester_agent` headlessly via `agent.iter()` (forbids write flags and `--no-tui`; `--out` requires `--auto --plan`). Exit `0`/`3` from committed findings. |
@@ -280,6 +280,8 @@ uv run partex nmap sweep.xml sv.xml --out targets.txt
 | Local trace log | `--log-file PATH\|off` / `PARTEX_LOG_FILE` | `--log-file PATH\|off` | Retains detailed model and tool context with registered credentials redacted. Treat as sensitive. Written as mode-`0600` JSONL under `logs/` by default for `review`/`test`/`verify`/`chat`/`agent` |
 | Remote Logfire | `--logfire` / `PARTEX_LOGFIRE=1` | `--logfire` | Opt-in remote span export (requires `LOGFIRE_TOKEN`); off by default |
 | Remote span content | `--logfire-content` / `PARTEX_LOGFIRE_CONTENT=1` | `--logfire-content` | Bypasses the default keyword scrubber for selected remote model and tool fields. Local JSONL redaction is independent. Use only for non-sensitive data. |
+
+The wrapper's on/off variables (`PARTEX_PLAN`, `PARTEX_INSECURE`, `PARTEX_RECURSIVE`, `PARTEX_NO_TUI`, `PARTEX_READ_ONLY`, `PARTEX_AUTO`) take `1` (on), or `0` or empty (off); anything else is refused. `PARTEX_RUN_ID` supplies the run for `--from`, `--resume` and `--read-only`. The former `RUN_ID` is ignored, and the wrapper refuses to start while the former `CHAT_ONLY` or `NO_TUI` is set to anything but `0` or empty. A typed `-M read` drops `PARTEX_ALLOW_METHODS`.
 
 ## Interactive operator commands & agent tools
 

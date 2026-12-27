@@ -85,6 +85,9 @@ SEARCH_MODEL_PREFIXES: tuple[SearchProvider, ...] = ('anthropic', 'google', 'goo
 OPENAI_RESPONSES_ALIAS = 'openai-responses'
 """Also accepted for ``openai``; both resolve to the Responses API, the only OpenAI API with a full ``web_search`` tool."""
 
+SEARCH_MODEL_ENV = 'PARTEX_SEARCH_MODEL'
+"""Environment variable used when ``--search-model`` is not given (#491)."""
+
 DECISION_MODEL_ENV = 'PARTEX_DECISION_MODEL'
 """Environment variable overriding ``--decision-model`` / ``-D`` (#256)."""
 

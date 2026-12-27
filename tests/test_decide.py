@@ -911,3 +911,17 @@ def test_frame_decision_excerpt_and_scrub_text_cover_all_encodings_longest_first
             'echo': '<redacted>',
             'form': '<redacted>',
         }
+
+
+@pytest.mark.parametrize('flag', [[], ['--search-model', 'bare-flag-name']])
+def test_agent_search_model_comes_from_the_environment_unless_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flag: list[str]
+) -> None:
+    eng_dir = tmp_path / 'eng'
+    eng_dir.mkdir()
+    (eng_dir / 'engagement.json').write_text('{}')
+    monkeypatch.setenv('PARTEX_SEARCH_MODEL', 'bare-env-name')
+    db = str(tmp_path / 'partex.db')
+    rc = cli.main(['agent', str(eng_dir), '--authorized', '--db', db, '--model', 'test', *flag])
+    assert rc == cli.EXIT_FATAL
+    assert ('bare-flag-name' if flag else 'bare-env-name') in capsys.readouterr().err
