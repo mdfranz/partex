@@ -51,7 +51,7 @@ from .decide import DecisionRunner
 from .initial_prompt import validate_initial_prompt
 from .plan_mode import headless_plan_approver
 from .search import SEARCH_AUTO_ERROR_THRESHOLD, WebSearcher, build_search_agent, verify_search_model
-from .tester import TesterDeps, _session_secrets, build_tester_agent
+from .tester import TesterDeps, _session_secrets, build_tester_agent, format_baseline_summary
 from .usage import UsageRecordingModel
 
 DEFAULT_AUTO_PROMPT = files(__package__).joinpath('auto_instructions.md').read_text(encoding='utf-8').rstrip('\n')
@@ -272,6 +272,12 @@ async def run_auto(
                 max_writes=None,
                 checks=engine.DEFAULT_AGENT_CHECKS if checks is None else checks,
                 initial_pass=initial_pass,
+                span_attributes={
+                    'auto': True,
+                    'plan_mode': plan_mode,
+                    'initial_prompt': validated_prompt is not None,
+                    'briefing': False,
+                },
             ) as session:
                 run_id = session.run_id
                 surface = ()
@@ -337,8 +343,10 @@ async def run_auto(
                 artifacts = run_artifact_dir(store.path, session.run_id)
                 artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
                 plan_store = InMemoryPlanStore() if plan_mode else None
+                baseline_summary = format_baseline_summary(session, await store.findings(session.run_id))
                 agent = build_tester_agent(
                     recorded,
+                    baseline_summary=baseline_summary,
                     skills=skills,
                     artifacts_dir=artifacts,
                     web_search_enabled=searcher is not None,

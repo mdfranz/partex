@@ -1027,3 +1027,59 @@ def test_reports_cli_keeps_raw_bytes_when_piped(capsys: pytest.CaptureFixture[st
     run_id = review_run_id(capsys, db, config_only_bundle(tmp_path / 'bundle'))
     write_report(run_reports_dir(db, run_id), 'hostile', HOSTILE_REPORT)
     assert run(capsys, 'reports', run_id, 'hostile', '--db', str(db)) == (0, HOSTILE_REPORT, '')
+
+
+# ── show --format markdown (#524) ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize('name', ['markdown', 'md'])
+def test_show_markdown_renders_findings_with_redacted_evidence(
+    capsys: pytest.CaptureFixture[str], db: Path, tmp_path: Path, name: str
+) -> None:
+    run_id = review_run_id(capsys, db, secret_bundle(tmp_path / 'bundle'))
+    code, out, err = run(capsys, 'show', run_id, '--db', str(db), '--format', name)
+    assert (code, err) == (cli.EXIT_OK, '')
+    assert SECRET not in out
+    assert 'Authorization: <redacted>' in out
+    assert '- Check: header-security' in out and '- Status: reported' in out
+    assert '- Created: ' in out and '- Scope' not in out
+    assert out.endswith('_Secrets are redacted in this report._\n')
+
+
+def test_show_markdown_include_secrets_warns_and_labels(
+    capsys: pytest.CaptureFixture[str], db: Path, tmp_path: Path
+) -> None:
+    run_id = review_run_id(capsys, db, secret_bundle(tmp_path / 'bundle'))
+    target = tmp_path / 'out' / 'report.md'
+    args = ('show', run_id, '--db', str(db), '--format', 'markdown', '--include-secrets', '--out', str(target))
+    code, out, err = run(capsys, *args)
+    assert (code, out) == (cli.EXIT_OK, '')
+    assert 'unredacted secrets' in err
+    text = target.read_text()
+    assert SECRET in text and 'UNREDACTED' in text and 'Secrets are redacted' not in text
+
+
+def test_show_markdown_keeps_many_linked_exchanges_out_of_table_cells(
+    capsys: pytest.CaptureFixture[str], db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = '```\n# not a heading\n\x1b[2J' + 'x' * 5000
+    exchanges = [
+        {
+            'kind': 'http_exchange',
+            'http': {
+                'request': {'method': 'GET', 'url': f'https://app.example.test/page/{n}', 'headers': []},
+                'response': {'status_code': 200, 'headers': [['Content-Type', 'text/html']], 'body': body},
+            },
+        }
+        for n in range(60)
+    ]
+    run_id = review_run_id(capsys, db, write_bundle(tmp_path / 'bundle', exchanges))
+    as_tty(monkeypatch)
+    code, out, _ = run(capsys, 'show', run_id, '--db', str(db), '--format', 'markdown')
+    assert code == cli.EXIT_OK
+    assert '\x1b' not in out and '\\x1b[2J' in out
+    assert '- Evidence: 60' in out and 'Details for 1 of 60' in out
+    assert all(f'https://app.example.test/page/{n}`' in out for n in range(60))
+    assert '````text\nHTTP 200' in out  # the body's own ``` cannot close the fence
+    assert f'[excerpt: first 2000 of {len(body)} characters]' in out
+    assert max(len(line) for line in out.splitlines() if line.startswith('|')) < 500

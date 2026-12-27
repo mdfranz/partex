@@ -44,6 +44,7 @@ from partex.agent_adapter.tester import (
     MAX_CREDENTIAL_REFUSALS,
     MODEL_BODY_CHARS,
     REPEAT_REFUSED_TOOLS,
+    SAVE_REPORT_DISPLAYED_UNKNOWN_IDS,
     TESTER_INSTRUCTIONS,
     TESTER_TOOLS,
     TOOL_OUTPUT_LIMIT_CHARS,
@@ -52,7 +53,10 @@ from partex.agent_adapter.tester import (
     _exchange_for_model,
     _requests_used,
     _rewrite_recovery_note,
+    _suggest_known_id,
+    _suggest_known_ids,
     _surface_context,
+    format_baseline_summary,
     web_search,
 )
 from partex.agent_adapter.tools import REVIEWER_TOOLS, ReviewDeps
@@ -1611,23 +1615,29 @@ async def test_save_report_scrubs_engagement_credential_values(
 
 
 async def test_save_report_refuses_ids_not_in_the_run(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
-    """#268: a mistyped or invented ev_/fn_/wr_ ID refuses the save, so the operator never gets a broken citation."""
+    """#268: a mistyped or invented ev_/fn_/wr_ ID refuses the save and suggests a unique close match."""
     async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
         await session.request('GET', session.engagement.target.base_url)
+        await session.request('GET', session.engagement.target.base_url + '/robots.txt')
         real = session.captured[0].id
+        other_real = session.captured[-1].id
+        assert other_real != real
         mistyped = real[:5] + '5' + real[5:]  # one extra digit, as in the run that prompted #268
         result = await drive(
             session,
             tmp_store,
             [
-                ('save_report', {'name': 'bad', 'content': f'See {mistyped} and fn_00000000deadbeef.'}),
+                ('save_report', {'name': 'bad', 'content': f'See {mistyped}, {other_real}, and fn_00000000deadbeef.'}),
                 ('save_report', {'name': 'good', 'content': f'See {real}.'}),
             ],
         )
         bad, good = tool_returns(result.all_messages())
         assert getattr(bad, 'outcome', None) == 'failed'
-        assert mistyped in str(bad.content) and 'fn_00000000deadbeef' in str(bad.content)
-        assert real not in str(bad.content).replace(mistyped, '')  # the valid ID is not reported as unknown
+        bad_text = str(bad.content)
+        assert f'{mistyped} (did you mean {real}?)' in bad_text
+        assert 'fn_00000000deadbeef' in bad_text
+        assert 'fn_00000000deadbeef (did you mean' not in bad_text
+        assert other_real not in bad_text  # valid IDs are never reported as unknown
         assert getattr(good, 'outcome', None) != 'failed'
         directory = run_reports_dir(tmp_store.path, session.run_id)
         assert not (directory / 'bad.md').exists() and (directory / 'good.md').exists()
@@ -1635,6 +1645,66 @@ async def test_save_report_refuses_ids_not_in_the_run(tmp_store: RunStore, tmp_p
         refused = next(call for call in calls if call.tool == 'save_report' and call.args['name'] == 'bad')
         assert refused.result['refused'] == 'unknown_ids'
         assert sorted(refused.result['ids']) == sorted([mistyped, 'fn_00000000deadbeef'])
+
+
+def test_suggest_known_id_returns_none_on_ties() -> None:
+    """Ambiguous close matches must not guess one ID over another."""
+    assert _suggest_known_id('ev_0000000000000000', ['ev_0000000000000001', 'ev_0000000000000002']) is None
+    assert _suggest_known_id('ev_0000000000000000', ['ev_000000000000000a', 'ev_ffffffffffffffff']) == (
+        'ev_000000000000000a'
+    )
+    assert _suggest_known_id('fn_0000000000000000', ['ev_0000000000000000']) is None
+
+
+def test_suggest_known_ids_is_bounded_by_displayed_tokens_and_comparison_budget() -> None:
+    """PR #529 review: typo suggestions stay bounded to displayed IDs and total candidate comparisons."""
+    unknown = [f'ev_{i:016x}' for i in range(25)]
+    known = [f'ev_{i:015x}a' for i in range(25)]
+    # Only the first 20 displayed unknown tokens are checked.
+    suggestions = _suggest_known_ids(unknown, known)
+    assert len(suggestions) <= SAVE_REPORT_DISPLAYED_UNKNOWN_IDS
+    assert set(suggestions).issubset(set(unknown[:SAVE_REPORT_DISPLAYED_UNKNOWN_IDS]))
+    for token in unknown[SAVE_REPORT_DISPLAYED_UNKNOWN_IDS:]:
+        assert token not in suggestions
+
+    # Oversized prefix bucket is skipped cleanly (no partial guess), while a smaller prefix still suggests.
+    mixed_known = [f'ev_{i:016x}' for i in range(10)] + ['fn_000000000000000a']
+    mixed_suggestions = _suggest_known_ids(
+        ['ev_0000000000000001', 'fn_000000000000000b'],
+        mixed_known,
+        max_comparisons=5,
+    )
+    assert mixed_suggestions == {'fn_000000000000000b': 'fn_000000000000000a'}
+
+    # Once remaining comparison budget reaches 0, subsequent tokens stop without suggestions.
+    exhausted_suggestions = _suggest_known_ids(
+        ['fn_000000000000000b', 'wr_000000000000000b'],
+        ['fn_000000000000000a', 'wr_000000000000000a'],
+        max_comparisons=1,
+    )
+    assert exhausted_suggestions == {'fn_000000000000000b': 'fn_000000000000000a'}
+
+
+async def test_save_report_caps_suggestions_to_displayed_ids_and_keeps_full_audit(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """PR #529 review: >20 unknown IDs still keep overflow count and full audit list (capped at 50)."""
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        unknown_ids = [f'ev_{i:016x}' for i in range(24)]
+        result = await drive(
+            session,
+            tmp_store,
+            [('save_report', {'name': 'many-bad', 'content': ' '.join(unknown_ids)})],
+        )
+        (bad,) = tool_returns(result.all_messages())
+        assert getattr(bad, 'outcome', None) == 'failed'
+        assert f'(and {len(unknown_ids) - SAVE_REPORT_DISPLAYED_UNKNOWN_IDS} more)' in str(bad.content)
+        for token in unknown_ids[SAVE_REPORT_DISPLAYED_UNKNOWN_IDS:]:
+            assert token not in str(bad.content)
+        calls = await tmp_store.tool_calls(session.run_id)
+        refused = next(call for call in calls if call.tool == 'save_report' and call.args['name'] == 'many-bad')
+        assert refused.result['refused'] == 'unknown_ids'
+        assert len(refused.result['ids']) == len(unknown_ids)
 
 
 async def test_save_report_appends_the_engine_run_record(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:
@@ -3138,3 +3208,187 @@ def test_tester_web_search_guidance_instructs_stack_first_progressive_queries() 
         assert 'benign, factual query' in text
         assert 'release notes' in text
         assert 'narrow' in text
+
+
+async def test_format_baseline_summary_empty_and_bounded_with_secret_scrubbing(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #517 follow-up: format_baseline_summary digests baseline state without bodies, subjects, or secrets."""
+    from partex.models import Finding
+
+    secret = 'b4s3l1n3-s3cr3t'
+    monkeypatch.setenv('PARTEX_CRED_BASE', secret)
+    eng = engagement(tmp_path, target_app)
+    manifest_path = eng / 'engagement.json'
+    manifest = json.loads(manifest_path.read_text())
+    manifest['credentials'] = {'base': 'PARTEX_CRED_BASE'}
+    manifest_path.write_text(json.dumps(manifest))
+    async with live_session(eng, tmp_store, authorized=True, checks=(), initial_pass=False) as session:
+        assert format_baseline_summary(session, []) is None
+
+        for i in range(22):
+            await session.request('GET', f'{session.engagement.target.base_url}robots.txt?k={i}&s={secret}')
+        session.initial_checks_ran.append('header-security')
+        session.initial_checks_skipped.append('openapi-spec-review')
+        findings = [
+            Finding(
+                id=f'fn_{i:016x}',
+                check_id='header-security',
+                check_version='0.1',
+                title=f'Title {i} {secret}',
+                severity='low',
+                status='reported',
+                subject=f'SUBJECT_SENTINEL_{i}',
+                description='desc',
+                remediation='fix',
+                evidence_ids=[session.captured[0].id],
+            )
+            for i in range(12)
+        ]
+        summary = format_baseline_summary(session, findings)
+        assert summary is not None
+        assert 'Captured baseline exchanges (22):' in summary
+        assert '... and 2 more captured exchanges' in summary
+        assert 'Initial checks run: header-security' in summary
+        assert 'Initial checks skipped: openapi-spec-review' in summary
+        assert 'Baseline findings: 12' in summary
+        assert '... and 2 more findings' in summary
+        assert secret not in summary
+        assert 'SUBJECT_SENTINEL_' not in summary
+
+        # Confirm build_tester_agent appends baseline_summary to static instructions and keeps them cache-stable.
+        seen_instructions: list[str] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            seen_instructions.append(info.instructions or '')
+            if len(seen_instructions) == 1:
+                return ModelResponse(
+                    parts=[ToolCallPart('http_request', {'method': 'GET', 'path': '/robots.txt'}, tool_call_id='c1')]
+                )
+            return ModelResponse(parts=[TextPart('done')])
+
+        agent: Agent[TesterDeps, str] = build_tester_agent('test', baseline_summary=summary)
+        deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
+        await agent.run('go', deps=deps, model=streaming(respond))
+        assert len(seen_instructions) == 2
+        assert seen_instructions[0] == seen_instructions[1]
+        assert 'kind="baseline_summary"' in seen_instructions[0]
+
+
+async def test_duplicate_http_request_appends_lookup_evidence_nudge_and_respects_headers(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """Duplicate safe GET appends a trailing lookup_evidence note; differing headers do not."""
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        first_id = session.captured[0].id
+        before = len(target_app.requests)
+        result = await drive(
+            session,
+            tmp_store,
+            [
+                ('http_request', {'method': 'GET', 'path': '/'}),
+                ('http_request', {'method': 'GET', 'path': '/', 'headers': {'Origin': 'https://example.test'}}),
+            ],
+        )
+        dup_ret, hdr_ret = (str(p.content) for p in tool_returns(result.all_messages()))
+        assert len(target_app.requests) == before + 2
+        assert dup_ret.startswith('<partex_untrusted_data kind="http_exchange"')
+        assert 'already captured in this run as' in dup_ret
+        assert f"lookup_evidence(evidence_id='{first_id}')" in dup_ret
+        assert 'already captured in this run as' not in hdr_ret
+
+
+async def test_session_context_lists_installed_checks_and_stays_byte_identical(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """PR #517 follow-up: session_context lists installed check IDs without breaking turn-to-turn cache stability."""
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True, checks=()) as session:
+        seen_instructions: list[str] = []
+
+        def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            seen_instructions.append(info.instructions or '')
+            if len(seen_instructions) == 1:
+                return ModelResponse(
+                    parts=[ToolCallPart('http_request', {'method': 'GET', 'path': '/robots.txt'}, tool_call_id='c1')]
+                )
+            return ModelResponse(parts=[TextPart('done')])
+
+        agent: Agent[TesterDeps, str] = build_tester_agent('test')
+        deps = TesterDeps(run_id=session.run_id, reader=tmp_store, session=session, store=tmp_store)
+        await agent.run('go', deps=deps, model=streaming(respond))
+        assert len(seen_instructions) == 2
+        assert seen_instructions[0] == seen_instructions[1]
+        expected_checks = ', '.join(sorted(session.registry))
+        assert f'Installed checks (for run_check): {expected_checks}.' in seen_instructions[0]
+
+
+def test_markdown_report_details_artifacts_configs_and_paired_verifications() -> None:
+    finding = {
+        'id': 'fn_one',
+        'check_id': 'js-analysis',
+        'check_version': '1',
+        'severity': 'low',
+        'subject': 'script `app.js`',
+        'title': 'Title',
+        'description': 'Full description.',
+        'remediation': 'Full remediation.',
+        'evidence_ids': ['ev_artifact', 'ev_config', 'ev_gone'],
+        'status': 'verified',
+    }
+    verification = {
+        'id': 'vf_one',
+        'finding_id': 'fn_one',
+        'verdict': 'confirmed',
+        'detail': 'Seen again.',
+        'counterevidence': 'None found.',
+        'requests': ['ev_replay'],
+    }
+    artifact = {
+        'url': 'https://app.test/app.js',
+        'status_code': 200,
+        'content_type': 'text/javascript',
+        'sha256': 'a' * 64,
+        'size_bytes': 12,
+    }
+    config = {'path': 'app.ini', 'format': 'config', 'content': 'debug=true'}
+    payload = {
+        'run': {
+            'state': 'checks_complete',
+            'engine_version': '0.1.0',
+            'input_kind': 'engagement',
+            'input_ref': 'eng',
+            'selected_checks': [],
+            'requests_spent': 3,
+            'write_requests_spent': 1,
+            'model': 'some-model',
+            'model_calls': 2,
+            'input_tokens': 10,
+            'output_tokens': 5,
+            'scope_snapshot': {'hosts': ['app.test'], 'ports': [443], 'path_prefixes': ['/'], 'exclusions': ['/reset']},
+            'error': None,
+        },
+        'findings': [finding],
+        'evidence': [
+            {'id': 'ev_artifact', 'kind': 'artifact', 'artifact': artifact},
+            {'id': 'ev_config', 'kind': 'config_excerpt', 'config': config},
+        ],
+        'verifications': [verification],
+        'coverage': [],
+        'tool_calls': [{'tool': 'http_request_batch', 'args': {}, 'result': {'refused': 0, 'errored': 2}}],
+    }
+    report = render_markdown_report(payload, 'run_x')
+
+    section = report.split('### Title (low)')[1].split('## Tool calls')[0]
+    for expected in (
+        '**confirmed** (vf_one)',
+        'Counterevidence: None found.',
+        'Replay evidence: ev_replay',
+        '- Content type: `text/javascript`',
+        'debug=true',
+        '- ev_gone: not in this export',
+    ):
+        assert expected in section
+    assert '- Scope exclusions: `/reset`' in report
+    assert 'Calls: 2   Tokens in/out: 10/5' in report
+    assert 'Write requests spent: 1' in report
+    assert '| http_request_batch | 1 | 0 | 1 |' in report

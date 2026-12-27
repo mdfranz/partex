@@ -1166,3 +1166,66 @@ def test_research_plugin_renders_circuit_open_refusal_code() -> None:
     reason = _failure_reason(call)
     assert reason == 'refused: circuit-open'
     assert 'reason unavailable' not in reason
+
+
+def test_run_auto_sets_mode_span_attributes_and_baseline_summary(
+    tmp_path: Path,
+    target_app: Any,
+    in_memory_span_exporter: Any,
+) -> None:
+    """PR #517 follow-up: run_auto records mode booleans on partex.run and attaches baseline_summary."""
+    eng = _engagement(tmp_path, target_app)
+    db = tmp_path / 'auto_telemetry.db'
+    seen_instructions: list[str] = []
+
+    def _capture_model(plan: bool) -> FunctionModel:
+        def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            seen_instructions.append(info.instructions or '')
+            return ModelResponse(parts=[TextPart('plan ok' if plan else 'auto ok')])
+
+        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+            del messages
+            seen_instructions.append(info.instructions or '')
+            yield 'plan ok' if plan else 'auto ok'
+
+        return FunctionModel(respond, stream_function=stream)
+
+    anyio.run(
+        lambda: run_auto(
+            eng,
+            db,
+            _capture_model(False),
+            authorized=True,
+            checks=('header-security',),
+            initial_prompt='Check headers',
+            stderr_console=Console(file=io.StringIO(), force_terminal=False),
+        )
+    )
+    anyio.run(
+        lambda: run_auto(
+            eng,
+            db,
+            _capture_model(True),
+            authorized=True,
+            checks=(),
+            plan_mode=True,
+            stderr_console=Console(file=io.StringIO(), force_terminal=False),
+        )
+    )
+
+    run_spans = [sp for sp in in_memory_span_exporter.get_finished_spans() if sp.name == 'partex.run']
+    assert len(run_spans) == 2
+    auto_attrs = dict(run_spans[0].attributes or {})
+    plan_attrs = dict(run_spans[1].attributes or {})
+    assert auto_attrs['auto'] is True
+    assert auto_attrs['plan_mode'] is False
+    assert auto_attrs['initial_prompt'] is True
+    assert auto_attrs['briefing'] is False
+    assert plan_attrs['auto'] is True
+    assert plan_attrs['plan_mode'] is True
+    assert plan_attrs['initial_prompt'] is False
+    assert plan_attrs['briefing'] is False
+    assert len(seen_instructions) == 2
+    assert 'kind="baseline_summary"' in seen_instructions[0]
+    assert 'Initial checks run: header-security' in seen_instructions[0]
+    assert 'kind="baseline_summary"' in seen_instructions[1]
