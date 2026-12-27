@@ -112,13 +112,6 @@ def _md_text(value: str) -> str:
     return _MD_ESCAPE_RE.sub(r'\\\1', sanitize_text(value))
 
 
-def _safe_canonical_origin(url: str) -> OriginKey | None:
-    try:
-        return canonical_origin(url)
-    except ValueError:
-        return None
-
-
 def _clean_path(raw: str, primary_origin: OriginKey | None = None, *, limit: int = _DEFAULT_PATH_LIMIT) -> str:
     """Sanitize a URL or path for terminal display, stripping query strings and fragments."""
     cleaned_raw = raw.strip()
@@ -134,7 +127,7 @@ def _clean_path(raw: str, primary_origin: OriginKey | None = None, *, limit: int
     if not path.startswith('/'):
         path = '/' + path if parts.scheme and parts.hostname else path
     if parts.scheme and parts.hostname:
-        origin_key = _safe_canonical_origin(cleaned_raw)
+        origin_key = canonical_origin(cleaned_raw)
         if origin_key is None:
             return _INVALID_URL_PLACEHOLDER
         if primary_origin is None or origin_key != primary_origin:
@@ -351,7 +344,7 @@ def _determine_primary_origin(
         elif '://' in item.config.path:
             candidates.append(item.config.path)
     for url in candidates:
-        if (key := _safe_canonical_origin(url)) is not None:
+        if (key := canonical_origin(url)) is not None:
             return key, format_origin(*key)
     if inp.run.input_kind == 'bundle' and inp.run.input_ref:
         return None, truncate(sanitize_text(inp.run.input_ref), 56)
