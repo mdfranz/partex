@@ -35,11 +35,11 @@ from rich.console import Console
 from rich.text import Text
 
 from .. import engine
+from ..defaults import DEFAULT_REQUEST_LIMIT
 from ..models_config import DecisionModelConfig, SearchModelConfig, resolve_session_google_safety
 from ..probes import bundle_surface, plan_seed_probes, plan_summary, seed_lines
 from ..storage import RunStore, run_artifact_dir
 from . import (
-    DEFAULT_REQUEST_LIMIT,
     _load_seed_bundle,
     _review_bundle,
     _safety_warning,

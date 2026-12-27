@@ -5,6 +5,8 @@ model. ``capsys`` makes stdout a non-TTY, so output is JSON unless a test forces
 """
 
 import json
+import os
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -1083,3 +1085,49 @@ def test_show_markdown_keeps_many_linked_exchanges_out_of_table_cells(
     assert '````text\nHTTP 200' in out  # the body's own ``` cannot close the fence
     assert f'[excerpt: first 2000 of {len(body)} characters]' in out
     assert max(len(line) for line in out.splitlines() if line.startswith('|')) < 500
+
+
+# ── offline Pax import boundary (#542) ────────────────────────────────────────
+
+
+def test_offline_commands_never_import_agent_adapter_or_pax(tmp_path: Path) -> None:
+    """Building the parser and running offline commands must not load Pax, pydantic-ai, or agent_adapter."""
+    db_path = tmp_path / 'partex.db'
+
+    async def init_store() -> None:
+        async with await RunStore.open(db_path):
+            pass
+
+    anyio.run(init_store)
+    script = f"""
+import sys
+from partex import cli
+
+cli.build_parser()
+assert cli.main(['checks']) == cli.EXIT_OK
+assert cli.main(['runs', '--db', {str(db_path)!r}]) == cli.EXIT_OK
+
+forbidden = ('partex.agent_adapter', 'pydantic_ai_pax', 'pydantic_ai')
+loaded = sorted(
+    name for name in sys.modules if any(name == prefix or name.startswith(prefix + '.') for prefix in forbidden)
+)
+assert loaded == [], f'unexpected agent imports: {{loaded}}'
+"""
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith('PARTEX_')}
+    result = subprocess.run(
+        [sys.executable, '-c', script],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}'
+
+
+@pytest.mark.parametrize('subcommand', ['chat', 'agent'])
+def test_request_limit_help_shows_default(capsys: pytest.CaptureFixture[str], subcommand: str) -> None:
+    from partex.defaults import DEFAULT_REQUEST_LIMIT
+
+    code, out, _ = run(capsys, subcommand, '--help')
+    assert code == cli.EXIT_OK
+    assert f'(default {DEFAULT_REQUEST_LIMIT})' in out

@@ -64,7 +64,7 @@ See [USAGE.md](USAGE.md) for flags and operator behaviour.
 | Authorization | `scope.py`, `target.py`, `roles.py`, `credentials.py` | URL matching, the send-time gate, budgets, per-role clients, in-memory credentials |
 | Execution | `engine.py`, `verify.py` | Run lifecycle, check ordering, commits, replay verdicts |
 | Analysis | `checks/`, `registry.py`, `openapi_resolver.py`, `artifacts.py` | Checks, check and skill discovery, OpenAPI resolution, verified reads of downloaded files |
-| Persistence and output | `storage.py`, `export.py`, `operator_export.py`, `report.py`, `targets.py` | SQLite store, JSON export, Markdown reports, cross-run rollups |
+| Persistence and output | `storage.py`, `export.py`, `operator_export.py`, `report.py`, `targets.py`, `display.py` | SQLite store, JSON export, Markdown reports, cross-run rollups |
 | Agent layer | `agent_adapter/`, `models_config.py` | Agents, tools, approval, search and decision roles, terminal plugins |
 | Local environment | `paths.py`, `telemetry.py`, `sandboxes.py` | State directory, local trace log, sandbox detection |
 

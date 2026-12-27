@@ -31,6 +31,7 @@ from rich.text import Text
 
 from .. import engine
 from ..bundle import LoadedBundle, load_bundle
+from ..defaults import DEFAULT_REQUEST_LIMIT
 from ..models_config import (
     DecisionModelConfig,
     SearchModelConfig,
@@ -74,10 +75,6 @@ from .usage import UsageRecordingModel
 # reasoning model spends it all before answering (OutputTokenLimitExceeded), and it would send engagement
 # conversation content to the model a second time.
 CHAT_SETTINGS = Settings(model=None, code_mode=False, speculative_code_mode=False, session_namer=False)
-
-DEFAULT_REQUEST_LIMIT = 200
-"""Model turns one operator prompt may take. ``chat()`` does not apply Pax's ``request_limit`` setting (only its CLI
-does), so without an explicit ``usage_limits`` pydantic-ai's own default of 50 silently stopped long turns mid-task."""
 
 SESSION_MODEL_REQUEST_TIMEOUT_SECONDS = 240.0
 """Wall-clock deadline for one interactive model request, including provider retries and streaming."""
