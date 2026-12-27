@@ -19,7 +19,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from anyio import to_thread
-from pydantic import BaseModel, ConfigDict
 from pydantic_ai_pax.commands import Command
 from pydantic_ai_pax.plugins import Plugin
 
@@ -38,7 +37,7 @@ from ..storage import (
     run_reports_dir,
 )
 from ..targets import sanitize_text
-from .status_plugin import _resolve_standalone_db
+from .plugin_utils import DbPluginSettings, open_standalone_reader, resolve_standalone_db
 from .tools import session_secrets
 
 RESEARCH_PLUGIN_ID = 'partex_research'
@@ -67,12 +66,7 @@ _RESEARCH_ID = re.compile(r'\bwr_[0-9a-f]{16}\b')
 _BIDI_CONTROLS = re.compile('[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
 
 
-class ResearchPluginSettings(BaseModel):
-    """Optional settings for standalone Pax use; empty when loaded inside partex."""
-
-    model_config = ConfigDict(extra='forbid', frozen=True)
-
-    db: str | None = None
+ResearchPluginSettings = DbPluginSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,7 +277,7 @@ class ResearchControl:
             yield _View(self.reader, self.run_id)
         else:
             assert self.db_path is not None
-            async with await RunReader.open(self.db_path) as reader:
+            async with open_standalone_reader(self.db_path) as reader:
                 yield _View(reader, await latest_usable_run_id(reader))
 
     async def handle(self, args: list[str]) -> str:
@@ -366,7 +360,7 @@ class ResearchPlugin(Plugin[ResearchPluginSettings]):
         bound = current_research.get()
         if bound is not None:
             return bound
-        return ResearchControl.for_db(_resolve_standalone_db(self.settings.db))
+        return ResearchControl.for_db(resolve_standalone_db(self.settings.db))
 
     def get_capabilities(self) -> Sequence[Any]:
         return ()
