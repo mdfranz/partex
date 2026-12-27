@@ -273,6 +273,7 @@ async def run_agent(
         baseline_summary = (
             format_baseline_summary(session, await store.findings(session.run_id)) if summary is None else None
         )
+        prepared.artifacts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         # The operator-only /scope command is a Pax plugin (slash commands exist only as plugins). A
         # private, empty settings store keeps the operator's saved and drop-in Pax plugins out, and
         # only the partex plugins are declared, so the session loads nothing else (#64).

@@ -184,3 +184,42 @@ async def test_broken_search_probe_fails_before_opening_store(tmp_path: Path, ta
     assert exc_info.value.rule_code == 'search-unavailable'
     assert not db.exists()
     assert len(target_app.requests) == before
+
+
+async def test_artifacts_dir_is_not_created_before_briefing(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #564 review: open_agent_session computes artifacts_dir without creating it early."""
+    import partex.agent_adapter as adapter
+
+    eng = write_engagement(tmp_path, base_url=target_app.base_url + '/', port=target_app.port)
+    setup_db = tmp_path / 'setup.db'
+    async with open_agent_session(
+        eng,
+        setup_db,
+        'test',
+        authorized=True,
+        console=_console(),
+        auto=False,
+        checks=(),
+    ) as prepared:
+        assert not prepared.artifacts_dir.exists()
+
+    async def fail_brief(*args: Any, **kwargs: Any) -> str | None:
+        del args, kwargs
+        raise RuntimeError('briefing interrupted')
+
+    monkeypatch.setattr(adapter, 'brief', fail_brief)
+    agent_db = tmp_path / 'agent.db'
+    with pytest.raises(RuntimeError, match='briefing interrupted'):
+        await adapter.run_agent(
+            eng,
+            agent_db,
+            'test',
+            authorized=True,
+            checks=(),
+            briefing=True,
+            console=_console(),
+        )
+    artifacts_root = agent_db.with_name(f'{agent_db.name}.artifacts')
+    assert not artifacts_root.exists()

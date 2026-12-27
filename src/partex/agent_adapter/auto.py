@@ -239,6 +239,7 @@ async def run_auto(
         searcher = prepared.searcher
         try:
             async with prepared.session_scope():
+                prepared.artifacts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
                 plan_store = InMemoryPlanStore() if plan_mode else None
                 baseline_summary = format_baseline_summary(session, await store.findings(session.run_id))
                 agent = build_tester_agent(

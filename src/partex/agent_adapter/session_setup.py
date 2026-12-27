@@ -301,7 +301,6 @@ async def open_agent_session(
                 write_gate=write_gate,
             )
             artifacts = run_artifact_dir(store.path, session.run_id)
-            artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
             prepared = PreparedAgentSession(
                 store=store,
                 session=session,
