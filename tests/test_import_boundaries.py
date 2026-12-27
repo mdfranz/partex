@@ -12,9 +12,6 @@ type PrivateImport = tuple[str, str, str]
 ALLOWED_PRIVATE_IMPORTS: frozenset[PrivateImport] = frozenset(
     {
         ('partex.agent_adapter.skills', 'partex.registry', '_split_frontmatter'),
-        ('partex.checks.open_redirect', 'partex.checks.ssrf', '_canonical_url_shape'),  # #547
-        ('partex.checks.open_redirect', 'partex.checks.ssrf', '_check_safe_candidate_invariants'),  # #547
-        ('partex.checks.privacy_signals', 'partex.checks.js_analysis', '_is_js_evidence'),  # #547
     }
 )
 
