@@ -61,7 +61,10 @@ def sanitize_text(text: str) -> str:
 
 def canonical_origin(url: str) -> OriginKey | None:
     """Parse *url* into ``(scheme, host, port)``; returns ``None`` if host or scheme is missing/invalid."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
     if not parts.scheme or not parts.hostname:
         return None
     scheme = parts.scheme.lower()
@@ -102,7 +105,10 @@ def _sanitize_redirect(location: str, origin_key: OriginKey) -> str | None:
     raw = location.strip()
     if not raw:
         return None
-    parts = urlsplit(raw)
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return None
     clean_path = sanitize_text(parts.path or '/')
     if not clean_path.startswith('/'):
         clean_path = '/' + clean_path if parts.scheme and parts.hostname else clean_path

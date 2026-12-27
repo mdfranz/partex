@@ -910,3 +910,66 @@ async def test_standalone_targets_plugin_reads_configured_or_env_db(
 def test_plugin_constants_match_class() -> None:
     assert TARGETS_PLUGIN_ID == 'partex_targets'
     assert TARGETS_PLUGIN_FACTORY == 'partex.agent_adapter.targets_plugin:TargetsPlugin'
+
+
+def test_canonical_origin_handles_malformed_urls() -> None:
+    assert canonical_origin('http://[broken') is None
+    assert canonical_origin('https://[broken]/path') is None
+    assert canonical_origin('https://app.test:99999/') is None
+    assert canonical_origin('https://app.test/') == ('https', 'app.test', 443)
+
+
+def test_build_targets_rollup_tolerates_malformed_urls_and_redirect_headers() -> None:
+    scope = Scope(hosts=['app.test'], urls=['https://app.test/', 'http://[broken/scope'])
+    ev_valid = _http_ev('https://app.test/ok', status=200)
+    ev_bad_redirect = _http_ev(
+        'https://app.test/bad-redir',
+        status=302,
+        headers=[('Location', 'http://[broken')],
+    )
+    ev_bad_port_redirect = _http_ev(
+        'https://app.test/',
+        status=302,
+        headers=[('Location', 'https://other.test:99999/login')],
+    )
+    ev_bad_http = _http_ev('http://[broken/http', status=200)
+    ev_bad_artifact = _artifact_ev('http://[broken/app.js')
+    ev_bad_config = _config_ev('http://[broken/openapi.json', source='http://[broken/source')
+    bad_coverage = CoverageEntry(
+        surface='http://[broken/cov',
+        risk_area='headers',
+        outcome='not_applicable',
+        source='check_observed',
+        reason='malformed',
+    )
+
+    rollup = build_targets_rollup(
+        [
+            RunTargetInput(
+                run=_run_record('run_bad_urls', scope=scope, spent=5),
+                evidence=[
+                    ev_valid,
+                    ev_bad_redirect,
+                    ev_bad_port_redirect,
+                    ev_bad_http,
+                    ev_bad_artifact,
+                    ev_bad_config,
+                ],
+                findings=[],
+                coverage=[bad_coverage],
+                tool_calls=[],
+                is_current=True,
+            )
+        ],
+        scope_label='this run',
+    )
+
+    assert [t.origin for t in rollup.targets] == ['https://app.test']
+    target = rollup.targets[0]
+    # 3 valid HTTP exchanges + 1 unattributed ConfigEvidence attached to the single run origin;
+    # malformed HTTP and ArtifactEvidence entries are skipped.
+    assert target.evidence_count == 4
+    assert all('broken' not in redirect for redirect in target.redirects)
+    assert target.redirects == ('/login',)
+    assert target.root_redirect == '/login'
+    assert sorted(p.path for p in target.paths) == ['/', '/bad-redir', '/ok']
