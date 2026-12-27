@@ -1,16 +1,16 @@
 """Hermetic tests for headless ``--auto`` mode, ``--auto --plan``, and search circuit-breaker (#488)."""
 
-import importlib.util
 import io
 import json
 import os
 import subprocess
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import anyio
 import pytest
+from factories import make_scripted_model, make_streaming_model, write_engagement
 from pydantic_ai import ToolFailed
 from pydantic_ai.exceptions import ContentFilterError, ModelHTTPError, ToolRetriesExceeded
 from pydantic_ai.messages import (
@@ -21,7 +21,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
 )
-from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
 from pydantic_ai.usage import RequestUsage
 from rich.console import Console
 
@@ -47,83 +47,31 @@ from partex.cli import EXIT_FATAL, EXIT_FINDINGS, EXIT_OK, EXIT_USAGE, main
 from partex.models_config import SearchModelConfig
 from partex.storage import RunReader, ToolCallRecord
 
-_TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
 _PARTEX_SH = Path(__file__).parent.parent / 'partex.sh'
-
-
-@pytest.fixture
-def target_app() -> Iterator[Any]:
-    spec = importlib.util.spec_from_file_location('partex_fixture_target_app_auto', _TARGET_APP)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    server = module.make_server()
-    thread = module.serve_thread(server)
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 def _engagement(
     tmp_path: Path, server: Any, *, extra_scope: dict[str, Any] | None = None, creds: dict[str, str] | None = None
 ) -> Path:
-    scope: dict[str, Any] = {
-        'hosts': ['127.0.0.1'],
-        'path_prefixes': ['/'],
-        'exclusions': ['/admin/shutdown'],
-        'ports': [server.port],
-        'max_rps': 64,
-        'max_requests': 50,
-    }
-    if extra_scope:
-        scope.update(extra_scope)
-    data: dict[str, Any] = {
-        'schema_version': 1,
-        'target': {'name': 'fixture', 'base_url': f'http://127.0.0.1:{server.port}/'},
-        'scope': scope,
-        'authorization': {'attestation': 'authorized fixture test', 'operator': 'test'},
-        'suggested_checks': ['version-disclosure'],
-    }
-    if creds:
-        data['credentials'] = creds
-    path = tmp_path / 'engagement.json'
-    path.write_text(json.dumps(data), encoding='utf-8')
-    return path
+    return write_engagement(
+        tmp_path,
+        dir_name='.',
+        name='fixture',
+        base_url=f'http://127.0.0.1:{server.port}/',
+        port=server.port,
+        max_requests=50,
+        scope=extra_scope,
+        credentials=creds,
+        suggested_checks=['version-disclosure'],
+        attestation='authorized fixture test',
+    )
 
 
-def _streaming(fn: Callable[[list[ModelMessage], AgentInfo], ModelResponse]) -> FunctionModel:
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        response = fn(messages, info)
-        for part in response.parts:
-            if isinstance(part, TextPart):
-                yield part.content
-            elif isinstance(part, ToolCallPart):
-                args = part.args if isinstance(part.args, str) else json.dumps(part.args or {})
-                yield {0: DeltaToolCall(name=part.tool_name, json_args=args, tool_call_id=part.tool_call_id)}
-
-    return FunctionModel(fn, stream_function=stream)
+_streaming = make_streaming_model
 
 
 def _scripted(steps: list[list[tuple[str, dict[str, Any]]]], final_text: str = 'done') -> FunctionModel:
-    idx = 0
-
-    def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
-        nonlocal idx
-        if idx < len(steps):
-            calls = steps[idx]
-            idx += 1
-            return ModelResponse(
-                parts=[
-                    ToolCallPart(tool_name=name, args=args, tool_call_id=f'c{idx}_{j}')
-                    for j, (name, args) in enumerate(calls)
-                ]
-            )
-        return ModelResponse(parts=[TextPart(final_text)])
-
-    return _streaming(respond)
+    return make_scripted_model(steps, final_text=final_text)
 
 
 def _search_config(model: Any) -> SearchModelConfig:

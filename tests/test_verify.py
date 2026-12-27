@@ -8,7 +8,6 @@ case the original evidence and the finding remain readable.
 """
 
 import http.server
-import importlib.util
 import json
 import threading
 from collections.abc import Iterator, Sequence
@@ -35,25 +34,6 @@ from partex.models import (
 )
 from partex.storage import RunStore
 from partex.verify import run_verification
-
-_TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
-
-
-@pytest.fixture
-def target_app() -> Iterator[FixtureApp]:
-    """The fixture app on an ephemeral port; toggle ``server.hardened`` to fix the target."""
-    spec = importlib.util.spec_from_file_location('partex_fixture_target_app_verify', _TARGET_APP)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    server = module.make_server()
-    thread = module.serve_thread(server)
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 async def make_run(tmp_path: Path, store: RunStore, server: FixtureApp, **scope: object) -> tuple[str, list[Finding]]:

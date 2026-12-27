@@ -4,10 +4,8 @@ No real model calls, no network, no real ``google.auth.default()`` or metadata-s
 """
 
 import contextlib
-import importlib.util
 import json
 import subprocess
-from collections.abc import AsyncIterator, Callable, Iterator
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -15,6 +13,7 @@ from typing import Any, cast
 import anyio
 import logfire
 import pytest
+from factories import make_streaming_model, write_engagement
 from google.auth.credentials import AnonymousCredentials
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from pydantic_ai import Agent, ModelProfile, RunContext, ToolFailed, WebSearchTool
@@ -30,7 +29,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_ai.models import ModelRequestParameters
-from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage, RunUsage
@@ -69,45 +68,14 @@ from partex.operator_export import render_markdown_report
 from partex.storage import RunReader, RunStore, StoreError
 from partex.telemetry import JsonlSpanExporter, configure_telemetry
 
-_TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
-
-
-@pytest.fixture
-def target_app() -> Iterator[Any]:
-    spec = importlib.util.spec_from_file_location('partex_fixture_target_app_search', _TARGET_APP)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    server = module.make_server()
-    thread = module.serve_thread(server)
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
 
 def _engagement(tmp_path: Path, server: Any, *, credentials: dict[str, str] | None = None) -> Path:
-    directory = tmp_path / 'engagement'
-    directory.mkdir()
-    payload: dict[str, Any] = {
-        'schema_version': 1,
-        'target': {'name': 'fixture-app', 'base_url': server.base_url + '/'},
-        'scope': {
-            'hosts': ['127.0.0.1'],
-            'path_prefixes': ['/'],
-            'exclusions': ['/admin/shutdown'],
-            'ports': [server.port],
-            'max_rps': 64,
-            'max_requests': 100,
-        },
-        'authorization': {'attestation': 'local fixture app on loopback', 'operator': 'test'},
-    }
-    if credentials:
-        payload['credentials'] = credentials
-    (directory / 'engagement.json').write_text(json.dumps(payload))
-    return directory
+    return write_engagement(
+        tmp_path,
+        base_url=server.base_url + '/',
+        port=server.port,
+        credentials=credentials,
+    )
 
 
 class FakeNativeSearchModel(FunctionModel):
@@ -172,20 +140,7 @@ class FakeNativeSearchModel(FunctionModel):
         )
 
 
-def _streaming(respond: Callable[[list[ModelMessage], AgentInfo], ModelResponse]) -> FunctionModel:
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        deltas: DeltaToolCalls = {}
-        for part in respond(messages, info).parts:
-            if isinstance(part, TextPart):
-                yield part.content
-            elif isinstance(part, ToolCallPart):
-                deltas[len(deltas)] = DeltaToolCall(
-                    name=part.tool_name, json_args=part.args_as_json_str(), tool_call_id=part.tool_call_id
-                )
-        if deltas:
-            yield deltas
-
-    return FunctionModel(respond, stream_function=stream)
+_streaming = make_streaming_model
 
 
 # ── Model resolution & ADC validation ─────────────────────────────────────────
