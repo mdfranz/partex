@@ -31,6 +31,7 @@ from .export import IncludeSecretsWarning, export_run_data, write_run_export
 from .har_io import export_bundle, import_har
 from .ids import canonical_json
 from .nmap import convert_nmap
+from .operator_export import render_markdown_report
 from .paths import STATE_DIR_ENV, state_dir
 from .probes import seed_summary
 from .registry import build_registry
@@ -274,7 +275,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     show = subparsers.add_parser('show', parents=[with_db], help='export a run (secrets redacted by default)')
     show.add_argument('run_id', help='run id (run_…)')
-    show.add_argument('--format', choices=('json', 'text'), default=None, help='default: text on a TTY, json otherwise')
+    show.add_argument(
+        '--format',
+        choices=('json', 'text', 'markdown', 'md'),
+        default=None,
+        help='default: text on a TTY, json otherwise',
+    )
     show.add_argument('--include-secrets', action='store_true', help='emit secret_fields unredacted (warns)')
     show.add_argument('--out', default=None, help='write to this file instead of stdout')
     show.set_defaults(handler=_cmd_show)
@@ -754,19 +760,30 @@ def _cmd_show(args: argparse.Namespace) -> int:
     db_path = resolve_db_path(args.db)
     output_format = args.format or ('json' if args.out or _wants_json() else 'text')
 
-    async def go() -> dict[str, Any]:
+    async def go() -> tuple[dict[str, Any], RunRecord]:
         async with await RunReader.open(db_path) as reader:
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore', IncludeSecretsWarning)  # surfaced once below, on stderr
-                return await export_run_data(reader, args.run_id, include_secrets=args.include_secrets)
+                payload = await export_run_data(reader, args.run_id, include_secrets=args.include_secrets)
+            return payload, await reader.get_run(args.run_id)
 
-    payload = anyio.run(go)
+    payload, run = anyio.run(go)
     if args.include_secrets:
         print('warning: export includes unredacted secrets (--include-secrets)', file=sys.stderr)
     if output_format == 'json':
         rendered = canonical_json(payload).decode() + '\n'
-    else:
+    elif output_format == 'text':
         rendered = _render_text(payload, args.run_id)
+    else:
+        rendered = render_markdown_report(
+            payload,
+            args.run_id,
+            created_at=run.created_at,
+            ended_at=run.ended_at,
+            include_secrets=args.include_secrets,
+        )
+        if not args.out and sys.stdout.isatty():
+            rendered = neutralize_controls(rendered)  # target bytes must not drive the operator's terminal
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)

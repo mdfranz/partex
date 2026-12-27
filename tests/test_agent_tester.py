@@ -3320,3 +3320,75 @@ async def test_session_context_lists_installed_checks_and_stays_byte_identical(
         assert seen_instructions[0] == seen_instructions[1]
         expected_checks = ', '.join(sorted(session.registry))
         assert f'Installed checks (for run_check): {expected_checks}.' in seen_instructions[0]
+
+
+def test_markdown_report_details_artifacts_configs_and_paired_verifications() -> None:
+    finding = {
+        'id': 'fn_one',
+        'check_id': 'js-analysis',
+        'check_version': '1',
+        'severity': 'low',
+        'subject': 'script `app.js`',
+        'title': 'Title',
+        'description': 'Full description.',
+        'remediation': 'Full remediation.',
+        'evidence_ids': ['ev_artifact', 'ev_config', 'ev_gone'],
+        'status': 'verified',
+    }
+    verification = {
+        'id': 'vf_one',
+        'finding_id': 'fn_one',
+        'verdict': 'confirmed',
+        'detail': 'Seen again.',
+        'counterevidence': 'None found.',
+        'requests': ['ev_replay'],
+    }
+    artifact = {
+        'url': 'https://app.test/app.js',
+        'status_code': 200,
+        'content_type': 'text/javascript',
+        'sha256': 'a' * 64,
+        'size_bytes': 12,
+    }
+    config = {'path': 'app.ini', 'format': 'config', 'content': 'debug=true'}
+    payload = {
+        'run': {
+            'state': 'checks_complete',
+            'engine_version': '0.1.0',
+            'input_kind': 'engagement',
+            'input_ref': 'eng',
+            'selected_checks': [],
+            'requests_spent': 3,
+            'write_requests_spent': 1,
+            'model': 'some-model',
+            'model_calls': 2,
+            'input_tokens': 10,
+            'output_tokens': 5,
+            'scope_snapshot': {'hosts': ['app.test'], 'ports': [443], 'path_prefixes': ['/'], 'exclusions': ['/reset']},
+            'error': None,
+        },
+        'findings': [finding],
+        'evidence': [
+            {'id': 'ev_artifact', 'kind': 'artifact', 'artifact': artifact},
+            {'id': 'ev_config', 'kind': 'config_excerpt', 'config': config},
+        ],
+        'verifications': [verification],
+        'coverage': [],
+        'tool_calls': [{'tool': 'http_request_batch', 'args': {}, 'result': {'refused': 0, 'errored': 2}}],
+    }
+    report = render_markdown_report(payload, 'run_x')
+
+    section = report.split('### Title (low)')[1].split('## Tool calls')[0]
+    for expected in (
+        '**confirmed** (vf_one)',
+        'Counterevidence: None found.',
+        'Replay evidence: ev_replay',
+        '- Content type: `text/javascript`',
+        'debug=true',
+        '- ev_gone: not in this export',
+    ):
+        assert expected in section
+    assert '- Scope exclusions: `/reset`' in report
+    assert 'Calls: 2   Tokens in/out: 10/5' in report
+    assert 'Write requests spent: 1' in report
+    assert '| http_request_batch | 1 | 0 | 1 |' in report
