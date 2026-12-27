@@ -492,11 +492,12 @@ async def test_model_timeouts_allow_another_prompt_in_pax(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import partex.agent_adapter as adapter
+    from partex.agent_adapter import session_setup
 
     reader, run_id, _, _, _, _ = seeded
     console, buffer = _console()
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(adapter, 'SESSION_MODEL_REQUEST_TIMEOUT_SECONDS', 0.5)
+    monkeypatch.setattr(session_setup, 'SESSION_MODEL_REQUEST_TIMEOUT_SECONDS', 0.5)
 
     async def brief_without_response(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         await anyio.sleep_forever()

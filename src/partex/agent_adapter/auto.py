@@ -20,7 +20,6 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-import anyio.to_thread
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import AgentCapability
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError
@@ -34,26 +33,13 @@ from pydantic_ai_harness.wrap_up_at_limits import WrapUpAtLimits, wrapped_up_by
 from rich.console import Console
 from rich.text import Text
 
-from .. import engine
 from ..defaults import DEFAULT_REQUEST_LIMIT
-from ..models_config import DecisionModelConfig, SearchModelConfig, resolve_session_google_safety
-from ..probes import bundle_surface, plan_seed_probes, plan_summary, seed_lines
-from ..storage import RunStore, run_artifact_dir
-from . import (
-    _load_seed_bundle,
-    _review_bundle,
-    _safety_warning,
-    _session_model_settings,
-    tester_settings,
-)
-from .approval import WriteGate
-from .decide import DecisionRunner
+from ..models_config import DecisionModelConfig, SearchModelConfig
 from .initial_prompt import validate_initial_prompt
 from .plan_mode import headless_plan_approver
-from .search import SEARCH_AUTO_ERROR_THRESHOLD, WebSearcher, build_search_agent, verify_search_model
+from .session_setup import open_agent_session
 from .tester import TesterDeps, build_tester_agent, format_baseline_summary
 from .tools import session_secrets
-from .usage import UsageRecordingModel
 
 DEFAULT_AUTO_PROMPT = files(__package__).joinpath('auto_instructions.md').read_text(encoding='utf-8').rstrip('\n')
 """Reviewed default goal prompt used when ``--auto`` is invoked without ``-p``/``--prompt-file``."""
@@ -211,39 +197,12 @@ async def run_auto(
     validated_prompt = validate_initial_prompt(initial_prompt) if initial_prompt is not None else None
     console = stderr_console if stderr_console is not None else Console(stderr=True)
 
-    # Under --auto --plan, exit_plan_mode fails closed so web_search can never unlock: skip probe and egress.
-    active_search_model = None if plan_mode else search_model
-    safety, search_safety = resolve_session_google_safety(model, active_search_model)
-    _safety_warning(console, safety or search_safety)
-    seed_bundle = await anyio.to_thread.run_sync(_load_seed_bundle, bundle) if bundle is not None else None
-
-    probe_usage = None
-    if plan_mode and search_model is not None:
-        console.print(
-            Text(
-                f'web search: disabled under --auto --plan (configured {search_model.spec} skipped; zero search egress)',
-                style='dim',
-            )
-        )
-    elif active_search_model is not None:
-        console.print(Text(f'checking web search ({active_search_model.spec}) with one test query …', style='dim'))
-        probe_usage = await verify_search_model(
-            build_search_agent(
-                active_search_model.model, provider=active_search_model.provider, model_settings=search_safety
-            ),
-            spec=active_search_model.spec,
-        )
-        console.print(Text(f'web search: {active_search_model.startup_summary()}', style='dim'))
-    else:
-        console.print(Text('web search: off', style='dim'))
-
     warnings: list[str] = []
 
     def _record_warning(message: str) -> None:
         warnings.append(message)
         console.print(Text.assemble(('web search warning:', 'yellow'), ' ', message))
 
-    initial_pass = from_run is None or checks is not None
     output = ''
     wrap_limit: str | None = None
     model_requests = 0
@@ -252,106 +211,43 @@ async def run_auto(
     web_searches_used = 0
     run_id = ''
     run_error: str | None = None
-    searcher: WebSearcher | None = None
 
-    async with await RunStore.open(db_path) as store:
-        if from_run is not None:
-            await store.get_run(from_run)
-        bundle_run_id = None
-        if bundle is not None and authorized:
-            bundle_run_id = await _review_bundle(bundle, store, console)
+    async with open_agent_session(
+        engagement_path,
+        db_path,
+        model,
+        authorized=authorized,
+        console=console,
+        auto=True,
+        insecure=insecure,
+        urls_file=urls_file,
+        recursive=recursive,
+        user_agent=user_agent,
+        checks=checks,
+        from_run=from_run,
+        bundle=bundle,
+        initial_prompt_present=validated_prompt is not None,
+        search_model=search_model,
+        decision_model=decision_model,
+        thinking=thinking,
+        plan_mode=plan_mode,
+        search_warning=_record_warning,
+    ) as prepared:
+        store = prepared.store
+        session = prepared.session
+        run_id = session.run_id
+        searcher = prepared.searcher
         try:
-            async with engine.live_session(
-                engagement_path,
-                store,
-                authorized=authorized,
-                insecure=insecure,
-                urls_file=urls_file,
-                recursive=recursive,
-                user_agent=user_agent,
-                allow_methods=(),
-                max_writes=None,
-                checks=engine.DEFAULT_AGENT_CHECKS if checks is None else checks,
-                initial_pass=initial_pass,
-                span_attributes={
-                    'auto': True,
-                    'plan_mode': plan_mode,
-                    'initial_prompt': validated_prompt is not None,
-                    'briefing': False,
-                },
-            ) as session:
-                run_id = session.run_id
-                surface = ()
-                if seed_bundle is not None:
-                    seed_plan = await anyio.to_thread.run_sync(
-                        lambda: plan_seed_probes(seed_bundle, session.engagement)
-                    )
-                    surface = await anyio.to_thread.run_sync(lambda: bundle_surface(seed_bundle, session.engagement))
-                    lines = seed_lines(seed_plan)
-                    console.print(Text(f'seed surface from {bundle}: {plan_summary(seed_plan)}', style='dim'))
-                    await store.record_tool_call(
-                        session.run_id,
-                        'seed_surface',
-                        {'bundle': str(bundle), 'candidates': len(lines)},
-                        {'paths': list(lines)},
-                    )
-                recorded = UsageRecordingModel(model, store=store, run_id=session.run_id, role='tester')
-                await store.set_model(session.run_id, recorded.model_name)
-
-                if active_search_model is not None:
-                    if probe_usage is not None:
-                        await store.record_model_usage(
-                            session.run_id,
-                            input_tokens=probe_usage.input_tokens,
-                            output_tokens=probe_usage.output_tokens,
-                            calls=probe_usage.requests,
-                        )
-                    recorded_search = UsageRecordingModel(
-                        active_search_model.model, store=store, run_id=session.run_id, role='search'
-                    )
-                    searcher = WebSearcher(
-                        config=active_search_model,
-                        agent=build_search_agent(
-                            recorded_search, provider=active_search_model.provider, model_settings=search_safety
-                        ),
-                        operator_warning=_record_warning,
-                        circuit_breaker=True,
-                        error_threshold=SEARCH_AUTO_ERROR_THRESHOLD,
-                    )
-
-                _decision_runner: DecisionRunner | None = None
-                if decision_model is not None:
-                    console.print(Text(f'decision model: {decision_model.startup_summary()}', style='dim'))
-                    recorded_decision = UsageRecordingModel(
-                        decision_model.model, store=store, run_id=session.run_id, role='decision'
-                    )
-                    _decision_runner = DecisionRunner(config=decision_model, model=recorded_decision)
-
-                # Defense-in-depth: even if engagement JSON declares write methods or credentials, headless denies all.
-                write_gate = WriteGate(ask=None)
-                deps = TesterDeps(
-                    run_id=session.run_id,
-                    reader=store,
-                    previous_run_id=from_run,
-                    bundle_run_id=bundle_run_id,
-                    bundle_secrets=partial(session_secrets, session),
-                    session=session,
-                    store=store,
-                    seed_surface=surface,
-                    searcher=searcher,
-                    write_gate=write_gate,
-                )
-                artifacts = run_artifact_dir(store.path, session.run_id)
-                artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
+            async with prepared.session_scope():
                 plan_store = InMemoryPlanStore() if plan_mode else None
                 baseline_summary = format_baseline_summary(session, await store.findings(session.run_id))
                 agent = build_tester_agent(
-                    recorded,
+                    prepared.recorded,
                     baseline_summary=baseline_summary,
                     skills=skills,
-                    artifacts_dir=artifacts,
+                    artifacts_dir=prepared.artifacts_dir,
                     web_search_enabled=searcher is not None,
-                    model_settings=_session_model_settings(tester_settings(safety, thinking)),
+                    model_settings=prepared.model_settings,
                     plan_mode=plan_mode,
                     plan_store=plan_store,
                     plan_approver=(
@@ -379,7 +275,7 @@ async def run_auto(
                     agent,
                     agent.iter(
                         goal,
-                        deps=deps,
+                        deps=prepared.deps,
                         instructions=headless_instructions,
                         usage_limits=UsageLimits(request_limit=request_limit),
                         capabilities=[RepairToolArguments(), WrapUpAtLimits()],
@@ -413,8 +309,6 @@ async def run_auto(
                         output = f'{output.rstrip()}\n\n{rendered_plan}'
                 web_searches_used = 0 if searcher is None else searcher.calls_used
         except AgentRunError as exc:
-            if not run_id:
-                raise
             web_searches_used = 0 if searcher is None else searcher.calls_used
             run_error = _format_agent_error(exc)
             console.print(Text(f'partex: auto run {run_id} failed: {run_error}'), soft_wrap=True)
@@ -433,7 +327,7 @@ async def run_auto(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             wrapped_up_by=wrap_limit,
-            search_model=None if active_search_model is None else active_search_model.spec,
+            search_model=None if prepared.active_search_model is None else prepared.active_search_model.spec,
             web_searches_used=web_searches_used,
             warnings=tuple(warnings),
             error=run_error,

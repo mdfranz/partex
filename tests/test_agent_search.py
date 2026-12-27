@@ -726,7 +726,9 @@ async def test_run_agent_prints_repeated_content_filter_warning_to_the_operator(
             with contextlib.suppress(ToolFailed):
                 await searcher.search(query, secrets=(), audit=audit)
 
-    monkeypatch.setattr(agent_adapter, 'verify_search_model', skip_check)
+    from partex.agent_adapter import session_setup
+
+    monkeypatch.setattr(session_setup, 'verify_search_model', skip_check)
     monkeypatch.setattr(agent_adapter, 'chat', fake_chat)
     config = SearchModelConfig(
         spec='anthropic:fake-search[bold]tag[/bold]',
@@ -1307,19 +1309,21 @@ async def test_run_agent_gives_a_google_search_model_its_safety_settings(
     async def fake_chat(agent: Any, **kwargs: Any) -> None:
         del agent, kwargs
 
-    monkeypatch.setattr(agent_adapter, 'build_search_agent', spy_search)
+    from partex.agent_adapter import session_setup
+
+    monkeypatch.setattr(session_setup, 'build_search_agent', spy_search)
     monkeypatch.setattr(agent_adapter, 'build_tester_agent', spy_tester)
 
     async def skip_check(agent: Any, *, spec: str) -> None:  # these are real models with fake keys
         del agent, spec
 
-    monkeypatch.setattr(agent_adapter, 'verify_search_model', skip_check)
+    monkeypatch.setattr(session_setup, 'verify_search_model', skip_check)
     monkeypatch.setattr(agent_adapter, 'chat', fake_chat)
 
     eng = _engagement(tmp_path, target_app)
     google_search = resolve_search_model('google:gemini-2.5-flash', env={'GOOGLE_API_KEY': 'fake-key'})
     anth_search = resolve_search_model('anthropic:claude-haiku-4-5', env={'ANTHROPIC_API_KEY': 'fake-anth-key'})
-    tester_timeout = {'request_timeout': agent_adapter.SESSION_MODEL_REQUEST_TIMEOUT_SECONDS}
+    tester_timeout = {'request_timeout': session_setup.SESSION_MODEL_REQUEST_TIMEOUT_SECONDS}
 
     # 1. Default unset env: non-Google analyst + Google search gets default 'off' preset on search only.
     await run_agent(

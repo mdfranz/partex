@@ -26,7 +26,7 @@ from pydantic_ai.usage import RequestUsage
 from rich.console import Console
 
 import partex.agent_adapter
-import partex.agent_adapter.auto as auto_mod
+import partex.agent_adapter.session_setup as session_setup_mod
 from partex.agent_adapter.auto import (
     DEFAULT_AUTO_PLAN_PROMPT,
     DEFAULT_AUTO_PROMPT,
@@ -503,7 +503,7 @@ def test_run_auto_plan_blocks_egress_skips_search_probe_and_writes_out(
         probe_calls.append('probe')
         raise AssertionError('verify_search_model must be skipped under --auto --plan')
 
-    monkeypatch.setattr(auto_mod, 'verify_search_model', forbid_probe)
+    monkeypatch.setattr(session_setup_mod, 'verify_search_model', forbid_probe)
     search_cfg = _search_config(_scripted([], final_text='unused'))
 
     # 1. Fresh target: runs baseline, then blocks all denied tools and skips search probe.
@@ -691,7 +691,7 @@ def test_run_auto_reports_search_model_usage_and_warnings(
     async def fake_probe(*args: Any, **kwargs: Any) -> RequestUsage:
         return RequestUsage(input_tokens=1, output_tokens=1)
 
-    monkeypatch.setattr(auto_mod, 'verify_search_model', fake_probe)
+    monkeypatch.setattr(session_setup_mod, 'verify_search_model', fake_probe)
 
     def fail_filter(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
         raise ContentFilterError('blocked')
