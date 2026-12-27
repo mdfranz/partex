@@ -50,9 +50,10 @@ from ..openapi_helpers import (
     parse_openapi_mapping,
 )
 from ..openapi_resolver import HTTP_METHODS
-from ..scope import check_url, parse_scoped_url
+from ..scope import check_url
 from ..target import is_replayable
 from . import TargetClient
+from .common import canonical_url_shape, check_safe_candidate_invariants
 
 __all__ = [
     'CHECK_ID',
@@ -239,16 +240,6 @@ def _is_absolute_http_value(value: str) -> bool:
     return parts.scheme.lower() in {'http', 'https'} and bool(parts.netloc)
 
 
-def _canonical_url_shape(url: str) -> str:
-    """Canonical scheme/host/default-port shape used for identity and callback construction."""
-    view = parse_scoped_url(url)
-    parts = urlsplit(url)
-    host = f'[{view.host}]' if ':' in view.host else view.host
-    default_port = 80 if view.scheme == 'http' else 443
-    netloc = host if view.port == default_port else f'{host}:{view.port}'
-    return urlunsplit((view.scheme, netloc, parts.path or '/', parts.query, parts.fragment))
-
-
 def _candidate(
     *,
     method: str,
@@ -263,7 +254,7 @@ def _candidate(
         candidate_url = '[secret-bearing-url]'
     else:
         try:
-            candidate_url = _canonical_url_shape(_without_parameter(url, parameter))
+            candidate_url = canonical_url_shape(_without_parameter(url, parameter))
         except ScopeViolation, ValueError:
             candidate_url = '[unparseable-url]'
     return UrlFetchCandidate(
@@ -555,7 +546,7 @@ def _canonical_callback(callback_url: str, callback_scope: Scope) -> str:
         raise ScopeViolation('callback URL fragment is not sent in an HTTP request', rule_code='scope-invalid')
     try:
         _query_pairs(callback_url)
-        return _canonical_url_shape(callback_url)
+        return canonical_url_shape(callback_url)
     except ValueError as exc:
         raise ScopeViolation(f'callback URL has an invalid query: {exc}', rule_code='scope-invalid') from exc
 
@@ -686,24 +677,6 @@ def validate_canary_base_url(base_url: str, scope: Scope) -> tuple[str, Scope]:
     if urlsplit(canonical).query:
         raise ScopeViolation('callback base URL must not include a query string', rule_code='scope-invalid')
     return canonical.rstrip('/'), callback_scope
-
-
-def _check_safe_candidate_invariants(candidate: UrlFetchCandidate) -> None:
-    decoded_candidate = unquote(unquote(candidate.url))
-    try:
-        candidate_parts = urlsplit(candidate.url)
-    except ValueError as exc:
-        raise ScopeViolation(f'candidate URL is unparseable: {exc}', rule_code='scope-invalid') from exc
-    if (
-        candidate.method != 'GET'
-        or not candidate.parameter
-        or PLACEHOLDER.search(decoded_candidate)
-        or REDACTED in decoded_candidate
-        or candidate_parts.fragment
-        or '{' in candidate_parts.path
-        or '}' in candidate_parts.path
-    ):
-        raise ScopeViolation('candidate violates safe-GET/replayable URL invariants', rule_code='scope-invalid')
 
 
 def _payload_shapes(canary_base_url: str | None, scope: Scope) -> tuple[list[PayloadShape], Scope | None]:
@@ -844,7 +817,7 @@ class SsrfLeadCheck:
                 probe_url = prepared.url
                 recorded_payload = prepared.callback_url
             else:
-                _check_safe_candidate_invariants(candidate)
+                check_safe_candidate_invariants(candidate)
                 check_url(scope, candidate.url)
                 try:
                     probe_url = replace_query_parameter(candidate.url, candidate.parameter, payload_url)

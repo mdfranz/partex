@@ -27,7 +27,8 @@ from urllib.parse import urlsplit
 
 from ..artifacts import read_verified_artifact
 from ..models import ArtifactEvidence, Evidence, FindingDraft, HttpEvidence, Severity, get_header
-from .js_analysis import _is_js_evidence, iter_js_sources
+from .common import is_js_evidence
+from .js_analysis import iter_js_sources
 
 CHECK_ID = 'privacy-signals'
 CHECK_VERSION = '1.3'
@@ -359,7 +360,7 @@ def _csp_text(headers: Sequence[tuple[str, str]]) -> str:
 def _sources(evidence: Sequence[Evidence]) -> Iterator[_Source]:
     """Every readable body or CSP header worth scanning: JS sources, 2xx text/JSON/HTML/XML artifacts, and 2xx HTTP."""
     # JavaScript belongs to iter_js_sources whether or not it could be read, so no file is tried twice.
-    js_items = {item.id: item for item in evidence if _is_js_evidence(item)}
+    js_items = {item.id: item for item in evidence if is_js_evidence(item)}
     seen = set(js_items)
     for evidence_id, url, data in iter_js_sources(evidence):
         if data:
