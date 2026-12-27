@@ -9,6 +9,7 @@ from urllib.parse import quote, quote_plus
 import anyio
 import logfire
 import pytest
+from factories import write_engagement
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 
@@ -35,28 +36,20 @@ def _write_engagement(
     credentials: dict[str, str] | None = None,
     allow_post: bool = False,
 ) -> Path:
-    eng_dir = tmp_path / 'engagement'
-    eng_dir.mkdir()
-    scope: dict[str, Any] = {
-        'hosts': ['127.0.0.1'],
-        'path_prefixes': ['/'],
-        'ports': [port],
-        'max_rps': 64,
-        'max_requests': 50,
-    }
+    scope: dict[str, Any] = {}
     if allow_post:
         scope['allowed_methods'] = ['GET', 'HEAD', 'OPTIONS', 'POST']
         scope['max_write_requests'] = 10
-    payload: dict[str, Any] = {
-        'schema_version': 1,
-        'target': {'name': 'fixture-app', 'base_url': base_url + '/'},
-        'scope': scope,
-        'authorization': {'attestation': 'loopback fixture', 'operator': 'test'},
-    }
-    if credentials:
-        payload['credentials'] = credentials
-    (eng_dir / 'engagement.json').write_text(json.dumps(payload), encoding='utf-8')
-    return eng_dir
+    return write_engagement(
+        tmp_path,
+        base_url=base_url + '/',
+        port=port,
+        exclusions=None,
+        max_requests=50,
+        scope=scope or None,
+        credentials=credentials,
+        attestation='loopback fixture',
+    )
 
 
 def test_expand_and_scrub_secrets_cover_raw_json_percent_plus_and_longest_first() -> None:

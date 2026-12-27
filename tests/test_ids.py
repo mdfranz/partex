@@ -7,6 +7,8 @@ or the hash inputs is caught as a test failure.
 import hashlib
 from typing import Any
 
+from factories import make_engagement
+
 from partex.ids import (
     canonical_json,
     engagement_id,
@@ -212,13 +214,15 @@ def test_verification_id_differs_on_requests():
 
 
 def _engagement(**overrides: Any) -> Engagement:
-    data: dict[str, Any] = {
-        'schema_version': 1,
-        'target': {'name': 'app', 'base_url': 'https://app.example.test/'},
-        'scope': {'hosts': ['app.example.test']},
-        'authorization': {'attestation': 'SOW-1', 'operator': 'op'},
-    }
-    return Engagement.model_validate(data | overrides)
+    return make_engagement(
+        name='app',
+        base_url='https://app.example.test/',
+        path_prefixes=None,
+        exclusions=None,
+        attestation='SOW-1',
+        operator='op',
+        **overrides,
+    )
 
 
 def test_engagement_id_prefix():

@@ -4,15 +4,15 @@ The model is a scripted ``FunctionModel``; the Pax terminal is replaced. Every r
 local fixture target, and scope refusals are asserted to leave its request log untouched.
 """
 
-import importlib.util
 import json
 import stat
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
 import anyio
 import pytest
+from factories import make_streaming_model, write_engagement
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelMessage,
@@ -25,7 +25,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_ai.models import Model
-from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai_harness.detect_loops import LoopNudgePart
@@ -73,66 +73,17 @@ from partex.probes import SurfaceCategory, SurfaceEntry
 from partex.registry import build_registry
 from partex.storage import MAX_REPORT_BYTES, RunStore, artifact_dir, run_reports_dir
 
-_TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
-
-
-@pytest.fixture
-def target_app() -> Iterator[Any]:
-    spec = importlib.util.spec_from_file_location('partex_fixture_target_app_agent', _TARGET_APP)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    server = module.make_server()
-    thread = module.serve_thread(server)
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
 
 def engagement(tmp_path: Path, server: Any, **scope: object) -> Path:
-    scope_data: dict[str, object] = {
-        'hosts': ['127.0.0.1'],
-        'path_prefixes': ['/'],
-        'exclusions': ['/admin/shutdown'],
-        'ports': [server.port],
-        'max_rps': 64,
-        'max_requests': 100,
-    }
-    scope_data.update(scope)
-    directory = tmp_path / 'engagement'
-    directory.mkdir()
-    (directory / 'engagement.json').write_text(
-        json.dumps(
-            {
-                'schema_version': 1,
-                'target': {'name': 'fixture-app', 'base_url': server.base_url + '/'},
-                'scope': scope_data,
-                'authorization': {'attestation': 'local fixture app on loopback', 'operator': 'test'},
-            }
-        )
+    return write_engagement(
+        tmp_path,
+        base_url=server.base_url + '/',
+        port=server.port,
+        scope=scope or None,
     )
-    return directory
 
 
-def streaming(respond: Callable[[list[ModelMessage], AgentInfo], ModelResponse]) -> FunctionModel:
-    """A ``FunctionModel`` that also streams *respond*'s reply: Code Mode (#83) makes the agent stream."""
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        deltas: DeltaToolCalls = {}
-        for part in respond(messages, info).parts:
-            if isinstance(part, TextPart):
-                yield part.content
-            elif isinstance(part, ToolCallPart):
-                deltas[len(deltas)] = DeltaToolCall(
-                    name=part.tool_name, json_args=part.args_as_json_str(), tool_call_id=part.tool_call_id
-                )
-        if deltas:
-            yield deltas
-
-    return FunctionModel(respond, stream_function=stream)
+streaming = make_streaming_model
 
 
 def scripted(calls: list[tuple[str, dict[str, Any]]]) -> FunctionModel:

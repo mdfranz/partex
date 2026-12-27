@@ -1073,6 +1073,77 @@ async def test_default_scrubbing_redacts_unregistered_tokens_in_target_paths(
     assert jwt not in dumped_remote and '8F3A2B9C1D' not in dumped_remote
 
 
+@pytest.mark.parametrize('content', [False, True])
+async def test_remote_scrubbing_redacts_keyword_free_token_paths_while_local_jsonl_keeps_them(
+    target_server: FixtureServer, tmp_path: Path, content: bool
+) -> None:
+    """Remote Logfire scrubs keyword-free target_path and logfire.msg unconditionally (#496); local keeps them (#415)."""
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+    from partex.telemetry import bind_session_secrets
+
+    log_path = tmp_path / f'keyword-free-{content}.jsonl'
+    remote_exporter = InMemorySpanExporter()
+    configure_telemetry(
+        log_path=log_path,
+        remote=False,
+        service_version='test',
+        content=content,
+        remote_processors=[SimpleSpanProcessor(remote_exporter)],
+    )
+    jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl'
+    registered_secret = 'registered-tok-496'
+    routes = (
+        f'/api/verify/{jwt}',
+        '/files/42',
+        '/files/report;v=998877',
+        '/api/oauth/authorize',
+        f'/api/verify/{registered_secret}',
+    )
+    try:
+        with bind_session_secrets(lambda: (registered_secret,)):
+            async with _stub_client(
+                target_server, lambda request: httpx2.Response(200, text='ok'), secrets=(registered_secret,)
+            ) as client:
+                for route in routes:
+                    await client.request('GET', _url(target_server, route))
+    finally:
+        logfire.configure(send_to_logfire=False, console=False)
+
+    expected_remote = [
+        '/api/verify/[redacted]',
+        '/files/[redacted]',
+        '/files/report;[redacted]',
+        '/api/oauth/authorize',
+        '[redacted]',
+    ]
+    remote_spans = [
+        sp for sp in remote_exporter.get_finished_spans() if sp.name.startswith('target request ') and sp.attributes
+    ]
+    assert [str((sp.attributes or {})['target_path']) for sp in remote_spans] == expected_remote
+    for sp, expected_path in zip(remote_spans, expected_remote, strict=True):
+        assert str((sp.attributes or {})['logfire.msg']).endswith(expected_path)
+    dumped_remote = json.dumps([sp.to_json() for sp in remote_spans])
+    for forbidden in (jwt, '/files/42', '998877', registered_secret):
+        assert forbidden not in dumped_remote
+
+    raw_local = log_path.read_text(encoding='utf-8')
+    local_spans = [
+        record for line in raw_local.splitlines() if (record := json.loads(line))['name'].startswith('target request ')
+    ]
+    expected_local = [
+        f'/api/verify/{jwt}',
+        '/files/42',
+        '/files/report;v=998877',
+        '/api/oauth/authorize',
+        '[redacted]',
+    ]
+    assert [s['attributes']['target_path'] for s in local_spans] == expected_local
+    for sp, expected_path in zip(local_spans, expected_local, strict=True):
+        assert sp['attributes']['logfire.msg'].endswith(expected_path)
+    assert registered_secret not in raw_local
+
+
 async def test_cancelled_request_is_not_marked_as_an_error(
     target_server: FixtureServer, in_memory_span_exporter: InMemorySpanExporter
 ) -> None:

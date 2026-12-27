@@ -1,15 +1,15 @@
 """Hermetic tests for ``-p``/``--prompt``, ``--prompt-file``, and ``InitialPromptPlugin`` (#487)."""
 
-import importlib.util
 import io
 import json
 import subprocess
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
 
 import anyio
 import pytest
+from factories import make_streaming_model, write_engagement
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelMessage,
@@ -18,7 +18,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
 )
-from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.models.function import AgentInfo
 from pydantic_ai_pax.cli.shell_passthrough import shell_command
 from pydantic_ai_pax.commands import expand_bare_command, is_command_input
 from pydantic_ai_pax.config.project_settings import ProjectSettings
@@ -42,65 +42,27 @@ from partex.agent_adapter.tester import TesterDeps
 from partex.cli import EXIT_USAGE, main
 from partex.storage import RunReader
 
-_TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
 _PARTEX_SH = Path(__file__).parent.parent / 'partex.sh'
 
 
-@pytest.fixture
-def target_app() -> Iterator[Any]:
-    spec = importlib.util.spec_from_file_location('partex_fixture_target_app_initial_prompt', _TARGET_APP)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    server = module.make_server()
-    thread = module.serve_thread(server)
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
 def _engagement(tmp_path: Path, server: Any) -> Path:
-    path = tmp_path / 'engagement.json'
-    path.write_text(
-        json.dumps(
-            {
-                'schema_version': 1,
-                'target': {'name': 'fixture', 'base_url': f'http://127.0.0.1:{server.port}/'},
-                'scope': {
-                    'hosts': ['127.0.0.1'],
-                    'path_prefixes': ['/'],
-                    'exclusions': ['/admin/shutdown'],
-                    'ports': [server.port],
-                    'max_rps': 64,
-                    'max_requests': 50,
-                    'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'],
-                    'max_write_requests': 5,
-                },
-                'authorization': {'attestation': 'authorized fixture test', 'operator': 'test'},
-                'suggested_checks': ['version-disclosure'],
-            }
-        ),
-        encoding='utf-8',
+    return write_engagement(
+        tmp_path,
+        dir_name='.',
+        name='fixture',
+        base_url=f'http://127.0.0.1:{server.port}/',
+        port=server.port,
+        max_requests=50,
+        scope={
+            'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'],
+            'max_write_requests': 5,
+        },
+        suggested_checks=['version-disclosure'],
+        attestation='authorized fixture test',
     )
-    return path
 
 
-def _streaming(
-    fn: Callable[[list[ModelMessage], AgentInfo], ModelResponse],
-) -> FunctionModel:
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        response = fn(messages, info)
-        for part in response.parts:
-            if isinstance(part, TextPart):
-                yield part.content
-            elif isinstance(part, ToolCallPart):
-                args = part.args if isinstance(part.args, str) else json.dumps(part.args or {})
-                yield {0: DeltaToolCall(name=part.tool_name, json_args=args, tool_call_id=part.tool_call_id)}
-
-    return FunctionModel(fn, stream_function=stream)
+_streaming = make_streaming_model
 
 
 def _with_real_shell(

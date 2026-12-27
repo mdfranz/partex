@@ -1,7 +1,6 @@
 """Opt-in acceptance of invalid TLS certificates (issue #71): strict by default, per-host, recorded, never the model's."""
 
 import http.server
-import json
 import shutil
 import ssl
 import subprocess
@@ -11,6 +10,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from factories import make_engagement, write_engagement
 
 from partex import engine
 from partex.agent_adapter import build_tester_agent
@@ -72,29 +72,21 @@ def self_signed_server(tmp_path: Path) -> Iterator[_TlsServer]:
 
 
 def _engagement(port: int, *, hosts: list[str] | None = None, **tls: Any) -> Engagement:
-    data: dict[str, Any] = {
-        'schema_version': 1,
-        'target': {'name': 'tls-app', 'base_url': f'https://127.0.0.1:{port}/'},
-        'scope': {
-            'hosts': hosts or ['127.0.0.1'],
-            'path_prefixes': ['/'],
-            'exclusions': [],
-            'ports': [port],
-            'max_rps': 64,
-            'max_requests': 50,
-        },
-        'authorization': {'attestation': 'loopback fixture', 'operator': 'test'},
-    }
-    if tls:
-        data['tls'] = tls
-    return validate_engagement(data)
+    engagement = make_engagement(
+        name='tls-app',
+        base_url=f'https://127.0.0.1:{port}/',
+        port=port,
+        hosts=hosts or ['127.0.0.1'],
+        exclusions=[],
+        max_requests=50,
+        attestation='loopback fixture',
+        tls=tls or None,
+    )
+    return validate_engagement(engagement.model_dump(mode='json'))
 
 
 def _write(tmp_path: Path, engagement: Engagement) -> Path:
-    directory = tmp_path / 'engagement'
-    directory.mkdir()
-    (directory / 'engagement.json').write_text(json.dumps(engagement.model_dump(mode='json')))
-    return directory
+    return write_engagement(tmp_path, engagement)
 
 
 # ── the client ────────────────────────────────────────────────────────────────

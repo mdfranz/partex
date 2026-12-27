@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import anyio
 import pytest
+from factories import make_scripted_model
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
@@ -96,15 +97,7 @@ async def seeded(tmp_path: Path) -> AsyncIterator[tuple[RunReader, str, str, Htt
 
 def _scripted(calls: list[tuple[str, dict[str, Any]]]) -> FunctionModel:
     """Call each tool in *calls* in turn (one per model step), then answer 'done'."""
-
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        step = sum(isinstance(part, ToolReturnPart) for m in messages for part in m.parts)
-        if step < len(calls):
-            name, args = calls[step]
-            return ModelResponse(parts=[ToolCallPart(name, args, tool_call_id=f'call_{step}')])
-        return ModelResponse(parts=[TextPart('done')])
-
-    return FunctionModel(respond)
+    return make_scripted_model(calls, stream=False)
 
 
 def _returns(messages: list[ModelMessage]) -> list[ToolReturnPart]:
