@@ -736,10 +736,19 @@ _CITED_ID = re.compile(r'\b(?:ev|fn|wr)_[0-9a-f]{6,}\b')
 are caught as well as invented IDs (#268)."""
 
 
-def _edit_distance(a: str, b: str) -> int:
-    """Compute Levenshtein edit distance between two short strings."""
+SAVE_REPORT_DISPLAYED_UNKNOWN_IDS = 20
+"""Maximum unknown cited IDs listed in ``save_report`` refusal messages and considered for typo suggestions."""
+
+SAVE_REPORT_SUGGESTION_MAX_COMPARISONS = 2_000
+"""Upper bound on candidate comparisons performed when suggesting close matches in ``save_report``."""
+
+
+def _edit_distance(a: str, b: str, *, max_distance: int | None = None) -> int:
+    """Compute Levenshtein edit distance between two short strings, stopping early above *max_distance*."""
     if a == b:
         return 0
+    if max_distance is not None and abs(len(a) - len(b)) > max_distance:
+        return max_distance + 1
     if not a:
         return len(b)
     if not b:
@@ -747,9 +756,14 @@ def _edit_distance(a: str, b: str) -> int:
     prev = list(range(len(b) + 1))
     for i, ch_a in enumerate(a, start=1):
         curr = [i]
+        row_min = i
         for j, ch_b in enumerate(b, start=1):
             cost = 0 if ch_a == ch_b else 1
-            curr.append(min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost))
+            val = min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost)
+            curr.append(val)
+            row_min = min(row_min, val)
+        if max_distance is not None and row_min > max_distance:
+            return max_distance + 1
         prev = curr
     return prev[-1]
 
@@ -763,7 +777,7 @@ def _suggest_known_id(token: str, known: Iterable[str], *, max_distance: int = 2
     for candidate in known:
         if candidate[:3] != prefix or abs(len(candidate) - len(token)) > max_distance:
             continue
-        dist = _edit_distance(token, candidate)
+        dist = _edit_distance(token, candidate, max_distance=max_distance)
         if dist > max_distance:
             continue
         if dist < best_dist:
@@ -775,10 +789,38 @@ def _suggest_known_id(token: str, known: Iterable[str], *, max_distance: int = 2
     return None if tied else best_match
 
 
+def _suggest_known_ids(
+    unknown: Sequence[str],
+    known: Iterable[str],
+    *,
+    max_tokens: int = SAVE_REPORT_DISPLAYED_UNKNOWN_IDS,
+    max_comparisons: int = SAVE_REPORT_SUGGESTION_MAX_COMPARISONS,
+    max_distance: int = 2,
+) -> dict[str, str]:
+    """Suggest unique closest known IDs for up to *max_tokens* unknown IDs within *max_comparisons*."""
+    if not unknown or max_tokens <= 0 or max_comparisons <= 0:
+        return {}
+    known_by_prefix: dict[str, list[str]] = {}
+    for candidate in known:
+        known_by_prefix.setdefault(candidate[:3], []).append(candidate)
+    suggestions: dict[str, str] = {}
+    remaining = max_comparisons
+    for token in unknown[:max_tokens]:
+        if remaining <= 0:
+            break
+        candidates = known_by_prefix.get(token[:3], ())
+        if not candidates or len(candidates) > remaining:
+            continue
+        remaining -= len(candidates)
+        if (match := _suggest_known_id(token, candidates, max_distance=max_distance)) is not None:
+            suggestions[token] = match
+    return suggestions
+
+
 async def _unknown_cited_ids_with_suggestions(
     ctx: RunContext[TesterDeps], content: str
 ) -> tuple[list[str], dict[str, str]]:
-    """Unknown cited IDs plus unique closest known IDs (within edit distance 2) for typo recovery."""
+    """Unknown cited IDs plus bounded unique closest known IDs (within edit distance 2) for typo recovery."""
     cited = sorted(set(_CITED_ID.findall(content)))
     if not cited:
         return [], {}
@@ -789,11 +831,7 @@ async def _unknown_cited_ids_with_suggestions(
         known.update(finding.id for finding in await store.findings(run_id))
         known.update(record.id for record in await store.web_research(run_id))
     unknown = [token for token in cited if token not in known]
-    suggestions: dict[str, str] = {}
-    for token in unknown:
-        if (match := _suggest_known_id(token, known)) is not None:
-            suggestions[token] = match
-    return unknown, suggestions
+    return unknown, _suggest_known_ids(unknown, known)
 
 
 async def _unknown_cited_ids(ctx: RunContext[TesterDeps], content: str) -> list[str]:
@@ -881,9 +919,11 @@ async def save_report(ctx: RunContext[TesterDeps], name: str, content: str) -> s
     if unknown:
         await _audit(ctx, 'save_report', args, {'refused': 'unknown_ids', 'ids': unknown[:50]})
         rendered = [
-            f'{token} (did you mean {suggestions[token]}?)' if token in suggestions else token for token in unknown[:20]
+            f'{token} (did you mean {suggestions[token]}?)' if token in suggestions else token
+            for token in unknown[:SAVE_REPORT_DISPLAYED_UNKNOWN_IDS]
         ]
-        listed = ', '.join(rendered) + (f' (and {len(unknown) - 20} more)' if len(unknown) > 20 else '')
+        overflow = len(unknown) - SAVE_REPORT_DISPLAYED_UNKNOWN_IDS
+        listed = ', '.join(rendered) + (f' (and {overflow} more)' if overflow > 0 else '')
         raise ToolFailed(
             f'nothing saved: the report cites IDs that do not exist in this run: {listed}. Check them with '
             'list_evidence / list_findings / lookup_evidence, fix or remove them, and save again.'

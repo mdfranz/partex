@@ -44,6 +44,7 @@ from partex.agent_adapter.tester import (
     MAX_CREDENTIAL_REFUSALS,
     MODEL_BODY_CHARS,
     REPEAT_REFUSED_TOOLS,
+    SAVE_REPORT_DISPLAYED_UNKNOWN_IDS,
     TESTER_INSTRUCTIONS,
     TESTER_TOOLS,
     TOOL_OUTPUT_LIMIT_CHARS,
@@ -53,6 +54,7 @@ from partex.agent_adapter.tester import (
     _requests_used,
     _rewrite_recovery_note,
     _suggest_known_id,
+    _suggest_known_ids,
     _surface_context,
     format_baseline_summary,
     web_search,
@@ -1652,6 +1654,57 @@ def test_suggest_known_id_returns_none_on_ties() -> None:
         'ev_000000000000000a'
     )
     assert _suggest_known_id('fn_0000000000000000', ['ev_0000000000000000']) is None
+
+
+def test_suggest_known_ids_is_bounded_by_displayed_tokens_and_comparison_budget() -> None:
+    """PR #529 review: typo suggestions stay bounded to displayed IDs and total candidate comparisons."""
+    unknown = [f'ev_{i:016x}' for i in range(25)]
+    known = [f'ev_{i:015x}a' for i in range(25)]
+    # Only the first 20 displayed unknown tokens are checked.
+    suggestions = _suggest_known_ids(unknown, known)
+    assert len(suggestions) <= SAVE_REPORT_DISPLAYED_UNKNOWN_IDS
+    assert set(suggestions).issubset(set(unknown[:SAVE_REPORT_DISPLAYED_UNKNOWN_IDS]))
+    for token in unknown[SAVE_REPORT_DISPLAYED_UNKNOWN_IDS:]:
+        assert token not in suggestions
+
+    # Oversized prefix bucket is skipped cleanly (no partial guess), while a smaller prefix still suggests.
+    mixed_known = [f'ev_{i:016x}' for i in range(10)] + ['fn_000000000000000a']
+    mixed_suggestions = _suggest_known_ids(
+        ['ev_0000000000000001', 'fn_000000000000000b'],
+        mixed_known,
+        max_comparisons=5,
+    )
+    assert mixed_suggestions == {'fn_000000000000000b': 'fn_000000000000000a'}
+
+    # Once remaining comparison budget reaches 0, subsequent tokens stop without suggestions.
+    exhausted_suggestions = _suggest_known_ids(
+        ['fn_000000000000000b', 'wr_000000000000000b'],
+        ['fn_000000000000000a', 'wr_000000000000000a'],
+        max_comparisons=1,
+    )
+    assert exhausted_suggestions == {'fn_000000000000000b': 'fn_000000000000000a'}
+
+
+async def test_save_report_caps_suggestions_to_displayed_ids_and_keeps_full_audit(
+    tmp_store: RunStore, tmp_path: Path, target_app: Any
+) -> None:
+    """PR #529 review: >20 unknown IDs still keep overflow count and full audit list (capped at 50)."""
+    async with live_session(engagement(tmp_path, target_app), tmp_store, authorized=True) as session:
+        unknown_ids = [f'ev_{i:016x}' for i in range(24)]
+        result = await drive(
+            session,
+            tmp_store,
+            [('save_report', {'name': 'many-bad', 'content': ' '.join(unknown_ids)})],
+        )
+        (bad,) = tool_returns(result.all_messages())
+        assert getattr(bad, 'outcome', None) == 'failed'
+        assert f'(and {len(unknown_ids) - SAVE_REPORT_DISPLAYED_UNKNOWN_IDS} more)' in str(bad.content)
+        for token in unknown_ids[SAVE_REPORT_DISPLAYED_UNKNOWN_IDS:]:
+            assert token not in str(bad.content)
+        calls = await tmp_store.tool_calls(session.run_id)
+        refused = next(call for call in calls if call.tool == 'save_report' and call.args['name'] == 'many-bad')
+        assert refused.result['refused'] == 'unknown_ids'
+        assert len(refused.result['ids']) == len(unknown_ids)
 
 
 async def test_save_report_appends_the_engine_run_record(tmp_store: RunStore, tmp_path: Path, target_app: Any) -> None:

@@ -973,3 +973,39 @@ def test_run_span_records_mode_attributes_and_omits_none(
     assert attrs['initial_prompt'] is True
     assert attrs['briefing'] is False
     assert 'ignored' not in attrs
+
+
+async def test_isolate_agent_baggage_restores_parent_baggage_on_cancellation() -> None:
+    """#507: task cancellation inside isolate_agent_baggage restores parent gen_ai.* and run_id baggage."""
+    import anyio
+    from opentelemetry import baggage as otel_baggage
+
+    entered = anyio.Event()
+    inside_snapshot: dict[str, object] = {}
+    restored_in_task: dict[str, object] = {}
+    parent_baggage = {
+        'run_id': 'run_cancel_507',
+        'custom.key': 'kept',
+        'gen_ai.agent.name': 'partex_tester_agent',
+        'gen_ai.agent.call.id': 'call_parent',
+        'gen_ai.conversation.id': 'conv_parent',
+    }
+
+    async def _worker() -> None:
+        try:
+            with isolate_agent_baggage():
+                inside_snapshot.update(otel_baggage.get_all())
+                entered.set()
+                await anyio.sleep_forever()
+        finally:
+            restored_in_task.update(otel_baggage.get_all())
+
+    with logfire.set_baggage(**parent_baggage):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_worker)
+            await entered.wait()
+            tg.cancel_scope.cancel()
+        assert dict(otel_baggage.get_all()) == parent_baggage
+
+    assert inside_snapshot == {'run_id': 'run_cancel_507', 'custom.key': 'kept'}
+    assert restored_in_task == parent_baggage

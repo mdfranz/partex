@@ -235,3 +235,72 @@ async def test_web_searcher_isolates_parent_gen_ai_baggage_without_conflicts(
     attrs = dict(search_span.attributes or {})
     assert attrs.get('run_id') == 'run_baggage_507'
     assert not [key for key in attrs if key.startswith('baggage_conflict.')]
+
+
+async def test_web_searcher_restores_parent_gen_ai_baggage_on_cancellation() -> None:
+    """#507: cancelling WebSearcher.search mid-flight restores parent gen_ai.* and run_id baggage."""
+    import anyio
+    import logfire
+    from opentelemetry import baggage as otel_baggage
+
+    entered = anyio.Event()
+    inside_snapshot: dict[str, object] = {}
+    restored_in_task: dict[str, object] = {}
+
+    class _BlockingSearchModel(FunctionModel):
+        def __init__(self) -> None:
+            super().__init__(
+                lambda messages, info: ModelResponse(parts=[TextPart('ok')]),
+                model_name='fake-search',
+                profile=ModelProfile(supported_native_tools=frozenset({WebSearchTool})),
+            )
+
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            inside_snapshot.update(otel_baggage.get_all())
+            entered.set()
+            await anyio.sleep_forever()
+            raise AssertionError('unreachable')
+
+    fake_model = _BlockingSearchModel()
+    cfg = SearchModelConfig(
+        spec='openai:gpt-5.5',
+        provider='openai',
+        model_name='gpt-5.5',
+        auth_mode='api_key',
+        model=fake_model,
+    )
+    searcher = WebSearcher(config=cfg, agent=build_search_agent(fake_model, provider='openai'))
+
+    async def noop_audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        return None
+
+    parent_baggage = {
+        'run_id': 'run_search_cancel_507',
+        'gen_ai.agent.name': 'partex_tester_agent',
+        'gen_ai.agent.call.id': 'parent_call_id',
+        'gen_ai.conversation.id': 'parent_conv_id',
+    }
+
+    async def _worker() -> None:
+        try:
+            await searcher.search('nginx release', secrets=(), audit=noop_audit)
+        finally:
+            restored_in_task.update(otel_baggage.get_all())
+
+    with logfire.set_baggage(**parent_baggage):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_worker)
+            await entered.wait()
+            tg.cancel_scope.cancel()
+        assert dict(otel_baggage.get_all()) == parent_baggage
+
+    assert inside_snapshot['run_id'] == 'run_search_cancel_507'
+    assert inside_snapshot['gen_ai.agent.name'] == 'partex_search_agent'
+    assert inside_snapshot['gen_ai.agent.call.id'] != 'parent_call_id'
+    assert inside_snapshot['gen_ai.conversation.id'] != 'parent_conv_id'
+    assert restored_in_task == parent_baggage
