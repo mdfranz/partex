@@ -38,7 +38,7 @@ from pydantic_ai.usage import RequestUsage, RunUsage
 from ..errors import PartexError
 from ..models import REDACTED, carries_secret
 from ..models_config import SearchModelConfig, SearchProvider
-from ..telemetry import suppress_unconfigured_warning
+from ..telemetry import isolate_agent_baggage, suppress_unconfigured_warning
 from .tools import frame_untrusted
 
 SEARCH_QUERY_MAX_CHARS = 200
@@ -514,7 +514,7 @@ class WebSearcher:
             self._in_flight += 1
             try:
                 try:
-                    with anyio.fail_after(SEARCH_TIMEOUT) as deadline:
+                    with isolate_agent_baggage(), anyio.fail_after(SEARCH_TIMEOUT) as deadline:
                         result = await self.agent.run(cleaned)
                 finally:
                     self._in_flight -= 1

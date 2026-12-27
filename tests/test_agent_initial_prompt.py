@@ -681,3 +681,92 @@ def test_plan_mode_with_initial_prompt_keeps_denied_tools_blocked(
     )
     assert seen_denial
     assert 'Plan mode is active' in seen_denial[0]
+
+
+def test_initial_prompt_plugin_emits_span_without_prompt_text(
+    in_memory_span_exporter: Any,
+) -> None:
+    """PR #517 follow-up: partex.initial_prompt logs length and submission outcome, never prompt text."""
+    secret_phrase = 'UNIQUE_PROMPT_TEXT_DO_NOT_LOG'
+    console = Console(file=io.StringIO(), force_terminal=True)
+
+    class FakeHost:
+        def __init__(self, *, fail: bool = False) -> None:
+            self.console = console
+            self.fail = fail
+
+        def send_input(self, text: str) -> None:
+            if self.fail:
+                raise RuntimeError('no tty')
+
+    async def go() -> None:
+        token = current_initial_prompt.set(InitialPromptControl(secret_phrase))
+        try:
+            ok_plugin = InitialPromptPlugin(cast(Any, FakeHost()), NoSettings())
+            await ok_plugin.on_session_start(SessionStart(agent=Agent('test'), reason='startup'))
+        finally:
+            current_initial_prompt.reset(token)
+
+        token_fail = current_initial_prompt.set(InitialPromptControl(secret_phrase))
+        try:
+            fail_plugin = InitialPromptPlugin(cast(Any, FakeHost(fail=True)), NoSettings())
+            await fail_plugin.on_session_start(SessionStart(agent=Agent('test'), reason='startup'))
+        finally:
+            current_initial_prompt.reset(token_fail)
+
+    anyio.run(go)
+    spans = [sp for sp in in_memory_span_exporter.get_finished_spans() if sp.name == 'partex.initial_prompt']
+    assert len(spans) == 2
+    ok_attrs = dict(spans[0].attributes or {})
+    fail_attrs = dict(spans[1].attributes or {})
+    assert ok_attrs['prompt_chars'] == len(secret_phrase)
+    assert ok_attrs['submitted'] is True
+    assert fail_attrs['prompt_chars'] == len(secret_phrase)
+    assert fail_attrs['submitted'] is False
+    assert fail_attrs['error_type'] == 'RuntimeError'
+    for sp in spans:
+        assert secret_phrase not in sp.to_json()
+
+
+def test_run_agent_records_mode_attributes_and_baseline_summary_when_briefing_skipped(
+    tmp_path: Path,
+    target_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    in_memory_span_exporter: Any,
+) -> None:
+    """PR #517 follow-up: -p sets partex.run mode flags and injects deterministic baseline_summary."""
+    eng = _engagement(tmp_path, target_app)
+    db = tmp_path / 'prompt_baseline.db'
+    seen_instructions: list[str] = []
+
+    async def body(shell: Any, agent: Agent[TesterDeps, str], deps: TesterDeps) -> None:
+        [queued] = shell._inbox.take()
+
+        def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            seen_instructions.append(info.instructions or '')
+            return ModelResponse(parts=[TextPart('ok')])
+
+        await agent.run(queued.text, deps=deps, model=_streaming(respond), capabilities=shell.run_plugins())
+
+    _with_real_shell(monkeypatch, body, force_terminal=True)
+    anyio.run(
+        lambda: run_agent(
+            eng,
+            db,
+            _streaming(lambda _m, _i: ModelResponse(parts=[TextPart('ok')])),
+            authorized=True,
+            checks=('header-security',),
+            initial_prompt='Review baseline results',
+            console=Console(file=io.StringIO(), force_terminal=True),
+        )
+    )
+    (run_sp,) = [sp for sp in in_memory_span_exporter.get_finished_spans() if sp.name == 'partex.run']
+    attrs = dict(run_sp.attributes or {})
+    assert attrs['auto'] is False
+    assert attrs['plan_mode'] is False
+    assert attrs['initial_prompt'] is True
+    assert attrs['briefing'] is False
+    assert seen_instructions
+    assert 'kind="baseline_summary"' in seen_instructions[0]
+    assert 'Initial checks run: header-security' in seen_instructions[0]
+    assert 'ev_' in seen_instructions[0]
