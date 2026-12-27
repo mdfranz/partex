@@ -5,6 +5,7 @@ Tests comply with the hermetic rule: no I/O, network, model, or storage access â
 the check is a pure function over validated evidence.
 """
 
+import time
 from collections.abc import Mapping, Sequence
 
 from factories import make_http_evidence
@@ -16,6 +17,7 @@ from partex.checks.header_security import (
     MAX_LISTED_ORIGINS,
     MAX_LISTED_URLS,
     HeaderSecurityCheck,
+    _is_camel_word,
     _is_session_cookie,
     _normalize_cookie_name,
 )
@@ -1568,6 +1570,17 @@ def test_normalize_cookie_name_dynamic_patterns():
         '__Host-xsrf_a1b2c3d4': '__Host-xsrf_*',
         'my_oauth2_v2_x1y2z3w4': 'my_oauth2_v2_*',
         'csrf_kPqR3sTuVwXy': 'csrf_*',
+        # Base64url edge cases (#565)
+        'XSRF_NONCE_AbCdEf-GhIjKlMnOpQrStUv': 'XSRF_NONCE_*',
+        'XSRF_NONCE_AbCdEfGhIjKlMnOpQrStUv': 'XSRF_NONCE_*',
+        'XSRF_NONCE__a1B2c3D4e5F6g7H8i9J0k': 'XSRF_NONCE_*',
+        'XSRF_NONCE_-a1B2c3D4e5F6g7H8i9J0k': 'XSRF_NONCE_*',
+        'XSRF_NONCE_a1B2--c3D4e5F6g7H8i9J0': 'XSRF_NONCE_*',
+        'XSRF_NONCE_a1B2c3D4e5F6g7H8i9J0k_': 'XSRF_NONCE_*',
+        'XSRF_NONCE_ab1234cdEf-gH5iJ6kL7mN': 'XSRF_NONCE_*',
+        'XSRF_NONCE_ab12_CdEf3gHiJk-98ZyXw': 'XSRF_NONCE_*',
+        'XSRF_NONCE_krdYOKBW0J_i4sJzHOb91A': 'XSRF_NONCE_*',
+        'XSRF_NONCE_IZyj3_-WpKKa8k7dF5j3Lg': 'XSRF_NONCE_*',
     }
     for raw, expected in cases.items():
         assert _normalize_cookie_name(raw) == expected, raw
@@ -1591,8 +1604,71 @@ def test_normalize_cookie_name_preserves_static_names():
         'session_base64url',
         'auth_sha256sum_v2',
         'auth_oauth2callback_1',
+        # CamelCase/PascalCase/TitleCase and double-underscore static guards (#565)
+        'session_RefreshAccessToken',
+        'auth_getAccessTokenValue',
+        'session_MyLongCamelCaseToken',
+        'csrf_doubleSubmitCookieValue',
+        'auth_HTTPBearerTokenValue',
+        'auth_OAuth2CallbackToken',
+        'session_Primary_Secondary_Token',
+        'auth_OAuth2_Refresh_Token',
+        'auth_Saml2_Assertion_Token',
+        'my__session_id',
+        'auth__oauth2__callback',
     ):
         assert _normalize_cookie_name(name) == name, name
+
+
+def test_normalize_cookie_name_long_non_matching_inputs_stay_linear():
+    """PR #566 review: long non-matching cookie names must not trigger regex backtracking."""
+    long_lower = 'a' * 2000
+    bad_camel = (f'{long_lower}AAAAAA', f'{long_lower}!')
+    bad_names = (f'session_{long_lower}AAAAAA', f'session_{long_lower}AAAAAA_tail')
+    start = time.perf_counter()
+    for text in bad_camel:
+        assert not _is_camel_word(text)
+    for name in bad_names:
+        assert _normalize_cookie_name(name) == name
+    assert time.perf_counter() - start < 0.5
+
+
+def test_base64url_nonce_edge_cases_collapse_into_single_finding():
+    """#565: 0-digit, leading/consecutive delimiters, and 8-11 char chunks share one finding."""
+    check = HeaderSecurityCheck()
+    nonces = [
+        'AbCdEf-GhIjKlMnOpQrStUv',
+        'AbCdEfGhIjKlMnOpQrStUv',
+        '_a1B2c3D4e5F6g7H8i9J0k',
+        '-a1B2c3D4e5F6g7H8i9J0k',
+        'a1B2--c3D4e5F6g7H8i9J0',
+        'ab1234cdEf-gH5iJ6kL7mN',
+        'ab12_CdEf3gHiJk-98ZyXw',
+        'krdYOKBW0J_i4sJzHOb91A',
+    ]
+    secret_values = [f'opaque-nonce-value-{i}' for i in range(len(nonces))]
+    evs = [
+        _http_evidence(
+            url=f'https://example.test/edge/{i}',
+            resp_headers={
+                'Content-Type': 'text/html',
+                'Set-Cookie': f'APP_XSRF_NONCE_{nonce}={val}; Secure; HttpOnly',
+            },
+        )
+        for i, (nonce, val) in enumerate(zip(nonces, secret_values, strict=True))
+    ]
+    forward = [f for f in check.review(evs) if f.title == 'Weak Set-Cookie attributes']
+    backward = [f for f in check.review(list(reversed(evs))) if f.title == 'Weak Set-Cookie attributes']
+    assert len(forward) == 1
+    finding = forward[0]
+    assert finding.subject == 'cookie:APP_XSRF_NONCE_*'
+    assert finding.evidence_ids == sorted(ev.id for ev in evs)
+    assert f'Collapsed {len(nonces)} distinct cookie name(s)' in finding.description
+    assert finding.description == backward[0].description
+    for val in secret_values:
+        assert val not in finding.description
+        assert val not in finding.subject
+        assert val not in finding.title
 
 
 def test_dynamic_nonce_cookies_aggregate_with_capped_samples_and_no_values():
