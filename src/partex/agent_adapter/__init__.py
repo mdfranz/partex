@@ -8,7 +8,6 @@ new live session, adding ``partex_scope`` and the tester's scoped ``http_request
 
 import tempfile
 from collections.abc import Sequence
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -29,20 +28,14 @@ from rich.markdown import Markdown
 from rich.rule import Rule
 from rich.text import Text
 
-from .. import engine
-from ..bundle import LoadedBundle, load_bundle
 from ..defaults import DEFAULT_REQUEST_LIMIT
 from ..models_config import (
     DecisionModelConfig,
     SearchModelConfig,
-    google_safety_summary,
     resolve_google_safety_settings,
-    resolve_session_google_safety,
 )
-from ..probes import bundle_surface, plan_seed_probes, plan_summary, seed_lines
-from ..storage import RunReader, RunStore, run_artifact_dir
+from ..storage import RunReader
 from ..telemetry import run_span
-from .approval import WriteGate
 from .decide import ChoiceSpec, DecisionResult, DecisionRunner, frame_decision_excerpt
 from .initial_prompt import (
     INITIAL_PROMPT_PLUGIN_FACTORY,
@@ -61,12 +54,12 @@ from .plan_mode import (
 from .research_plugin import RESEARCH_PLUGIN_FACTORY, RESEARCH_PLUGIN_ID, ResearchControl, current_research
 from .reviewer import BRIEFING_PROMPT, build_reviewer_agent
 from .scope_plugin import SCOPE_PLUGIN_FACTORY, SCOPE_PLUGIN_ID, ScopeControl, current_control
-from .search import WebSearcher, build_search_agent, verify_search_model
+from .search import WebSearcher, build_search_agent
+from .session_setup import open_agent_session, safety_warning, session_model_settings
 from .status_plugin import STATUS_PLUGIN_FACTORY, STATUS_PLUGIN_ID, StatusControl, current_status
 from .targets_plugin import TARGETS_PLUGIN_FACTORY, TARGETS_PLUGIN_ID, TargetsControl, current_targets
 from .tester import TesterDeps, build_tester_agent, format_baseline_summary
-from .tools import ReviewDeps, session_secrets
-from .usage import UsageRecordingModel
+from .tools import ReviewDeps
 
 # Explicit Pax settings, so the operator's saved Pax preferences cannot change what the reviewer is:
 # model=None keeps the agent's model (Pax's default model would otherwise override it), and Code Mode
@@ -75,9 +68,6 @@ from .usage import UsageRecordingModel
 # reasoning model spends it all before answering (OutputTokenLimitExceeded), and it would send engagement
 # conversation content to the model a second time.
 CHAT_SETTINGS = Settings(model=None, code_mode=False, speculative_code_mode=False, session_namer=False)
-
-SESSION_MODEL_REQUEST_TIMEOUT_SECONDS = 240.0
-"""Wall-clock deadline for one interactive model request, including provider retries and streaming."""
 
 __all__ = [
     'BRIEFING_PROMPT',
@@ -118,7 +108,7 @@ async def brief(
     """
     with console.status(Text(f'Reviewing {deps.run_id} …')):
         try:
-            agent = build_reviewer_agent(model, model_settings=_session_model_settings(model_settings))
+            agent = build_reviewer_agent(model, model_settings=session_model_settings(model_settings))
             result = await agent.run(BRIEFING_PROMPT, deps=deps)
         except AgentRunError as exc:
             console.print(Text.assemble(('briefing unavailable:', 'yellow'), ' ', str(exc)))
@@ -129,33 +119,6 @@ async def brief(
     return result.output
 
 
-def _load_seed_bundle(path: Path) -> LoadedBundle:
-    """Validate the operator's seed bundle before any store or socket opens (fail fast, #76)."""
-    return load_bundle(path)
-
-
-async def _review_bundle(path: Path, store: RunStore, console: Console) -> str | None:
-    """Run every installed passive check over the bundle at *path* (no traffic); its run ID, or ``None``."""
-    registry = engine.installed_checks()
-    checks = [check_id for check_id, check in registry.items() if callable(getattr(check, 'review', None))]
-    if not checks:
-        return None
-    result = await engine.run_review(path, store, checks, registry=registry)
-    if result.state != 'checks_complete':
-        console.print(
-            Text(f'passive review of the bundle failed ({result.run_id}); continuing without it', style='yellow')
-        )
-        return None
-    console.print(
-        Text(
-            f'passive review of the bundle: {len(result.findings)} findings, '
-            f'{result.evidence_count} exchanges ({result.run_id})',
-            style='dim',
-        )
-    )
-    return result.run_id
-
-
 async def _pause_on(summary: str | None, console: Console) -> None:
     """Pax takes over the screen and shows only its own transcript; let the operator read the briefing
     first. It stays in the terminal's scrollback above the session."""
@@ -163,27 +126,10 @@ async def _pause_on(summary: str | None, console: Console) -> None:
         await anyio.to_thread.run_sync(lambda: console.input('[dim]Press Enter to open the chat…[/]'))
 
 
-def tester_settings(base: ModelSettings | None, thinking: ThinkingLevel | None) -> ModelSettings | None:
-    """*base* plus the operator's reasoning-effort choice; reasoning dominates latency and output tokens."""
-    if thinking is None:
-        return base
-    return {**(base or {}), 'thinking': thinking}
-
-
-def _session_model_settings(base: ModelSettings | None) -> ModelSettings:
-    return {'request_timeout': SESSION_MODEL_REQUEST_TIMEOUT_SECONDS, **(base or {})}
-
-
 def _offered_skill_names(skills: Sequence[AgentCapability[Any]]) -> tuple[str, ...] | None:
     if not skills:
         return None
     return tuple(cap_id for cap in skills if isinstance(cap_id := getattr(cap, 'id', None), str) and cap_id)
-
-
-def _safety_warning(console: Console, settings: ModelSettings | None) -> None:
-    """Print the startup line for a relaxed Gemini filter set (#218), so the transcript shows it."""
-    if summary := google_safety_summary(settings):
-        console.print(Text(summary, style='yellow'))
 
 
 async def run_chat(
@@ -199,7 +145,7 @@ async def run_chat(
     """Open *run_id* in *db_path* read-only, print a briefing (unless disabled), then start the chat."""
     console = console or Console()
     safety = resolve_google_safety_settings(model)
-    _safety_warning(console, safety)
+    safety_warning(console, safety)
     async with await RunReader.open(db_path) as reader:
         await reader.get_run(run_id)  # unknown run → StoreError(run-not-found) before any model call or UI
         deps = ReviewDeps(run_id=run_id, reader=reader)
@@ -207,7 +153,7 @@ async def run_chat(
             summary = await brief(model, deps, console, model_settings=safety) if briefing else None
             await _pause_on(summary, console)
             agent = build_reviewer_agent(
-                model, briefing=summary, skills=skills, model_settings=_session_model_settings(safety)
+                model, briefing=summary, skills=skills, model_settings=session_model_settings(safety)
             )
             # Pax stores conversations, input history, and telemetry beside its settings database.
             chat_dir = db_path.with_name(f'{db_path.name}.clai2')
@@ -280,196 +226,124 @@ async def run_agent(
     """
     validated_prompt = validate_initial_prompt(initial_prompt) if initial_prompt is not None else None
     console = console or Console()
-    # Resolve before any run row or socket: a bad filter spec refuses startup (#218), fail closed.
-    safety, search_safety = resolve_session_google_safety(model, search_model)
-    _safety_warning(console, safety or search_safety)
-    seed_bundle = await anyio.to_thread.run_sync(_load_seed_bundle, bundle) if bundle is not None else None
-    probe_usage = None
-    if search_model is not None:  # before any run row or socket to the target
-        console.print(Text(f'checking web search ({search_model.spec}) with one test query …', style='dim'))
-        probe_usage = await verify_search_model(
-            build_search_agent(search_model.model, provider=search_model.provider, model_settings=search_safety),
-            spec=search_model.spec,
-        )
-        console.print('[dim]web search is working[/]')
-    initial_pass = from_run is None or checks is not None
     run_briefing = (validated_prompt is None) if briefing is None else briefing
-    async with await RunStore.open(db_path) as store:
-        if from_run is not None:
-            await store.get_run(from_run)  # unknown run → StoreError(run-not-found) before any socket
-        # Before the live run, so that run stays the newest one (``--resume`` picks the newest).
-        bundle_run_id = None
-        if bundle is not None and authorized:
-            bundle_run_id = await _review_bundle(bundle, store, console)
-        async with engine.live_session(
-            engagement_path,
-            store,
-            authorized=authorized,
-            insecure=insecure,
-            urls_file=urls_file,
-            recursive=recursive,
-            user_agent=user_agent,
-            allow_methods=allow_methods,
-            max_writes=max_writes,
-            checks=engine.DEFAULT_AGENT_CHECKS if checks is None else checks,
-            initial_pass=initial_pass,
-            span_attributes={
-                'auto': False,
-                'plan_mode': plan_mode,
-                'initial_prompt': validated_prompt is not None,
-                'briefing': run_briefing,
-            },
-        ) as session:
-            seed_plan = None
-            surface = ()
-            if seed_bundle is not None:
-                seed_plan = await anyio.to_thread.run_sync(lambda: plan_seed_probes(seed_bundle, session.engagement))
-                surface = await anyio.to_thread.run_sync(lambda: bundle_surface(seed_bundle, session.engagement))
-                lines = seed_lines(seed_plan)
-                console.print(Text(f'seed surface from {bundle}: {plan_summary(seed_plan)}', style='dim'))
-                # Read-only exposure, still audited: what the session was told about (paths only,
-                # no credentials — candidates never carry header values).
-                await store.record_tool_call(
-                    session.run_id,
-                    'seed_surface',
-                    {'bundle': str(bundle), 'candidates': len(lines)},
-                    {'paths': list(lines)},
-                )
-            # Record model token/call totals on the run (§7, #54, #245), so the run is auditable offline,
-            # not only through the gateway/Logfire.
-            recorded = UsageRecordingModel(model, store=store, run_id=session.run_id, role='tester')
-            await store.set_model(session.run_id, recorded.model_name)
-            searcher: WebSearcher | None = None
-            if search_model is not None:
-                console.print(Text(f'web search: {search_model.startup_summary()}', style='dim'))
-                if probe_usage is not None:
-                    await store.record_model_usage(
-                        session.run_id,
-                        input_tokens=probe_usage.input_tokens,
-                        output_tokens=probe_usage.output_tokens,
-                        calls=probe_usage.requests,
-                    )
-                recorded_search = UsageRecordingModel(
-                    search_model.model, store=store, run_id=session.run_id, role='search'
-                )
-                searcher = WebSearcher(
-                    config=search_model,
-                    agent=build_search_agent(
-                        recorded_search, provider=search_model.provider, model_settings=search_safety
-                    ),
-                    operator_warning=lambda message: console.print(
-                        Text.assemble(('web search warning:', 'yellow'), ' ', message)
-                    ),
-                )
-            _decision_runner: DecisionRunner | None = None
-            if decision_model is not None:
-                console.print(Text(f'decision model: {decision_model.startup_summary()}', style='dim'))
-                recorded_decision = UsageRecordingModel(
-                    decision_model.model, store=store, run_id=session.run_id, role='decision'
-                )
-                _decision_runner = DecisionRunner(config=decision_model, model=recorded_decision)
-
-            write_gate = WriteGate()
-            deps = TesterDeps(
-                run_id=session.run_id,
+    async with open_agent_session(
+        engagement_path,
+        db_path,
+        model,
+        authorized=authorized,
+        console=console,
+        auto=False,
+        insecure=insecure,
+        urls_file=urls_file,
+        recursive=recursive,
+        user_agent=user_agent,
+        allow_methods=allow_methods,
+        max_writes=max_writes,
+        checks=checks,
+        from_run=from_run,
+        bundle=bundle,
+        initial_prompt_present=validated_prompt is not None,
+        run_briefing=run_briefing,
+        search_model=search_model,
+        decision_model=decision_model,
+        thinking=thinking,
+        plan_mode=plan_mode,
+    ) as prepared:
+        store = prepared.store
+        session = prepared.session
+        deps = prepared.deps
+        briefing_deps = (
+            ReviewDeps(
+                run_id=from_run,
                 reader=store,
-                previous_run_id=from_run,
-                bundle_run_id=bundle_run_id,
-                bundle_secrets=partial(session_secrets, session),
+                bundle_run_id=prepared.bundle_run_id,
+                bundle_secrets=deps.bundle_secrets,
+            )
+            if from_run is not None and not prepared.initial_pass
+            else deps
+        )
+        summary = (
+            await brief(prepared.recorded, briefing_deps, console, model_settings=prepared.safety)
+            if run_briefing
+            else None
+        )
+        if validated_prompt is None:
+            await _pause_on(summary, console)
+        baseline_summary = (
+            format_baseline_summary(session, await store.findings(session.run_id)) if summary is None else None
+        )
+        prepared.artifacts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # The operator-only /scope command is a Pax plugin (slash commands exist only as plugins). A
+        # private, empty settings store keeps the operator's saved and drop-in Pax plugins out, and
+        # only the partex plugins are declared, so the session loads nothing else (#64).
+        # PlanModeControl is shared between the agent-level fail-closed guard (never unloaded even if
+        # PlanModePlugin startup raises) and PlanModePlugin (which prints "plan mode: active" only
+        # after confirmed activation).
+        with tempfile.TemporaryDirectory(prefix='partex-clai2-') as config_dir:
+            plan_control = PlanModeControl(
                 session=session,
                 store=store,
-                seed_surface=surface,
-                searcher=searcher,
-                write_gate=write_gate,
+                start_active=plan_mode,
+                plan_db_path=Path(config_dir) / 'plan.db',
             )
-            briefing_deps = (
-                ReviewDeps(
-                    run_id=from_run,
-                    reader=store,
-                    bundle_run_id=bundle_run_id,
-                    bundle_secrets=deps.bundle_secrets,
-                )
-                if from_run is not None and not initial_pass
-                else deps
+            agent = build_tester_agent(
+                prepared.recorded,
+                briefing=summary,
+                baseline_summary=baseline_summary,
+                skills=skills,
+                artifacts_dir=prepared.artifacts_dir,
+                web_search_enabled=prepared.searcher is not None,
+                model_settings=prepared.model_settings,
+                plan_mode_control=plan_control,
             )
-            summary = await brief(recorded, briefing_deps, console, model_settings=safety) if run_briefing else None
-            if validated_prompt is None:
-                await _pause_on(summary, console)
-            baseline_summary = (
-                format_baseline_summary(session, await store.findings(session.run_id)) if summary is None else None
+            scope_token = current_control.set(ScopeControl(session, write_gate=prepared.write_gate))
+            targets_token = current_targets.set(TargetsControl.for_session(session))
+            status_token = current_status.set(
+                StatusControl.for_session(
+                    session,
+                    previous_run_id=from_run,
+                    offered_skills=_offered_skill_names(skills),
+                )
             )
-            artifacts = run_artifact_dir(store.path, session.run_id)
-            artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
-            # The operator-only /scope command is a Pax plugin (slash commands exist only as plugins). A
-            # private, empty settings store keeps the operator's saved and drop-in Pax plugins out, and
-            # only the partex plugins are declared, so the session loads nothing else (#64).
-            # PlanModeControl is shared between the agent-level fail-closed guard (never unloaded even if
-            # PlanModePlugin startup raises) and PlanModePlugin (which prints "plan mode: active" only
-            # after confirmed activation).
-            with tempfile.TemporaryDirectory(prefix='partex-clai2-') as config_dir:
-                plan_control = PlanModeControl(
-                    session=session,
-                    store=store,
-                    start_active=plan_mode,
-                    plan_db_path=Path(config_dir) / 'plan.db',
+            research_token = current_research.set(ResearchControl.for_session(session))
+            plan_token = current_plan_mode.set(plan_control)
+            initial_prompt_token = (
+                current_initial_prompt.set(InitialPromptControl(validated_prompt))
+                if validated_prompt is not None
+                else None
+            )
+            builtin_plugins = [
+                PluginSettings(id=SCOPE_PLUGIN_ID, factory=SCOPE_PLUGIN_FACTORY),
+                PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),
+                PluginSettings(id=STATUS_PLUGIN_ID, factory=STATUS_PLUGIN_FACTORY),
+                PluginSettings(id=RESEARCH_PLUGIN_ID, factory=RESEARCH_PLUGIN_FACTORY),
+                PluginSettings(id=PLAN_MODE_PLUGIN_ID, factory=PLAN_MODE_PLUGIN_FACTORY),
+            ]
+            if validated_prompt is not None:
+                # Registered after PlanModePlugin so Plan Mode activates before turn 1 submits.
+                builtin_plugins.append(
+                    PluginSettings(id=INITIAL_PROMPT_PLUGIN_ID, factory=INITIAL_PROMPT_PLUGIN_FACTORY)
                 )
-                agent = build_tester_agent(
-                    recorded,
-                    briefing=summary,
-                    baseline_summary=baseline_summary,
-                    skills=skills,
-                    artifacts_dir=artifacts,
-                    web_search_enabled=searcher is not None,
-                    model_settings=_session_model_settings(tester_settings(safety, thinking)),
-                    plan_mode_control=plan_control,
+            try:
+                await chat(
+                    agent,
+                    deps=deps,
+                    load_plugins=True,
+                    store=SettingsStore(Path(config_dir) / 'config.db'),
+                    builtin_plugins=tuple(builtin_plugins),
+                    console=console,
+                    settings=CHAT_SETTINGS,
+                    usage_limits=UsageLimits(request_limit=request_limit),
                 )
-                scope_token = current_control.set(ScopeControl(session, write_gate=write_gate))
-                targets_token = current_targets.set(TargetsControl.for_session(session))
-                status_token = current_status.set(
-                    StatusControl.for_session(
-                        session,
-                        previous_run_id=from_run,
-                        offered_skills=_offered_skill_names(skills),
-                    )
-                )
-                research_token = current_research.set(ResearchControl.for_session(session))
-                plan_token = current_plan_mode.set(plan_control)
-                initial_prompt_token = (
-                    current_initial_prompt.set(InitialPromptControl(validated_prompt))
-                    if validated_prompt is not None
-                    else None
-                )
-                builtin_plugins = [
-                    PluginSettings(id=SCOPE_PLUGIN_ID, factory=SCOPE_PLUGIN_FACTORY),
-                    PluginSettings(id=TARGETS_PLUGIN_ID, factory=TARGETS_PLUGIN_FACTORY),
-                    PluginSettings(id=STATUS_PLUGIN_ID, factory=STATUS_PLUGIN_FACTORY),
-                    PluginSettings(id=RESEARCH_PLUGIN_ID, factory=RESEARCH_PLUGIN_FACTORY),
-                    PluginSettings(id=PLAN_MODE_PLUGIN_ID, factory=PLAN_MODE_PLUGIN_FACTORY),
-                ]
-                if validated_prompt is not None:
-                    # Registered after PlanModePlugin so Plan Mode activates before turn 1 submits.
-                    builtin_plugins.append(
-                        PluginSettings(id=INITIAL_PROMPT_PLUGIN_ID, factory=INITIAL_PROMPT_PLUGIN_FACTORY)
-                    )
-                try:
-                    await chat(
-                        agent,
-                        deps=deps,
-                        load_plugins=True,
-                        store=SettingsStore(Path(config_dir) / 'config.db'),
-                        builtin_plugins=tuple(builtin_plugins),
-                        console=console,
-                        settings=CHAT_SETTINGS,
-                        usage_limits=UsageLimits(request_limit=request_limit),
-                    )
-                finally:
-                    if initial_prompt_token is not None:
-                        current_initial_prompt.reset(initial_prompt_token)
-                    current_plan_mode.reset(plan_token)
-                    current_research.reset(research_token)
-                    current_status.reset(status_token)
-                    current_targets.reset(targets_token)
-                    current_control.reset(scope_token)
+            finally:
+                if initial_prompt_token is not None:
+                    current_initial_prompt.reset(initial_prompt_token)
+                current_plan_mode.reset(plan_token)
+                current_research.reset(research_token)
+                current_status.reset(status_token)
+                current_targets.reset(targets_token)
+                current_control.reset(scope_token)
         return session.run_id
 
 

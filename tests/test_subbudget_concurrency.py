@@ -583,10 +583,16 @@ async def test_subbudget_and_subtask_handle_validation(
     bool_count: Any = True
     with pytest.raises(ValueError, match='max_requests must be 0 or more'):
         budget.subbudget(max_requests=bool_count)
-    with pytest.raises(ValueError, match='reserve_ratio'):
-        budget.subbudget(max_requests=2, reserve_ratio=1.0)
-    with pytest.raises(ValueError, match='reserve_ratio'):
-        budget.subbudget(max_requests=2, reserve_ratio=-0.1)
+    bad_ratio: Any = True
+    for invalid_ratio in (1.0, -0.1, float('nan'), float('inf'), bad_ratio):
+        with pytest.raises(ValueError, match='reserve_ratio'):
+            RequestBudget(10, 64, reserve_ratio=invalid_ratio)
+    with pytest.raises(TypeError):
+        budget.subbudget(max_requests=2, reserve_ratio=0.0)  # ty: ignore[unknown-argument]
+    with pytest.raises(TypeError):
+        budget.pool_ceiling('subagent', reserve_ratio=0.0)  # ty: ignore[unknown-argument]
+    with pytest.raises(TypeError):
+        budget.pool_remaining('subagent', reserve_ratio=0.0)  # ty: ignore[unknown-argument]
     bad_pool: Any = 'invalid'
     with pytest.raises(ValueError, match='unknown budget pool'):
         budget.subbudget(max_requests=2, pool=bad_pool)
@@ -601,6 +607,54 @@ async def test_subbudget_and_subtask_handle_validation(
             session.subtask_handle(task_id='   ', subagent='prober', max_requests=2)
         with pytest.raises(ValueError, match='subagent must not be empty'):
             session.subtask_handle(task_id='t-1', subagent='  ', max_requests=2)
+        with pytest.raises(TypeError):
+            session.subtask_handle(
+                task_id='t-2',
+                subagent='prober',
+                max_requests=2,
+                reserve_ratio=0.0,  # ty: ignore[unknown-argument]
+            )
+
+
+async def test_reserve_ratio_is_pinned_on_request_budget_across_shared_handles(
+    tmp_store: RunStore,
+    tmp_path: Path,
+    target_app: FixtureApp,
+) -> None:
+    """#483: reserve_ratio lives once on RequestBudget and cannot be overridden or mutated via handles."""
+    budget = RequestBudget(10, 1000, reserve_ratio=0.20)
+    assert budget.reserve_ratio == 0.20
+    assert budget.pool_ceiling('subagent') == 8
+    assert budget.pool_ceiling('verification_reserve') == 2
+
+    sub = budget.subbudget(max_requests=10, pool='subagent', task_id='s-1', subagent='prober')
+    res = budget.subbudget(max_requests=10, pool='verification_reserve', task_id='r-1', subagent='blind_verifier')
+    assert sub.reserve_ratio == 0.20
+    assert res.reserve_ratio == 0.20
+    with pytest.raises(AttributeError):
+        budget.reserve_ratio = 0.0  # ty: ignore[invalid-assignment]
+    with pytest.raises(AttributeError):
+        sub.reserve_ratio = 0.0  # ty: ignore[invalid-assignment]
+
+    for _ in range(8):
+        await budget.acquire(subbudget=sub)
+    with pytest.raises(BudgetExhausted, match='80% ceiling: 8 of 10'):
+        await budget.acquire(subbudget=sub)
+    assert budget.pool_remaining('subagent') == 0
+    assert budget.pool_remaining('verification_reserve') == 2
+
+    for _ in range(2):
+        await budget.acquire(subbudget=res)
+    with pytest.raises(BudgetExhausted, match='20% reserve: 2 of 10'):
+        await budget.acquire(subbudget=res)
+    assert budget.pool_remaining('verification_reserve') == 0
+
+    eng = _write_engagement(tmp_path, target_app, max_requests=10)
+    async with live_session(eng, tmp_store, authorized=True, initial_pass=False) as session:
+        handle = session.subtask_handle(task_id='t-1', subagent='prober', max_requests=10, pool='subagent')
+        assert handle.reserve_ratio == session.client.budget.reserve_ratio == 0.10
+        with pytest.raises(AttributeError):
+            handle.reserve_ratio = 0.0  # ty: ignore[invalid-assignment]
 
 
 async def test_post_rate_limiter_budget_lowering_and_url_list_narrowing_release_queued_slots_without_sending(

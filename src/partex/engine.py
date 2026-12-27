@@ -1254,7 +1254,6 @@ class SubtaskHandle:
         subagent: str,
         pool: BudgetPool,
         safe_only: bool,
-        reserve_ratio: float,
     ) -> None:
         self._session = session
         self._subbudget = subbudget
@@ -1262,7 +1261,11 @@ class SubtaskHandle:
         self.subagent = subagent
         self.pool: BudgetPool = pool
         self.safe_only = safe_only
-        self.reserve_ratio = reserve_ratio
+
+    @property
+    def reserve_ratio(self) -> float:
+        """Read-only reserve fraction inherited from the session's :class:`RequestBudget` (#483)."""
+        return self._subbudget.reserve_ratio
 
     @property
     def run_id(self) -> str:
@@ -1578,9 +1581,8 @@ class LiveSession:
         max_requests: int,
         pool: BudgetPool = 'subagent',
         safe_only: bool = True,
-        reserve_ratio: float = 0.10,
     ) -> SubtaskHandle:
-        """Create a task-scoped handle sharing this session's client over a two-pool sub-budget (#443)."""
+        """Create a task-scoped handle sharing this session's client over a two-pool sub-budget (#443, #483)."""
         clean_task_id = task_id.strip()
         clean_subagent = subagent.strip()
         if not clean_task_id:
@@ -1590,7 +1592,6 @@ class LiveSession:
         subbudget = self.client.budget.subbudget(
             max_requests=max_requests,
             pool=pool,
-            reserve_ratio=reserve_ratio,
             task_id=clean_task_id,
             subagent=clean_subagent,
         )
@@ -1601,7 +1602,6 @@ class LiveSession:
             subagent=clean_subagent,
             pool=pool,
             safe_only=safe_only,
-            reserve_ratio=reserve_ratio,
         )
 
     async def extend_scope(self, spec: str, *, confirmed_by: str) -> tuple[Scope, Scope]:
