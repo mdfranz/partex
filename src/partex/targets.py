@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
+from .display import is_js_artifact, severity_summary, truncate
 from .export import SEVERITY_RANK
 from .models import (
     REDACTED,
@@ -60,12 +61,6 @@ def sanitize_text(text: str) -> str:
     return neutralized.strip()
 
 
-def _truncate(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
-    return text[: limit - 1].rstrip() + '…'
-
-
 def canonical_origin(url: str) -> OriginKey | None:
     """Parse *url* into ``(scheme, host, port)``; returns ``None`` if host or scheme is missing/invalid."""
     parts = urlsplit(url)
@@ -102,7 +97,7 @@ def _extract_title(body: str | None, content_type: str | None) -> str | None:
     cleaned = sanitize_text(html.unescape(match.group(1)))
     if not cleaned or _GENERIC_TITLE_RE.fullmatch(cleaned):
         return None
-    return _truncate(cleaned, 48)
+    return truncate(cleaned, 48)
 
 
 def _sanitize_redirect(location: str, origin_key: OriginKey) -> str | None:
@@ -124,13 +119,7 @@ def _sanitize_redirect(location: str, origin_key: OriginKey) -> str | None:
             display = clean_path
     else:
         display = clean_path
-    return _truncate(display, 48) or None
-
-
-def _is_js_artifact(artifact: ArtifactEvidence) -> bool:
-    path = urlsplit(artifact.artifact.url).path.lower()
-    content_type = (artifact.artifact.content_type or '').lower()
-    return path.endswith(('.js', '.mjs')) or 'javascript' in content_type
+    return truncate(display, 48) or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,7 +249,7 @@ class _TargetAccum:
             self.current = True
 
     def add_banner(self, raw: str) -> None:
-        cleaned = _truncate(sanitize_text(raw), 40)
+        cleaned = truncate(sanitize_text(raw), 40)
         if not cleaned or cleaned == REDACTED:
             return
         norm = cleaned.lower()
@@ -486,7 +475,7 @@ def build_targets_rollup(
                     run_origins.append(key)
                 acc.evidence_count += 1
                 acc.artifact_count += 1
-                if _is_js_artifact(redacted_art):
+                if is_js_artifact(redacted_art):
                     acc.js_count += 1
                 if not ev.tls_verified:
                     acc.tls_unverified = True
@@ -620,13 +609,6 @@ def match_targets(targets: Sequence[TargetSummary], query: str) -> list[TargetSu
     return []
 
 
-def _severity_summary(findings: Sequence[Finding]) -> str:
-    counts: dict[Severity, int] = {}
-    for finding in findings:
-        counts[finding.severity] = counts.get(finding.severity, 0) + 1
-    return ', '.join(f'{counts[sev]} {sev}' for sev in _SEVERITIES if sev in counts)
-
-
 def render_targets_overview(rollup: DiscoveryRollup, *, findings_only: bool = False, show_all_hint: bool = True) -> str:
     """Render a compact multi-target overview suitable for the operator terminal."""
     if not rollup.targets:
@@ -695,13 +677,13 @@ def render_targets_overview(rollup: DiscoveryRollup, *, findings_only: bool = Fa
             verified_note = f' ({verified} verified)' if verified else ''
             unique_titles: list[str] = []
             for finding in target.findings:
-                clean_title = _truncate(sanitize_text(finding.title), 56)
+                clean_title = truncate(sanitize_text(finding.title), 56)
                 if clean_title not in unique_titles:
                     unique_titles.append(clean_title)
             title_list = ', '.join(unique_titles[:2])
             if len(unique_titles) > 2:
                 title_list += f', +{len(unique_titles) - 2} more'
-            lines.append(f'    findings: {_severity_summary(target.findings)}{verified_note} — {title_list}')
+            lines.append(f'    findings: {severity_summary(target.findings)}{verified_note} — {title_list}')
         elif target.coverage_gaps:
             gap_word = 'coverage gap' if len(target.coverage_gaps) == 1 else 'coverage gaps'
             lines.append(f'    findings: none ({len(target.coverage_gaps)} {gap_word})')

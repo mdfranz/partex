@@ -9,7 +9,7 @@ neutralized, and target-derived strings are Markdown-escaped before any string i
 
 import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import anyio.to_thread
 
 from . import storage
+from .display import is_js_artifact, severity_summary, truncate
 from .export import SEVERITY_RANK
 from .models import (
     WRITE_METHODS,
@@ -79,19 +80,13 @@ _COVERAGE_RISK_OWNERS: dict[str, str] = {
 }
 
 
-def _truncate(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
-    return text[: limit - 1].rstrip() + '…'
-
-
 def _middle_elide_path(display: str, limit: int) -> str:
     """Keep both the leading prefix and trailing filename readable when a path exceeds *limit*."""
     if len(display) <= limit:
         return display
     slash = display.rfind('/')
     if slash <= 0 or slash == len(display) - 1:
-        return _truncate(display, limit)
+        return truncate(display, limit)
     basename = display[slash + 1 :]
     max_base = max(12, limit // 2)
     if len(basename) > max_base:
@@ -99,7 +94,7 @@ def _middle_elide_path(display: str, limit: int) -> str:
     tail = f'…/{basename}'
     head_budget = limit - len(tail)
     if head_budget <= 1:
-        return _truncate(display, limit)
+        return truncate(display, limit)
     return display[:head_budget].rstrip('/') + tail
 
 
@@ -124,15 +119,6 @@ def _safe_canonical_origin(url: str) -> OriginKey | None:
         return canonical_origin(url)
     except ValueError:
         return None
-
-
-def _is_js_artifact(artifact: ArtifactEvidence) -> bool:
-    try:
-        path = urlsplit(artifact.artifact.url).path.lower()
-    except ValueError:
-        path = ''
-    content_type = (artifact.artifact.content_type or '').lower()
-    return path.endswith(('.js', '.mjs')) or 'javascript' in content_type
 
 
 def _clean_path(raw: str, primary_origin: OriginKey | None = None, *, limit: int = _DEFAULT_PATH_LIMIT) -> str:
@@ -219,7 +205,7 @@ def _short_media_type(raw: str | None) -> str | None:
     if not raw:
         return None
     media = sanitize_text(raw.partition(';')[0])
-    return _truncate(media, 40) if media else None
+    return truncate(media, 40) if media else None
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -370,7 +356,7 @@ def _determine_primary_origin(
         if (key := _safe_canonical_origin(url)) is not None:
             return key, format_origin(*key)
     if inp.run.input_kind == 'bundle' and inp.run.input_ref:
-        return None, _truncate(sanitize_text(inp.run.input_ref), 56)
+        return None, truncate(sanitize_text(inp.run.input_ref), 56)
     return None, None
 
 
@@ -573,7 +559,7 @@ def _build_next_steps(
         if entry.outcome != 'needs_follow_up':
             continue
         area = _md_code(entry.risk_area)
-        reason = _md_text(_truncate(sanitize_text(entry.reason), 72)) if entry.reason else ''
+        reason = _md_text(truncate(sanitize_text(entry.reason), 72)) if entry.reason else ''
         item = f'{area} ({reason})' if reason else area
         if item not in follow_ups:
             follow_ups.append(item)
@@ -600,8 +586,8 @@ def _build_next_steps(
 
 
 def _format_finding_bullet(finding: Finding) -> str:
-    title = _md_text(_truncate(sanitize_text(finding.title), 88))
-    subject = _md_text(_truncate(sanitize_text(finding.subject), 48))
+    title = _md_text(truncate(sanitize_text(finding.title), 88))
+    subject = _md_text(truncate(sanitize_text(finding.subject), 48))
     eids = ', '.join(_md_code(eid) for eid in finding.evidence_ids[:2])
     if len(finding.evidence_ids) > 2:
         eids += f', +{len(finding.evidence_ids) - 2} more'
@@ -653,10 +639,10 @@ def _summarize_scope_amend(args: Mapping[str, Any], result: Mapping[str, Any]) -
             if source == 'recursive':
                 return f'promoted **{added}** URL entries to recursive `/*` prefixes (`{after}` total)', tuple(details)
             return (
-                f'imported **+{added}** URL entries from {_md_code(_truncate(source, 64))} (`{after}` total)',
+                f'imported **+{added}** URL entries from {_md_code(truncate(source, 64))} (`{after}` total)',
                 tuple(details),
             )
-        return f'imported URL entries from {_md_code(_truncate(source, 64))}', tuple(details)
+        return f'imported URL entries from {_md_code(truncate(source, 64))}', tuple(details)
     if action == 'method-policy':
         methods = ', '.join(_md_code(m) for m in _as_str_list(args.get('allowed_methods'))) or '`updated`'
         writes = args.get('max_write_requests')
@@ -677,8 +663,477 @@ def _summarize_scope_amend(args: Mapping[str, Any], result: Mapping[str, Any]) -
     added_hosts = [h for h in hosts_after if h not in hosts_before]
     if added_hosts:
         details.append('Added host(s): ' + ', '.join(_md_code(h) for h in added_hosts))
-    headline = f'extended scope: {_md_code(_truncate(spec, 72))}' if spec else 'extended engagement scope'
+    headline = f'extended scope: {_md_code(truncate(spec, 72))}' if spec else 'extended engagement scope'
     return headline, tuple(details)
+
+
+@dataclass(frozen=True, slots=True)
+class _StepContext:
+    """One audit row plus the run-wide lookups its formatter may need."""
+
+    call: ToolCallRecord
+    args: Mapping[str, Any]
+    result: Mapping[str, Any]
+    timestamp: str
+    offset: str
+    primary_origin: OriginKey | None
+    registry: Registry
+    evidence_by_id: Mapping[str, Evidence]
+    findings_by_id: Mapping[str, Finding]
+
+    def step(
+        self,
+        label: str,
+        headline: str,
+        *,
+        details: Sequence[str] = (),
+        extra_details: Sequence[str] = (),
+        minor: bool = False,
+    ) -> JourneyStep:
+        return JourneyStep(
+            timestamp=self.timestamp,
+            offset=self.offset,
+            label=label,
+            headline=headline,
+            details=tuple(details),
+            extra_details=tuple(extra_details),
+            minor=minor,
+        )
+
+
+def _refusal_or_error(result: Mapping[str, Any], *, limit: int) -> str:
+    """Describe an unsuccessful tool result as ``refused (kind)`` or ``error (message)``."""
+    if refused := sanitize_text(str(result.get('refused', ''))):
+        return f'refused ({_md_code(refused)})'
+    return f'error ({_md_text(truncate(sanitize_text(str(result.get("error", "failed"))), limit))})'
+
+
+def _step_tls_verify_disabled(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    hosts = _as_str_list(args.get('hosts'))
+    shown = ', '.join(_md_code(h) for h in hosts[:4]) or 'in-scope hosts'
+    if len(hosts) > 4:
+        shown += f' (+{len(hosts) - 4} more)'
+    return ctx.step(
+        'tls_policy',
+        f'**TLS policy:** certificate verification disabled for {shown}',
+    )
+
+
+def _step_seed_surface(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    result = ctx.result
+    count = args.get('candidates')
+    count_text = str(count) if isinstance(count, int) else '?'
+    paths = _as_str_list(result.get('paths'))
+    details = [f'Candidate: {_format_seed_candidate(p, ctx.primary_origin)}' for p in paths[:6]]
+    if len(paths) > 6:
+        details.append(f'… +{len(paths) - 6} more candidate(s)')
+    return ctx.step(
+        'seed_surface',
+        f'**Seed surface:** exposed **{count_text}** candidate path(s) from bundle',
+        details=details,
+    )
+
+
+def _step_load_skill(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    skill_name = sanitize_text(str(args.get('skill', 'unknown')))
+    skill_meta = ctx.registry.skills.get(skill_name)
+    meta_suffix = ''
+    details = []
+    if skill_meta is not None:
+        modes = ', '.join(skill_meta.modes)
+        paired = ', '.join(_md_code(c) for c in skill_meta.checks)
+        if modes and paired:
+            meta_suffix = f' *({_md_text(modes)} → {paired})*'
+        elif modes:
+            meta_suffix = f' *({_md_text(modes)})*'
+        if skill_meta.description:
+            details.append(_md_text(truncate(sanitize_text(skill_meta.description), 112)))
+    return ctx.step(
+        'load_skill',
+        f'**Skill loaded:** {_md_code(skill_name)}{meta_suffix}',
+        details=details,
+    )
+
+
+def _step_http_request(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    result = ctx.result
+    method = sanitize_text(str(args.get('method', 'GET'))).upper() or 'GET'
+    path = _clean_path(str(args.get('url', '/')), ctx.primary_origin, limit=_DEFAULT_PATH_LIMIT)
+    req_target = _md_code(f'{method} {path}')
+    details = []
+    hdrs = [sanitize_text(h) for h in _as_str_list(args.get('header_names')) if sanitize_text(h)]
+    body_chars = args.get('body_chars')
+    req_notes: list[str] = []
+    if hdrs:
+        req_notes.append('headers ' + ', '.join(_md_code(h) for h in hdrs[:6]))
+    if isinstance(body_chars, int) and body_chars > 0:
+        req_notes.append(f'body {body_chars} chars')
+    if req_notes:
+        details.append('Request: ' + ' · '.join(req_notes))
+
+    if 'status' in result:
+        status = result.get('status')
+        eid = sanitize_text(str(result.get('evidence_id', '')))
+        ev_obj = ctx.evidence_by_id.get(eid)
+        http_ev = ev_obj if isinstance(ev_obj, HttpEvidence) else None
+        meta = _format_http_evidence_meta(http_ev, eid, ctx.primary_origin)
+        return ctx.step(
+            'http_request',
+            f'**HTTP request:** {req_target} → {_md_code(str(status))}{meta}',
+            details=details,
+        )
+    refused = sanitize_text(str(result.get('refused', '')))
+    if refused:
+        reason = sanitize_text(str(result.get('reason', '')))
+        if reason:
+            details.append(f'Reason: {_md_text(truncate(reason, 110))}')
+        return ctx.step(
+            'http_request',
+            f'**HTTP request:** {req_target} → refused ({_md_code(refused)})',
+            details=details,
+        )
+    err = _md_text(truncate(sanitize_text(str(result.get('error', 'failed'))), 72))
+    return ctx.step(
+        'http_request',
+        f'**HTTP request:** {req_target} → error ({err})',
+        details=details,
+    )
+
+
+def _step_http_request_batch(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    result = ctx.result
+    total = result.get('total', args.get('count', 0))
+    items = result.get('items')
+    reqs = args.get('requests')
+    req_list = cast(list[Any], reqs) if isinstance(reqs, list) else []
+    item_list = cast(list[Any], items) if isinstance(items, list) else []
+
+    status_counts: Counter[str] = Counter()
+    all_item_lines: list[str] = []
+    for idx, raw_item in enumerate(item_list):
+        row = _as_dict(raw_item)
+        req_dict = _as_dict(req_list[idx]) if idx < len(req_list) else {}
+        method = sanitize_text(str(req_dict.get('method', 'GET'))).upper() or 'GET'
+        raw_target = str(req_dict.get('url', '') or row.get('path', '/'))
+        clean_p = _clean_path(raw_target, ctx.primary_origin, limit=_DEFAULT_PATH_LIMIT)
+        req_code = _md_code(f'{method} {clean_p}')
+        if 'status' in row:
+            st = str(row['status'])
+            status_counts[st] += 1
+            eid = sanitize_text(str(row.get('evidence_id', '')))
+            ev_obj = ctx.evidence_by_id.get(eid)
+            http_ev = ev_obj if isinstance(ev_obj, HttpEvidence) else None
+            meta = _format_http_evidence_meta(http_ev, eid, ctx.primary_origin)
+            all_item_lines.append(f'{req_code} → {_md_code(st)}{meta}')
+        elif 'refused' in row:
+            ref_kind = sanitize_text(str(row['refused']))
+            status_counts[f'refused:{ref_kind}'] += 1
+            all_item_lines.append(f'{req_code} → refused ({_md_code(ref_kind)})')
+        elif 'error' in row:
+            status_counts['error'] += 1
+            err_kind = _md_text(truncate(sanitize_text(str(row.get('reason', row['error']))), 64))
+            all_item_lines.append(f'{req_code} → error ({err_kind})')
+
+    if not all_item_lines and req_list:
+        for req in req_list:
+            req_dict = _as_dict(req)
+            method = sanitize_text(str(req_dict.get('method', 'GET'))).upper() or 'GET'
+            raw_url = str(req_dict.get('url', '/'))
+            all_item_lines.append(_md_code(f'{method} {_clean_path(raw_url, ctx.primary_origin)}'))
+
+    breakdown = ', '.join(
+        f'{_md_code(key)}×{cnt}' if cnt > 1 else _md_code(key) for key, cnt in sorted(status_counts.items())
+    )
+    if not breakdown:
+        refused_val = result.get('refused')
+        error_val = result.get('error')
+        if isinstance(refused_val, str) and refused_val:
+            breakdown = f'refused ({_md_code(refused_val)})'
+        elif isinstance(error_val, str) and error_val:
+            breakdown = f'error ({_md_text(truncate(sanitize_text(error_val), 64))})'
+        else:
+            sent = result.get('sent', 0)
+            refused_n = result.get('refused', 0)
+            errored_n = result.get('errored', 0)
+            parts = [f'{sent} sent']
+            if refused_n:
+                parts.append(f'{refused_n} refused')
+            if errored_n:
+                parts.append(f'{errored_n} errored')
+            breakdown = ', '.join(parts)
+
+    shown_lines = tuple(all_item_lines[:_DEFAULT_BATCH_ITEMS_SHOWN])
+    extra_lines = tuple(all_item_lines[_DEFAULT_BATCH_ITEMS_SHOWN:])
+    word = 'request' if total == 1 else 'requests'
+    return ctx.step(
+        'http_request_batch',
+        f'**HTTP batch:** **{total}** {word} → {breakdown}',
+        details=shown_lines,
+        extra_details=extra_lines,
+    )
+
+
+def _step_download_asset(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    result = ctx.result
+    path = _clean_path(str(args.get('url', '/')), ctx.primary_origin, limit=_DEFAULT_PATH_LIMIT)
+    req_code = _md_code(f'GET {path}')
+    if 'evidence_id' in result:
+        eid = sanitize_text(str(result.get('evidence_id', '')))
+        ev_obj = ctx.evidence_by_id.get(eid)
+        art_ev = ev_obj if isinstance(ev_obj, ArtifactEvidence) else None
+        status_val = result.get('status', art_ev.artifact.status_code if art_ev is not None else 200)
+        meta_parts: list[str] = []
+        if art_ev is not None and (media := _short_media_type(art_ev.artifact.content_type)):
+            meta_parts.append(_md_code(media))
+        size = result.get('size_bytes', art_ev.artifact.size_bytes if art_ev is not None else None)
+        if isinstance(size, int):
+            meta_parts.append(_format_bytes(size))
+        if eid:
+            meta_parts.append(_md_code(eid))
+        suffix = f' ({", ".join(meta_parts)})' if meta_parts else ''
+        return ctx.step(
+            'download_asset',
+            f'**Asset download:** {req_code} → {_md_code(str(status_val))}{suffix}',
+        )
+    reason = _refusal_or_error(result, limit=64)
+    return ctx.step(
+        'download_asset',
+        f'**Asset download:** {req_code} → {reason}',
+    )
+
+
+def _step_discover_js_assets(ctx: _StepContext) -> JourneyStep:
+    result = ctx.result
+    in_s = result.get('in_scope', 0)
+    out_s = result.get('out_of_scope', 0)
+    return ctx.step(
+        'discover_js_assets',
+        f'**JS asset discovery:** **{in_s}** in-scope, **{out_s}** out-of-scope script URL(s)',
+    )
+
+
+def _step_discovery_refresh(ctx: _StepContext) -> JourneyStep:
+    result = ctx.result
+    checks = [_md_code(c) for c in _as_str_list(result.get('checks'))]
+    failed = [_md_code(c) for c in _as_str_list(result.get('failed'))]
+    new_f = result.get('new_findings', 0)
+    new_count = new_f if isinstance(new_f, int) else 0
+    minor = new_count == 0 and not failed
+    parts = []
+    if checks:
+        f_word = 'finding' if new_count == 1 else 'findings'
+        parts.append(f'{", ".join(checks)} → **+{new_count} {f_word}**')
+    if failed:
+        parts.append(f'failed: {", ".join(failed)}')
+    detail = '; '.join(parts) or 'no changes'
+    return ctx.step(
+        'auto_discovery',
+        f'**Auto-discovery:** {detail}',
+        minor=minor,
+    )
+
+
+def _step_run_check(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    result = ctx.result
+    cid = sanitize_text(str(args.get('check_id', 'unknown')))
+    notes: list[str] = []
+    if args.get('refresh'):
+        notes.append('refresh')
+    reused = result.get('reused_probes')
+    if isinstance(reused, int) and reused > 0:
+        p_word = 'probe' if reused == 1 else 'probes'
+        notes.append(f'reused {reused} {p_word}')
+    note_suffix = f' *({", ".join(notes)})*' if notes else ''
+
+    if 'finding_ids' in result:
+        fids = _as_str_list(result.get('finding_ids'))
+        f_word = 'finding' if len(fids) == 1 else 'findings'
+        matched_findings = [ctx.findings_by_id[fid] for fid in fids if fid in ctx.findings_by_id]
+        matched_findings.sort(key=lambda f: (-SEVERITY_RANK[f.severity], f.id))
+        finding_lines = [_format_finding_bullet(f) for f in matched_findings]
+        for fid in fids:
+            if fid not in ctx.findings_by_id:
+                finding_lines.append(_md_code(fid))
+        return ctx.step(
+            'run_check',
+            f'**Check:** {_md_code(cid)} → **{len(fids)} {f_word}**{note_suffix}',
+            details=finding_lines,
+        )
+    err = _refusal_or_error(result, limit=72)
+    return ctx.step(
+        'run_check',
+        f'**Check:** {_md_code(cid)}{note_suffix} → {err}',
+    )
+
+
+def _step_plan_task(ctx: _StepContext) -> JourneyStep | None:
+    args = ctx.args
+    result = ctx.result
+    action = str(result.get('action', ''))
+    if action not in ('created', 'updated', 'removed'):
+        return None
+    task_id = _md_code(truncate(sanitize_text(str(args.get('task_id', ''))), 48))
+    content = _md_text(truncate(sanitize_text(str(args.get('content', ''))), 110))
+    task = f'{task_id} {content}' if content else task_id
+    status = str(result.get('status', ''))
+    previous_status = str(result.get('previous_status', ''))
+    transitioned = bool(previous_status and previous_status != status)
+    status_note = f' ({_md_code(status)})' if status else ''
+    if transitioned:
+        status_note = f' ({_md_code(previous_status)} → {_md_code(status)})'
+    return ctx.step(
+        'plan_task',
+        f'**Plan task {action}:** {task}{status_note}',
+        minor=action == 'updated' and not (transitioned and status in ('completed', 'blocked', 'cancelled')),
+    )
+
+
+def _step_plan_approval(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    result = ctx.result
+    decision = sanitize_text(str(result.get('decision', 'unknown')))
+    trigger = sanitize_text(str(args.get('trigger', '')))
+    trigger_note = f' (via {_md_code(trigger)})' if trigger else ''
+    unattended_note = ' [unattended]' if result.get('unattended') else ''
+    details = []
+    summary = sanitize_text(str(args.get('summary', '')))
+    if summary:
+        details.append(f'Summary: {_md_text(truncate(summary, 110))}')
+    feedback = sanitize_text(str(result.get('feedback', '')))
+    if feedback:
+        details.append(f'Feedback: {_md_text(truncate(feedback, 110))}')
+    return ctx.step(
+        'plan_approval',
+        f'**Plan approval:** {_md_code(decision)}{trigger_note}{unattended_note}',
+        details=details,
+    )
+
+
+def _step_write_approval(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    result = ctx.result
+    method = sanitize_text(str(args.get('method', ''))).upper()
+    path = _clean_path(str(args.get('url', '/')), ctx.primary_origin, limit=_DEFAULT_PATH_LIMIT)
+    decision = sanitize_text(str(result.get('decision', 'unknown')))
+    source = sanitize_text(str(result.get('source', '')))
+    src_note = f' by {_md_code(source)}' if source else ''
+    creds = [_md_code(c) for c in _as_str_list(args.get('credentials')) if sanitize_text(c)]
+    cred_note = f' [{", ".join(creds[:3])}]' if creds else ''
+    details = []
+    reason = sanitize_text(str(result.get('reason', '')))
+    if reason:
+        details.append(f'Reason: {_md_text(truncate(reason, 110))}')
+    return ctx.step(
+        'write_approval',
+        f'**Write approval:** {_md_code(decision)}{src_note} for {_md_code(f"{method} {path}")}{cred_note}',
+        details=details,
+    )
+
+
+def _step_scope_amend(ctx: _StepContext) -> JourneyStep:
+    summary, amend_details = _summarize_scope_amend(ctx.args, ctx.result)
+    return ctx.step(
+        'scope_amend',
+        f'**Scope amended:** {summary}',
+        details=amend_details,
+    )
+
+
+def _step_web_search(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    result = ctx.result
+    query = _md_text(truncate(sanitize_text(str(args.get('query', ''))), 72))
+    if 'research_id' in result or 'sources' in result:
+        raw_sources = result.get('sources')
+        if isinstance(raw_sources, (list, tuple)):
+            source_count = len(raw_sources)
+        elif isinstance(raw_sources, int) and not isinstance(raw_sources, bool):
+            source_count = max(0, raw_sources)
+        else:
+            source_count = 0
+        rid = sanitize_text(str(result.get('research_id', '')))
+        rid_note = f' ({_md_code(rid)})' if rid else ''
+        return ctx.step(
+            'web_search',
+            f'**Web search:** "{query}" → **{source_count}** source(s){rid_note}',
+        )
+    err = _refusal_or_error(result, limit=64)
+    return ctx.step(
+        'web_search',
+        f'**Web search:** "{query}" → {err}',
+    )
+
+
+def _step_save_report(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    result = ctx.result
+    name = sanitize_text(str(args.get('name', 'report')))
+    file_code = _md_code(f'{name}.md')
+    if 'path' in result:
+        size = result.get('size_bytes')
+        size_note = f' ({_format_bytes(size)})' if isinstance(size, int) else ''
+        return ctx.step(
+            'save_report',
+            f'**Report saved:** {file_code}{size_note}',
+        )
+    err = _refusal_or_error(result, limit=64)
+    unknown_ids = _as_str_list(result.get('ids'))
+    details = []
+    if unknown_ids:
+        shown_ids = ', '.join(_md_code(i) for i in unknown_ids[:5])
+        if len(unknown_ids) > 5:
+            shown_ids += f', +{len(unknown_ids) - 5} more'
+        details.append(f'Unknown ID(s): {shown_ids}')
+    return ctx.step(
+        'save_report',
+        f'**Report:** {file_code} → {err}',
+        details=details,
+    )
+
+
+def _step_credential_tally(ctx: _StepContext) -> JourneyStep:
+    args = ctx.args
+    result = ctx.result
+    sent = args.get('credentialed_requests', 0)
+    refused_n = result.get('refused_by_target', 0)
+    return ctx.step(
+        'credential_tally',
+        f'**Credential tally:** **{sent}** credentialed request(s) sent (`{refused_n}` 401/403)',
+    )
+
+
+# Audit rows that never appear in the journey.
+_HIDDEN_TOOLS = frozenset({'credential_names', 'probe_reuse', 'initial_probe'})
+
+_STEP_FORMATTERS: dict[str, Callable[[_StepContext], JourneyStep | None]] = {
+    'tls_verify_disabled': _step_tls_verify_disabled,
+    'seed_surface': _step_seed_surface,
+    'load_skill': _step_load_skill,
+    'http_request': _step_http_request,
+    'http_request_batch': _step_http_request_batch,
+    'download_asset': _step_download_asset,
+    'discover_js_assets': _step_discover_js_assets,
+    'discovery_refresh': _step_discovery_refresh,
+    'run_check': _step_run_check,
+    'plan_task': _step_plan_task,
+    'plan_approval': _step_plan_approval,
+    'write_approval': _step_write_approval,
+    'scope_amend': _step_scope_amend,
+    'web_search': _step_web_search,
+    'save_report': _step_save_report,
+    'credential_tally': _step_credential_tally,
+}
+
+
+def _step_unknown(ctx: _StepContext) -> JourneyStep:
+    return ctx.step(sanitize_text(ctx.call.tool), f'**Tool:** {_md_code(ctx.call.tool)}')
 
 
 def _format_tool_step(
@@ -690,443 +1145,21 @@ def _format_tool_step(
     evidence_by_id: Mapping[str, Evidence],
     findings_by_id: Mapping[str, Finding],
 ) -> JourneyStep | None:
-    if call.tool in ('credential_names', 'probe_reuse', 'initial_probe'):
+    if call.tool in _HIDDEN_TOOLS:
         return None
     call_dt = _parse_iso(call.created_at)
-    timestamp = _format_shortdate(call_dt)
-    offset = _format_offset(start_dt, call_dt)
-    args = _as_dict(call.args)
-    result = _as_dict(call.result)
-
-    if call.tool == 'tls_verify_disabled':
-        hosts = _as_str_list(args.get('hosts'))
-        shown = ', '.join(_md_code(h) for h in hosts[:4]) or 'in-scope hosts'
-        if len(hosts) > 4:
-            shown += f' (+{len(hosts) - 4} more)'
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='tls_policy',
-            headline=f'**TLS policy:** certificate verification disabled for {shown}',
-        )
-
-    if call.tool == 'seed_surface':
-        count = args.get('candidates')
-        count_text = str(count) if isinstance(count, int) else '?'
-        paths = _as_str_list(result.get('paths'))
-        details = [f'Candidate: {_format_seed_candidate(p, primary_origin)}' for p in paths[:6]]
-        if len(paths) > 6:
-            details.append(f'… +{len(paths) - 6} more candidate(s)')
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='seed_surface',
-            headline=f'**Seed surface:** exposed **{count_text}** candidate path(s) from bundle',
-            details=tuple(details),
-        )
-
-    if call.tool == 'load_skill':
-        skill_name = sanitize_text(str(args.get('skill', 'unknown')))
-        skill_meta = registry.skills.get(skill_name)
-        meta_suffix = ''
-        details = []
-        if skill_meta is not None:
-            modes = ', '.join(skill_meta.modes)
-            paired = ', '.join(_md_code(c) for c in skill_meta.checks)
-            if modes and paired:
-                meta_suffix = f' *({_md_text(modes)} → {paired})*'
-            elif modes:
-                meta_suffix = f' *({_md_text(modes)})*'
-            if skill_meta.description:
-                details.append(_md_text(_truncate(sanitize_text(skill_meta.description), 112)))
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='load_skill',
-            headline=f'**Skill loaded:** {_md_code(skill_name)}{meta_suffix}',
-            details=tuple(details),
-        )
-
-    if call.tool == 'http_request':
-        method = sanitize_text(str(args.get('method', 'GET'))).upper() or 'GET'
-        path = _clean_path(str(args.get('url', '/')), primary_origin, limit=_DEFAULT_PATH_LIMIT)
-        req_target = _md_code(f'{method} {path}')
-        details = []
-        hdrs = [sanitize_text(h) for h in _as_str_list(args.get('header_names')) if sanitize_text(h)]
-        body_chars = args.get('body_chars')
-        req_notes: list[str] = []
-        if hdrs:
-            req_notes.append('headers ' + ', '.join(_md_code(h) for h in hdrs[:6]))
-        if isinstance(body_chars, int) and body_chars > 0:
-            req_notes.append(f'body {body_chars} chars')
-        if req_notes:
-            details.append('Request: ' + ' · '.join(req_notes))
-
-        if 'status' in result:
-            status = result.get('status')
-            eid = sanitize_text(str(result.get('evidence_id', '')))
-            ev_obj = evidence_by_id.get(eid)
-            http_ev = ev_obj if isinstance(ev_obj, HttpEvidence) else None
-            meta = _format_http_evidence_meta(http_ev, eid, primary_origin)
-            return JourneyStep(
-                timestamp=timestamp,
-                offset=offset,
-                label='http_request',
-                headline=f'**HTTP request:** {req_target} → {_md_code(str(status))}{meta}',
-                details=tuple(details),
-            )
-        refused = sanitize_text(str(result.get('refused', '')))
-        if refused:
-            reason = sanitize_text(str(result.get('reason', '')))
-            if reason:
-                details.append(f'Reason: {_md_text(_truncate(reason, 110))}')
-            return JourneyStep(
-                timestamp=timestamp,
-                offset=offset,
-                label='http_request',
-                headline=f'**HTTP request:** {req_target} → refused ({_md_code(refused)})',
-                details=tuple(details),
-            )
-        err = _md_text(_truncate(sanitize_text(str(result.get('error', 'failed'))), 72))
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='http_request',
-            headline=f'**HTTP request:** {req_target} → error ({err})',
-            details=tuple(details),
-        )
-
-    if call.tool == 'http_request_batch':
-        total = result.get('total', args.get('count', 0))
-        items = result.get('items')
-        reqs = args.get('requests')
-        req_list = cast(list[Any], reqs) if isinstance(reqs, list) else []
-        item_list = cast(list[Any], items) if isinstance(items, list) else []
-
-        status_counts: Counter[str] = Counter()
-        all_item_lines: list[str] = []
-        for idx, raw_item in enumerate(item_list):
-            row = _as_dict(raw_item)
-            req_dict = _as_dict(req_list[idx]) if idx < len(req_list) else {}
-            method = sanitize_text(str(req_dict.get('method', 'GET'))).upper() or 'GET'
-            raw_target = str(req_dict.get('url', '') or row.get('path', '/'))
-            clean_p = _clean_path(raw_target, primary_origin, limit=_DEFAULT_PATH_LIMIT)
-            req_code = _md_code(f'{method} {clean_p}')
-            if 'status' in row:
-                st = str(row['status'])
-                status_counts[st] += 1
-                eid = sanitize_text(str(row.get('evidence_id', '')))
-                ev_obj = evidence_by_id.get(eid)
-                http_ev = ev_obj if isinstance(ev_obj, HttpEvidence) else None
-                meta = _format_http_evidence_meta(http_ev, eid, primary_origin)
-                all_item_lines.append(f'{req_code} → {_md_code(st)}{meta}')
-            elif 'refused' in row:
-                ref_kind = sanitize_text(str(row['refused']))
-                status_counts[f'refused:{ref_kind}'] += 1
-                all_item_lines.append(f'{req_code} → refused ({_md_code(ref_kind)})')
-            elif 'error' in row:
-                status_counts['error'] += 1
-                err_kind = _md_text(_truncate(sanitize_text(str(row.get('reason', row['error']))), 64))
-                all_item_lines.append(f'{req_code} → error ({err_kind})')
-
-        if not all_item_lines and req_list:
-            for req in req_list:
-                req_dict = _as_dict(req)
-                method = sanitize_text(str(req_dict.get('method', 'GET'))).upper() or 'GET'
-                raw_url = str(req_dict.get('url', '/'))
-                all_item_lines.append(_md_code(f'{method} {_clean_path(raw_url, primary_origin)}'))
-
-        breakdown = ', '.join(
-            f'{_md_code(key)}×{cnt}' if cnt > 1 else _md_code(key) for key, cnt in sorted(status_counts.items())
-        )
-        if not breakdown:
-            refused_val = result.get('refused')
-            error_val = result.get('error')
-            if isinstance(refused_val, str) and refused_val:
-                breakdown = f'refused ({_md_code(refused_val)})'
-            elif isinstance(error_val, str) and error_val:
-                breakdown = f'error ({_md_text(_truncate(sanitize_text(error_val), 64))})'
-            else:
-                sent = result.get('sent', 0)
-                refused_n = result.get('refused', 0)
-                errored_n = result.get('errored', 0)
-                parts = [f'{sent} sent']
-                if refused_n:
-                    parts.append(f'{refused_n} refused')
-                if errored_n:
-                    parts.append(f'{errored_n} errored')
-                breakdown = ', '.join(parts)
-
-        shown_lines = tuple(all_item_lines[:_DEFAULT_BATCH_ITEMS_SHOWN])
-        extra_lines = tuple(all_item_lines[_DEFAULT_BATCH_ITEMS_SHOWN:])
-        word = 'request' if total == 1 else 'requests'
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='http_request_batch',
-            headline=f'**HTTP batch:** **{total}** {word} → {breakdown}',
-            details=shown_lines,
-            extra_details=extra_lines,
-        )
-
-    if call.tool == 'download_asset':
-        path = _clean_path(str(args.get('url', '/')), primary_origin, limit=_DEFAULT_PATH_LIMIT)
-        req_code = _md_code(f'GET {path}')
-        if 'evidence_id' in result:
-            eid = sanitize_text(str(result.get('evidence_id', '')))
-            ev_obj = evidence_by_id.get(eid)
-            art_ev = ev_obj if isinstance(ev_obj, ArtifactEvidence) else None
-            status_val = result.get('status', art_ev.artifact.status_code if art_ev is not None else 200)
-            meta_parts: list[str] = []
-            if art_ev is not None and (media := _short_media_type(art_ev.artifact.content_type)):
-                meta_parts.append(_md_code(media))
-            size = result.get('size_bytes', art_ev.artifact.size_bytes if art_ev is not None else None)
-            if isinstance(size, int):
-                meta_parts.append(_format_bytes(size))
-            if eid:
-                meta_parts.append(_md_code(eid))
-            suffix = f' ({", ".join(meta_parts)})' if meta_parts else ''
-            return JourneyStep(
-                timestamp=timestamp,
-                offset=offset,
-                label='download_asset',
-                headline=f'**Asset download:** {req_code} → {_md_code(str(status_val))}{suffix}',
-            )
-        refused = sanitize_text(str(result.get('refused', '')))
-        reason = (
-            f'refused ({_md_code(refused)})'
-            if refused
-            else f'error ({_md_text(_truncate(sanitize_text(str(result.get("error", "failed"))), 64))})'
-        )
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='download_asset',
-            headline=f'**Asset download:** {req_code} → {reason}',
-        )
-
-    if call.tool == 'discover_js_assets':
-        in_s = result.get('in_scope', 0)
-        out_s = result.get('out_of_scope', 0)
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='discover_js_assets',
-            headline=f'**JS asset discovery:** **{in_s}** in-scope, **{out_s}** out-of-scope script URL(s)',
-        )
-
-    if call.tool == 'discovery_refresh':
-        checks = [_md_code(c) for c in _as_str_list(result.get('checks'))]
-        failed = [_md_code(c) for c in _as_str_list(result.get('failed'))]
-        new_f = result.get('new_findings', 0)
-        new_count = new_f if isinstance(new_f, int) else 0
-        minor = new_count == 0 and not failed
-        parts = []
-        if checks:
-            f_word = 'finding' if new_count == 1 else 'findings'
-            parts.append(f'{", ".join(checks)} → **+{new_count} {f_word}**')
-        if failed:
-            parts.append(f'failed: {", ".join(failed)}')
-        detail = '; '.join(parts) or 'no changes'
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='auto_discovery',
-            headline=f'**Auto-discovery:** {detail}',
-            minor=minor,
-        )
-
-    if call.tool == 'run_check':
-        cid = sanitize_text(str(args.get('check_id', 'unknown')))
-        notes: list[str] = []
-        if args.get('refresh'):
-            notes.append('refresh')
-        reused = result.get('reused_probes')
-        if isinstance(reused, int) and reused > 0:
-            p_word = 'probe' if reused == 1 else 'probes'
-            notes.append(f'reused {reused} {p_word}')
-        note_suffix = f' *({", ".join(notes)})*' if notes else ''
-
-        if 'finding_ids' in result:
-            fids = _as_str_list(result.get('finding_ids'))
-            f_word = 'finding' if len(fids) == 1 else 'findings'
-            matched_findings = [findings_by_id[fid] for fid in fids if fid in findings_by_id]
-            matched_findings.sort(key=lambda f: (-SEVERITY_RANK[f.severity], f.id))
-            finding_lines = [_format_finding_bullet(f) for f in matched_findings]
-            for fid in fids:
-                if fid not in findings_by_id:
-                    finding_lines.append(_md_code(fid))
-            return JourneyStep(
-                timestamp=timestamp,
-                offset=offset,
-                label='run_check',
-                headline=f'**Check:** {_md_code(cid)} → **{len(fids)} {f_word}**{note_suffix}',
-                details=tuple(finding_lines),
-            )
-        refused = sanitize_text(str(result.get('refused', '')))
-        err = (
-            f'refused ({_md_code(refused)})'
-            if refused
-            else f'error ({_md_text(_truncate(sanitize_text(str(result.get("error", "failed"))), 72))})'
-        )
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='run_check',
-            headline=f'**Check:** {_md_code(cid)}{note_suffix} → {err}',
-        )
-
-    if call.tool == 'plan_task':
-        action = str(result.get('action', ''))
-        if action not in ('created', 'updated', 'removed'):
-            return None
-        task_id = _md_code(_truncate(sanitize_text(str(args.get('task_id', ''))), 48))
-        content = _md_text(_truncate(sanitize_text(str(args.get('content', ''))), 110))
-        task = f'{task_id} {content}' if content else task_id
-        status = str(result.get('status', ''))
-        previous_status = str(result.get('previous_status', ''))
-        transitioned = bool(previous_status and previous_status != status)
-        status_note = f' ({_md_code(status)})' if status else ''
-        if transitioned:
-            status_note = f' ({_md_code(previous_status)} → {_md_code(status)})'
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='plan_task',
-            headline=f'**Plan task {action}:** {task}{status_note}',
-            minor=action == 'updated' and not (transitioned and status in ('completed', 'blocked', 'cancelled')),
-        )
-
-    if call.tool == 'plan_approval':
-        decision = sanitize_text(str(result.get('decision', 'unknown')))
-        trigger = sanitize_text(str(args.get('trigger', '')))
-        trigger_note = f' (via {_md_code(trigger)})' if trigger else ''
-        unattended_note = ' [unattended]' if result.get('unattended') else ''
-        details = []
-        summary = sanitize_text(str(args.get('summary', '')))
-        if summary:
-            details.append(f'Summary: {_md_text(_truncate(summary, 110))}')
-        feedback = sanitize_text(str(result.get('feedback', '')))
-        if feedback:
-            details.append(f'Feedback: {_md_text(_truncate(feedback, 110))}')
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='plan_approval',
-            headline=f'**Plan approval:** {_md_code(decision)}{trigger_note}{unattended_note}',
-            details=tuple(details),
-        )
-
-    if call.tool == 'write_approval':
-        method = sanitize_text(str(args.get('method', ''))).upper()
-        path = _clean_path(str(args.get('url', '/')), primary_origin, limit=_DEFAULT_PATH_LIMIT)
-        decision = sanitize_text(str(result.get('decision', 'unknown')))
-        source = sanitize_text(str(result.get('source', '')))
-        src_note = f' by {_md_code(source)}' if source else ''
-        creds = [_md_code(c) for c in _as_str_list(args.get('credentials')) if sanitize_text(c)]
-        cred_note = f' [{", ".join(creds[:3])}]' if creds else ''
-        details = []
-        reason = sanitize_text(str(result.get('reason', '')))
-        if reason:
-            details.append(f'Reason: {_md_text(_truncate(reason, 110))}')
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='write_approval',
-            headline=f'**Write approval:** {_md_code(decision)}{src_note} for {_md_code(f"{method} {path}")}{cred_note}',
-            details=tuple(details),
-        )
-
-    if call.tool == 'scope_amend':
-        summary, amend_details = _summarize_scope_amend(args, result)
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='scope_amend',
-            headline=f'**Scope amended:** {summary}',
-            details=amend_details,
-        )
-
-    if call.tool == 'web_search':
-        query = _md_text(_truncate(sanitize_text(str(args.get('query', ''))), 72))
-        if 'research_id' in result or 'sources' in result:
-            raw_sources = result.get('sources')
-            if isinstance(raw_sources, (list, tuple)):
-                source_count = len(raw_sources)
-            elif isinstance(raw_sources, int) and not isinstance(raw_sources, bool):
-                source_count = max(0, raw_sources)
-            else:
-                source_count = 0
-            rid = sanitize_text(str(result.get('research_id', '')))
-            rid_note = f' ({_md_code(rid)})' if rid else ''
-            return JourneyStep(
-                timestamp=timestamp,
-                offset=offset,
-                label='web_search',
-                headline=f'**Web search:** "{query}" → **{source_count}** source(s){rid_note}',
-            )
-        refused = sanitize_text(str(result.get('refused', '')))
-        err = (
-            f'refused ({_md_code(refused)})'
-            if refused
-            else f'error ({_md_text(_truncate(sanitize_text(str(result.get("error", "failed"))), 64))})'
-        )
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='web_search',
-            headline=f'**Web search:** "{query}" → {err}',
-        )
-
-    if call.tool == 'save_report':
-        name = sanitize_text(str(args.get('name', 'report')))
-        file_code = _md_code(f'{name}.md')
-        if 'path' in result:
-            size = result.get('size_bytes')
-            size_note = f' ({_format_bytes(size)})' if isinstance(size, int) else ''
-            return JourneyStep(
-                timestamp=timestamp,
-                offset=offset,
-                label='save_report',
-                headline=f'**Report saved:** {file_code}{size_note}',
-            )
-        refused = sanitize_text(str(result.get('refused', '')))
-        err = (
-            f'refused ({_md_code(refused)})'
-            if refused
-            else f'error ({_md_text(_truncate(sanitize_text(str(result.get("error", "failed"))), 64))})'
-        )
-        unknown_ids = _as_str_list(result.get('ids'))
-        details = []
-        if unknown_ids:
-            shown_ids = ', '.join(_md_code(i) for i in unknown_ids[:5])
-            if len(unknown_ids) > 5:
-                shown_ids += f', +{len(unknown_ids) - 5} more'
-            details.append(f'Unknown ID(s): {shown_ids}')
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='save_report',
-            headline=f'**Report:** {file_code} → {err}',
-            details=tuple(details),
-        )
-
-    if call.tool == 'credential_tally':
-        sent = args.get('credentialed_requests', 0)
-        refused_n = result.get('refused_by_target', 0)
-        return JourneyStep(
-            timestamp=timestamp,
-            offset=offset,
-            label='credential_tally',
-            headline=f'**Credential tally:** **{sent}** credentialed request(s) sent (`{refused_n}` 401/403)',
-        )
-
-    return JourneyStep(
-        timestamp=timestamp,
-        offset=offset,
-        label=sanitize_text(call.tool),
-        headline=f'**Tool:** {_md_code(call.tool)}',
+    ctx = _StepContext(
+        call=call,
+        args=_as_dict(call.args),
+        result=_as_dict(call.result),
+        timestamp=_format_shortdate(call_dt),
+        offset=_format_offset(start_dt, call_dt),
+        primary_origin=primary_origin,
+        registry=registry,
+        evidence_by_id=evidence_by_id,
+        findings_by_id=findings_by_id,
     )
+    return _STEP_FORMATTERS.get(call.tool, _step_unknown)(ctx)
 
 
 def _interactive_evidence_ids(tool_calls: Sequence[ToolCallRecord]) -> set[str]:
@@ -1158,7 +1191,7 @@ def _build_initial_step(
 ) -> JourneyStep | None:
     timestamp = _format_shortdate(start_dt)
     if inp.run.state == 'invalid':
-        err = _md_text(_truncate(sanitize_text(inp.run.error or 'validation failed'), 96))
+        err = _md_text(truncate(sanitize_text(inp.run.error or 'validation failed'), 96))
         return JourneyStep(
             timestamp=timestamp,
             offset='+0:00',
@@ -1314,7 +1347,7 @@ def build_status_rollup(inp: RunStatusInput) -> RunStatusRollup:
             http_count += 1
         elif isinstance(item, ArtifactEvidence):
             artifact_count += 1
-            if _is_js_artifact(item):
+            if is_js_artifact(item):
                 js_count += 1
         elif isinstance(item, ConfigEvidence) and item.config.format == 'openapi':
             openapi_count += 1
@@ -1486,13 +1519,6 @@ async def latest_usable_run_id(store: StatusStore) -> str | None:
     return runs[-1].id
 
 
-def _severity_summary(findings: Sequence[Finding]) -> str:
-    counts: dict[Severity, int] = {}
-    for finding in findings:
-        counts[finding.severity] = counts.get(finding.severity, 0) + 1
-    return ', '.join(f'{counts[sev]} {sev}' for sev in _SEVERITIES if sev in counts)
-
-
 def _format_ran_check(item: CheckStatus) -> str:
     if item.manual_runs == 0 and item.initial_runs == 0 and item.auto_runs > 0:
         runs_tag = 'auto' if item.auto_runs == 1 else f'auto x{item.auto_runs}'
@@ -1558,7 +1584,7 @@ def render_status(rollup: RunStatusRollup, *, show_all: bool = False) -> str:
             verif_parts.append(f'{rollup.verification_failed_findings} verification_failed')
         lines.append(
             f'- **Findings:** **{len(rollup.findings)} total** '
-            f'({_severity_summary(rollup.findings)} · {", ".join(verif_parts)})'
+            f'({severity_summary(rollup.findings)} · {", ".join(verif_parts)})'
         )
     else:
         lines.append('- **Findings:** none')
@@ -1598,8 +1624,8 @@ def render_status(rollup: RunStatusRollup, *, show_all: bool = False) -> str:
             formatted_entries: list[str] = []
             for entry in entries[:limit]:
                 area = _md_code(entry.risk_area)
-                surface_clean = _truncate(sanitize_text(entry.surface), 44)
-                reason = _md_text(_truncate(sanitize_text(entry.reason), 64)) if entry.reason else ''
+                surface_clean = truncate(sanitize_text(entry.surface), 44)
+                reason = _md_text(truncate(sanitize_text(entry.reason), 64)) if entry.reason else ''
                 label = f'{area} [{_md_code(surface_clean)}]' if surface_clean and '://' not in surface_clean else area
                 if reason:
                     label += f' ({reason})'
@@ -1633,7 +1659,7 @@ def render_journey(rollup: RunStatusRollup, *, show_all: bool = False) -> str:
     f_word = 'finding' if len(rollup.findings) == 1 else 'findings'
     req_word = 'request' if rollup.requests_spent == 1 else 'requests'
     meta_parts.append(f'**Sent:** `{rollup.requests_spent}` {req_word}')
-    sev = f' ({_severity_summary(rollup.findings)})' if rollup.findings else ''
+    sev = f' ({severity_summary(rollup.findings)})' if rollup.findings else ''
     meta_parts.append(f'**Findings:** **{len(rollup.findings)}** {f_word}{sev}')
 
     lines = [

@@ -28,6 +28,7 @@ from partex.agent_adapter.status_plugin import (
     current_status,
     extract_loaded_skills,
 )
+from partex.display import is_js_artifact
 from partex.engine import live_session
 from partex.ids import evidence_id, finding_id
 from partex.models import (
@@ -1092,3 +1093,59 @@ async def test_standalone_status_plugin_picks_latest_usable_run_and_handles_empt
 def test_plugin_constants_match_class() -> None:
     assert STATUS_PLUGIN_ID == 'partex_status'
     assert STATUS_PLUGIN_FACTORY == 'partex.agent_adapter.status_plugin:StatusPlugin'
+
+
+def _journey(*calls: ToolCallRecord, evidence: tuple[Evidence, ...] = ()) -> str:
+    rollup = build_status_rollup(
+        RunStatusInput(run=_run_record(), evidence=evidence, findings=[], coverage=[], tool_calls=list(calls))
+    )
+    return render_journey(rollup, show_all=True)
+
+
+def _tool_call(tool: str, args: Any = None, result: Any = None) -> ToolCallRecord:
+    return ToolCallRecord(f'c-{tool}', tool, args, result, '2026-11-22T00:00:05+00:00')
+
+
+def test_journey_hides_internal_audit_rows() -> None:
+    hidden = ('credential_names', 'probe_reuse', 'initial_probe')
+    text = _journey(*(_tool_call(tool) for tool in hidden), _tool_call('discover_js_assets', {}, {}))
+    assert 'JS asset discovery' in text
+    assert '**Tool:**' not in text
+
+
+def test_journey_names_an_unknown_tool_without_its_payload() -> None:
+    text = _journey(_tool_call('future_tool', {'secret': 'PAYLOAD'}, {'other': 'PAYLOAD'}))
+    assert '**Tool:** `future_tool`' in text
+    assert 'PAYLOAD' not in text
+
+
+@pytest.mark.parametrize(
+    ('tool', 'expected'),
+    [
+        ('http_request', '**HTTP request:** `GET /` → error (failed)'),
+        ('download_asset', '**Asset download:** `GET /` → error (failed)'),
+        ('run_check', '**Check:** `unknown` → error (failed)'),
+        ('web_search', '**Web search:** "" → error (failed)'),
+        ('save_report', '**Report:** `report.md` → error (failed)'),
+        ('http_request_batch', '**HTTP batch:** **0** requests → 0 sent'),
+        ('seed_surface', '**Seed surface:** exposed **?** candidate path(s) from bundle'),
+    ],
+)
+def test_journey_renders_legacy_rows_with_no_fields(tool: str, expected: str) -> None:
+    assert expected in _journey(_tool_call(tool))
+
+
+@pytest.mark.parametrize('tool', ['http_request', 'download_asset', 'write_approval'])
+def test_journey_replaces_a_malformed_saved_url(tool: str) -> None:
+    text = _journey(_tool_call(tool, {'url': 'http://[broken?token=LEAK'}, {}))
+    assert '<invalid-url>' in text
+    assert 'LEAK' not in text
+
+
+def test_a_malformed_artifact_url_counts_by_content_type_in_status_and_targets() -> None:
+    artifact = _artifact_ev('http://[broken')
+    assert is_js_artifact(artifact)
+    rollup = build_status_rollup(
+        RunStatusInput(run=_run_record(), evidence=[artifact], findings=[], coverage=[], tool_calls=[])
+    )
+    assert rollup.js_count == 1
