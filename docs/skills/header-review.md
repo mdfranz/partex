@@ -113,9 +113,20 @@ Key RFC 6265bis & browser rules to enforce:
 | `HttpOnly` | Required on session/auth cookies (note: intentionally *omitted* on double-submit CSRF readable cookies like `XSRF-TOKEN`) | Missing `HttpOnly` on session cookie (`medium`) |
 | `Secure` | Required on all session/auth cookies on HTTPS origins | Missing `Secure` (`medium`) |
 | `SameSite` | `Lax` or `Strict` for first-party sessions. Although Chromium/Firefox default omitted `SameSite` to `Lax` (with the historical 2-minute Lax+POST caveats), explicit `SameSite` remains required baseline policy because Safari/WebKit and older clients differed. `SameSite=None` **without** `Secure` is rejected by browsers | Missing `SameSite` (`low`); `SameSite=None` without `Secure` (`medium`) |
-| `__Secure-` prefix | Cookie name starting with `__Secure-` **must** carry `Secure` and originate from `https://` |Broken `__Secure-` invariant — browser silently drops cookie (`medium`) |
+| `__Secure-` prefix | Cookie name starting with `__Secure-` **must** carry `Secure` and originate from `https://` | Broken `__Secure-` invariant — browser silently drops cookie (`medium`) |
 | `__Host-` prefix | Cookie name starting with `__Host-` **must** carry `Secure`, `Path=/`, and **no `Domain` attribute** (locks cookie to exact host, defeating subdomain cookie tossing) | Broken `__Host-` invariant (`medium`) |
+| `__Http-` / `__Host-Http-` prefixes | RFC 6265bis extension requiring `HttpOnly` alongside `Secure` (and `Path=/` with no `Domain` for `__Host-Http-`) so cookies cannot be read or written from script | Broken `__Http-`/`__Host-Http-` invariant (`HttpOnly` enforced in v1.4 even for CSRF-named cookies; `Path`/`Domain` prefix checks remain separate) |
+| Schemeful Same-Site | Cross-scheme requests (`http://example.com` ↔ `https://example.com`) count as cross-site under RFC 6265bis | Same-site trust decisions must include scheme |
 | `Partitioned` (CHIPS) | Cookie with `Partitioned` attribute **must** carry `Secure` (and typically `Path=/; SameSite=None` for cross-site embeds) | `Partitioned` without `Secure` (`low`/`medium`) |
+
+**Dynamic/Nonce Cookie Name Aggregation (#532):**
+Some gateways and frameworks emit a fresh uniquely named cookie per response (for example
+`XSRF_NONCE_<random>` or `CSRF_STATE_<uuid>`). Starting in `header-security` v1.4, dynamic
+nonce tails collapse deterministically after `_`, `-`, or `.` into a wildcard subject
+(`cookie:XSRF_NONCE_*`) with a constant summary, bounded sample names
+(`MAX_LISTED_COOKIE_NAMES = 5`), and unioned missing-attribute severity — while leaving
+numeric-only suffixes (`token_1`, `session_12345678`) and static prefix cookies
+(`csrf_token`) separate.
 
 **CSRF Double-Submit Cookie False-Positive Trap:**
 Frameworks like Angular/Django/Laravel set a non-`HttpOnly` cookie named `XSRF-TOKEN` or
@@ -134,9 +145,11 @@ replay belong to `auth-session-controls`.
 | ACAO Value | `Access-Control-Allow-Credentials` | Assessment |
 |---|---|---|
 | `*` | absent or `false` | **Compliant** on public resources; only noteworthy if response clearly contains authenticated/private data (browsers block credentialed reads with `*`, though intranet/IP-authenticated APIs can still be read cross-origin!) |
-| `*` | `true` | **Misconfiguration (`high`):** Fetch spec forbids `*` + credentials (browsers block it), proving broken server CORS configuration that often accompanies fallback reflection |
-| `null` | `true` | **Exploitable (`high`):** Attacker uses `<iframe sandbox="allow-scripts">` to generate `Origin: null` and read credentialed responses |
-| Concrete origin matching request `Origin` | `true` | **Passive nuance:** In passive review of a *single* exchange where `Origin: https://app.example.com` matches the site's own frontend, `ACAO: https://app.example.com` + `ACAC: true` is normal! Flag in passive mode when: (a) an untrusted/third-party `Origin` is reflected, (b) `http://` insecure origin is allowed on an `https://` target with `ACAC: true`, or (c) `Vary: Origin` is missing when ACAO dynamically reflects `Origin` (web cache poisoning / cross-origin cache deception risk) |
+| `*` | `true` | **Misconfiguration (`medium` passive; `Permissive CORS with credentials`):** Fetch spec forbids `*` + credentials (browsers block the literal pair), proving broken server CORS configuration that often accompanies fallback reflection |
+| `null` | `true` | **Misconfiguration / exploitable (`medium` passive; `Permissive CORS with credentials`; escalates to `high` when actively confirmed):** Attacker uses `<iframe sandbox="allow-scripts">` to generate `Origin: null` and read credentialed responses |
+| Reflected cross-site origin (or `http://` origin on `https://` target) matching request `Origin` | `true` | **Vulnerable (`high`; `Reflected CORS origin with credentials`):** Reported across all HTTP status codes (including `3xx` redirects and `401` challenges — echoing an arbitrary origin proves origin-agnostic CORS logic even though browsers block credentialed preflight `401`/`302` responses). Readers should confirm the origin is not an explicitly trusted allowlist entry; listed origins are capped at `MAX_LISTED_ORIGINS = 10` per summary. Missing `Vary: Origin` is noted for web cache poisoning / cross-origin cache deception risk |
+| Reflected schemeful same-site origin matching request `Origin` | `true` | **Review (`low`; `Reflected CORS origin with credentials`):** Common in first-party architectures (`https://app.example.com` calling `https://api.example.com`), so rated `low` with a note to confirm an explicit allowlist is enforced. Uses an approximate eTLD+1 heuristic covering common multi-label ccTLDs (`co.uk`, `co.kr`, `com.tr`, etc.) and shared-hosting / regional cloud suffixes (`a.run.app`, `*.r.appspot.com`, `onrender.com`, regional `s3`/`execute-api` on `amazonaws.com`, etc.) without bundling a full Public Suffix List |
+| Concrete origin matching target's own origin | `true` | **Same-origin (not flagged):** Exact Fetch origin-tuple `(scheme, host, port)` match |
 
 ### 2.5 Complementary Browser Isolation Headers (v1 Scope Boundary)
 
@@ -173,6 +186,21 @@ targeted hardening opportunities when extending the P0 fixture (`docs/skills/PLA
    invariants.
 4. **Bodyless `3xx` redirect handling:** Skip `X-Content-Type-Options: nosniff` and `CSP`
    findings on `3xx` redirect stubs without HTML bodies, per `skills/header-review/SKILL.md`.
+5. **Reflected CORS origin detection and `Vary: Origin` note (#530, v1.4):** compares
+   `Access-Control-Allow-Origin` against the request's `Origin` using normalized Fetch origin
+   tuples `(scheme, host, port)`, emits distinct title `Reflected CORS origin with
+   credentials` (`high` for cross-site / `http://`-on-`https://` downgrade across all status
+   codes, asking the reader to confirm the origin is not allowlisted; `low` for schemeful
+   same-site pending explicit allowlist review), accounts for regional shared-hosting and
+   common multi-label ccTLD boundaries, caps listed origins at `MAX_LISTED_ORIGINS = 10` per
+   summary, excludes same-origin / `Origin: null` / non-HTTP(S) / non-credentialed responses,
+   and notes missing `Vary: Origin`.
+6. **Dynamic/nonce cookie-name aggregation (#532, v1.4):** strips `__Host-Http-`,
+   `__Secure-`, `__Host-`, and `__Http-` prefixes (enforcing `HttpOnly` for `__Http-` /
+   `__Host-Http-` even on CSRF-named cookies) and collapses per-request nonce suffixes (hex,
+   multi-digit-run, or long mixed-case tokens — keeping fixed names like `auth_oauth2callback`
+   and `session_sha256sum` separate) into `cookie:PREFIX_*` with a constant summary and capped
+   sample names (`MAX_LISTED_COOKIE_NAMES = 5`), keeping static prefix cookies separate.
 
 ---
 

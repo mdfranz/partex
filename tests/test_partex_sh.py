@@ -443,6 +443,7 @@ def _seed_session(
     stub.write_text(
         '#!/bin/sh\n'
         f'echo "$@" >> {log}\n'
+        'if [ "$4" = agent ] && [ -n "$STUB_ENV_LOG" ]; then env | grep -E "^PARTEX_(SEARCH|DECISION)_MODEL=" > "$STUB_ENV_LOG"; fi\n'
         f'if [ -n "${{PARTEX_MAX_EVIDENCE_FILES:-}}" ]; then echo "$4 cap=$PARTEX_MAX_EVIDENCE_FILES" >> {log}; fi\n'
         'if [ "$4" = import-har ]; then\n'  # $7 is --out: `uv run --quiet partex import-har <har> --out <dir>`
         '  mkdir -p "$7"\n'
@@ -546,7 +547,9 @@ def test_bundle_env_var_behaves_like_the_flag(tmp_path: Path) -> None:
 def test_bundle_reaches_the_headless_test_line_under_no_tui(tmp_path: Path) -> None:
     bundle = tmp_path / 'seed-bundle'
     bundle.mkdir()
-    result, log = _seed_session(tmp_path, '-b', str(bundle), '--no-tui', 'http://127.0.0.1:9/', env={'NO_TUI': '1'})
+    result, log = _seed_session(
+        tmp_path, '-b', str(bundle), '--no-tui', 'http://127.0.0.1:9/', env={'PARTEX_NO_TUI': '1'}
+    )
     assert result.returncode == 0, result.stderr
     tests = [line for line in log.splitlines() if ' test ' in line]
     assert len(tests) == 1 and f'--bundle {bundle}' in tests[0]
@@ -690,3 +693,123 @@ def test_resume_without_an_id_skips_a_sessions_offline_bundle_run(tmp_path: Path
     )
     assert result.returncode == 0, result.stderr
     assert f'--from {RESUME_RUN}' in log.read_text()
+
+
+def _agent_call(log: str) -> str:
+    (line,) = [line for line in log.splitlines() if ' agent ' in line]
+    return line
+
+
+@pytest.mark.parametrize('value', ['0', ''])
+def test_boolean_variables_set_to_off_stay_off(tmp_path: Path, value: str) -> None:
+    names = ('PARTEX_PLAN', 'PARTEX_INSECURE', 'PARTEX_RECURSIVE', 'PARTEX_NO_TUI', 'PARTEX_READ_ONLY', 'PARTEX_AUTO')
+    result, log = _seed_session(tmp_path, 'http://127.0.0.1:9/', env=dict.fromkeys(names, value))
+    assert result.returncode == 0, result.stderr
+    call = _agent_call(log)
+    assert '--plan' not in call and '--recursive' not in call and '--auto' not in call
+    assert '"verify": false' not in log
+
+
+@pytest.mark.parametrize(
+    'name', ['PARTEX_PLAN', 'PARTEX_INSECURE', 'PARTEX_RECURSIVE', 'PARTEX_NO_TUI', 'PARTEX_READ_ONLY', 'PARTEX_AUTO']
+)
+def test_boolean_variables_refuse_other_values(tmp_path: Path, name: str) -> None:
+    result, log = _seed_session(tmp_path, 'http://127.0.0.1:9/', env={name: 'false'})
+    assert result.returncode == 2 and f'{name} must be 1 or 0' in result.stderr
+    assert not log
+
+
+def test_prefixed_variables_turn_their_modes_on(tmp_path: Path) -> None:
+    env = {'PARTEX_PLAN': '1', 'PARTEX_INSECURE': '1', 'PARTEX_RUN_ID': RESUME_RUN}
+    result, log = _seed_session(tmp_path, 'http://127.0.0.1:9/', env=env)
+    assert result.returncode == 0, result.stderr
+    call = _agent_call(log)
+    assert '--plan' in call and f'--from {RESUME_RUN}' in call
+    assert '"verify": false' in log
+
+
+def test_read_only_variable_reviews_the_named_run_without_a_session(tmp_path: Path) -> None:
+    result, log = _seed_session(
+        tmp_path, env={'PARTEX_READ_ONLY': '1', 'PARTEX_RUN_ID': RESUME_RUN, 'PARTEX_PLAN': '1'}
+    )
+    assert result.returncode == 0, result.stderr
+    assert f' chat {RESUME_RUN} ' in log and ' agent ' not in log
+
+
+def test_ambient_run_id_is_ignored(tmp_path: Path) -> None:
+    result, log = _seed_session(tmp_path, 'http://127.0.0.1:9/', env={'RUN_ID': '1234'})
+    assert result.returncode == 0, result.stderr
+    assert '--from' not in _agent_call(log)
+
+
+@pytest.mark.parametrize('name', ['CHAT_ONLY', 'NO_TUI'])
+def test_renamed_variables_are_refused(tmp_path: Path, name: str) -> None:
+    result, log = _seed_session(tmp_path, 'http://127.0.0.1:9/', env={name: '1'})
+    assert result.returncode == 2 and f'{name} is no longer read' in result.stderr
+    assert not log
+
+
+@pytest.mark.parametrize('args', [['--no-plan'], ['--no-tui']])
+def test_exported_plan_can_be_overridden(tmp_path: Path, args: list[str]) -> None:
+    result, log = _seed_session(tmp_path, *args, 'http://127.0.0.1:9/', env={'PARTEX_PLAN': '1'})
+    assert result.returncode == 0, result.stderr
+    assert '--plan' not in log
+
+
+def test_typed_plan_still_conflicts_with_no_tui(tmp_path: Path) -> None:
+    result, _ = _seed_session(tmp_path, '--plan', '--no-tui', 'http://127.0.0.1:9/')
+    assert result.returncode == 2 and '--plan needs' in result.stderr
+
+
+@pytest.mark.parametrize(
+    ('args', 'env', 'expected'),
+    [
+        ([], {}, None),
+        ([], {'PARTEX_REQUEST_LIMIT': '7'}, '7'),
+        (['-L', '9'], {'PARTEX_REQUEST_LIMIT': '7'}, '9'),
+    ],
+)
+def test_request_limit_is_passed_only_when_set(
+    tmp_path: Path, args: list[str], env: dict[str, str], expected: str | None
+) -> None:
+    result, log = _seed_session(tmp_path, *args, 'http://127.0.0.1:9/', env=env)
+    assert result.returncode == 0, result.stderr
+    call = _agent_call(log)
+    if expected is None:
+        assert '--request-limit' not in call
+    else:
+        assert f'--request-limit {expected}' in call
+
+
+def _methods(call: str) -> list[str]:
+    words = call.split()
+    return [words[i + 1] for i, word in enumerate(words) if word == '--allow-method']
+
+
+@pytest.mark.parametrize(
+    ('args', 'methods'),
+    [([], ['POST', 'PUT']), (['-M', 'read'], []), (['-w', 'DELETE', '-M', 'read'], ['DELETE'])],
+)
+def test_typed_read_method_drops_exported_methods(tmp_path: Path, args: list[str], methods: list[str]) -> None:
+    env = {'PARTEX_ALLOW_METHODS': 'POST\nPUT', 'PARTEX_MAX_WRITES': '3'}
+    result, log = _seed_session(tmp_path, *args, 'http://127.0.0.1:9/', env=env)
+    assert result.returncode == 0, result.stderr
+    assert _methods(_agent_call(log)) == methods
+
+
+def test_exported_methods_are_not_glob_expanded(tmp_path: Path) -> None:
+    env = {'PARTEX_ALLOW_METHODS': '*', 'PARTEX_MAX_WRITES': '3'}
+    result, log = _seed_session(tmp_path, 'http://127.0.0.1:9/', env=env)
+    assert result.returncode == 0, result.stderr
+    assert _methods(_agent_call(log)) == ['*']
+
+
+@pytest.mark.parametrize('flag', ['-S', '-D'])
+def test_typed_empty_model_overrides_the_environment(tmp_path: Path, flag: str) -> None:
+    name = {'-S': 'PARTEX_SEARCH_MODEL', '-D': 'PARTEX_DECISION_MODEL'}[flag]
+    stub_log = tmp_path / 'model-env'
+    result, _ = _seed_session(
+        tmp_path, flag, '', 'http://127.0.0.1:9/', env={name: 'openai:x', 'STUB_ENV_LOG': str(stub_log)}
+    )
+    assert result.returncode == 0, result.stderr
+    assert stub_log.read_text() == f'{name}=\n'

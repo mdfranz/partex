@@ -28,12 +28,12 @@
 #                            stay on. A non-Google model with the variable set refuses to start.
 #   -d, --db PATH            database [PARTEX_DB, default partex.db in the state directory]
 #                            Set PARTEX_STATE_DIR to override the state directory for all local files.
-#   -f, --from RUN_ID        brief from an earlier run and skip the initial baseline [RUN_ID]
+#   -f, --from RUN_ID        brief from an earlier run and skip the initial baseline [PARTEX_RUN_ID]
 #       --resume [RUN_ID]    continue testing: a new session on the earlier run's target, scope and recorded
 #                            authorization (no target URL or attestation needed), reading that run; the latest
 #                            run if RUN_ID is omitted. Skips the initial baseline. Keeps scope amendments and TLS; write
-#                            methods are NOT carried over (pass -M/-w/-W again). -n, -R, -k, -a, --recursive override [RUN_ID]
-#       --read-only [RUN_ID] chat on an earlier run without contacting the target [CHAT_ONLY=1, RUN_ID]
+#                            methods are NOT carried over (pass -M/-w/-W again). -n, -R, -k, -a, --recursive override [PARTEX_RUN_ID]
+#       --read-only [RUN_ID] chat on an earlier run without contacting the target [PARTEX_READ_ONLY=1, PARTEX_RUN_ID]
 #   -k, --insecure           accept invalid TLS certificates (self-signed, expired, mismatch) for the target
 #                            [PARTEX_INSECURE=1]; recorded on the run, never available to the model
 #   -u, --urls-file PATH     file of authorized URLs, one per line (# comments; a trailing /* allows a path prefix)
@@ -64,18 +64,21 @@
 #   -n, --max-requests N     request budget for the session [PARTEX_MAX_REQUESTS, default 50; ceiling 100000;
 #                            0 = unlimited, still paced by --max-rps]
 #   -R, --max-rps N          requests per second [PARTEX_MAX_RPS, default 2; ceiling 64]
-#   -M, --method MODE        what the session may send [PARTEX_METHOD, default read]: read = GET/HEAD/OPTIONS only;
+#   -M, --method MODE        what the session may send [PARTEX_METHOD, default read]: read = GET/HEAD/OPTIONS only
+#                            (typed, -M read also drops PARTEX_ALLOW_METHODS);
 #                            write = also POST, PUT, PATCH; delete = write plus DELETE. write/delete need a budget:
 #                            --max-writes, default 10 here. Each write still waits for your approval; --no-tui denies them
 #   -w, --allow-method M     also authorize one state-changing method (POST, PUT, PATCH, DELETE); repeatable
-#                            [PARTEX_ALLOW_METHODS, space-separated]. Needs --max-writes (or --method)
+#                            [PARTEX_ALLOW_METHODS, whitespace-separated]. Needs --max-writes (or --method)
 #   -W, --max-writes N       budget of state-changing requests [PARTEX_MAX_WRITES, ceiling 1000]
 #   -L, --request-limit N    most model turns one prompt may take before it stops and waits for you
-#                            [PARTEX_REQUEST_LIMIT, default 40]; raise it for a long investigation
+#                            [PARTEX_REQUEST_LIMIT, default: partex agent's, 200]; raise it for a long investigation
 #   -T, --thinking LEVEL     reasoning effort of the tester model: minimal|low|medium|high|xhigh|max
 #                            [PARTEX_THINKING, default: the provider's]; lower is faster and cheaper
 #       --plan               start chat in Plan Mode [PARTEX_PLAN=1]. Initial target requests and any search
-#                            provider check still run before chat opens.
+#                            provider check still run before chat opens. Read-only and no-TUI modes ignore
+#                            PARTEX_PLAN, whether set by flag or variable.
+#       --no-plan            override PARTEX_PLAN=1
 #   -p, --prompt TEXT        initial prompt to auto-submit as turn 1 when Pax opens (CLI-only; no env var;
 #                            skips the opening briefing by default; composes with --plan)
 #       --prompt-file PATH   UTF-8 file with the initial prompt (CLI-only; mutually exclusive with -p/--prompt)
@@ -83,7 +86,9 @@
 #                            flags and is incompatible with --no-tui and --read-only
 #       --json               with --auto: emit structured JSON summary to stdout (default when non-TTY)
 #       --out PATH           with --auto --plan: write the generated Markdown plan to PATH (defaults to stdout)
-#       --no-tui             run `partex test` + show only [NO_TUI=1]
+#       --no-tui             run `partex test` + show only [PARTEX_NO_TUI=1]
+#
+# On/off variables take 1 (on), or 0 or empty (off); anything else is refused.
 #   -h, --help
 # Required for the chat step: PYDANTIC_AI_GATEWAY_API_KEY when the model goes through the Gateway (a bare model
 # name, or gateway/...); a direct provider string such as openai:... needs that provider's own key (OPENAI_API_KEY).
@@ -97,6 +102,18 @@ set -euo pipefail
 export PYDANTIC_AI_NO_BANNER=${PYDANTIC_AI_NO_BANNER:-1}  # skip pydantic-ai's startup banner between findings and briefing
 
 usage() { sed -n '/^# Usage:/,/^#   -h/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
+env_bool() {  # 1 for "1", nothing for "0" or unset/empty; anything else is a usage error
+  case ${!1:-} in
+    1) echo 1 ;;
+    ''|0) ;;
+    *) echo "$1 must be 1 or 0, got: ${!1}" >&2; return 2 ;;
+  esac
+}
+# Renamed (#491). Refuse rather than ignore: a session would otherwise start where the operator asked for none.
+for _old in CHAT_ONLY:PARTEX_READ_ONLY NO_TUI:PARTEX_NO_TUI; do
+  _name=${_old%:*}
+  [[ -z ${!_name:-} || ${!_name} == 0 ]] || { echo "$_name is no longer read; set ${_old#*:}=1 and unset $_name" >&2; exit 2; }
+done
 TARGET_URL=
 MODEL=${PARTEX_MODEL:-zai-org/GLM-5.3}
 ROUTE=${PARTEX_GATEWAY_ROUTE-doubleword}
@@ -109,39 +126,42 @@ URLS_FILE=${PARTEX_URLS_FILE:-}
 NMAP_FILE=${PARTEX_NMAP_FILE:-}
 BUNDLE=${PARTEX_BUNDLE:-}
 KEEP_STATIC=
-RECURSIVE=${PARTEX_RECURSIVE:+1}
+RECURSIVE=$(env_bool PARTEX_RECURSIVE)
 RECURSIVE_FLAG=  # --recursive typed on this command line; only that may widen a resumed run's stored URL list
 LIST=
-INSECURE=${PARTEX_INSECURE:+1}
-RESUME=${CHAT_ONLY:+1}
-READ_ONLY=${CHAT_ONLY:+1}
+INSECURE=$(env_bool PARTEX_INSECURE)
+READ_ONLY=$(env_bool PARTEX_READ_ONLY)
+RESUME=$READ_ONLY
 MAX_REQUESTS_SET=${PARTEX_MAX_REQUESTS:+1} MAX_RPS_SET=${PARTEX_MAX_RPS:+1}  # --resume: override the stored budget/rate
-NO_TUI=${NO_TUI:-}
-AUTO_MODE=
-[[ ${PARTEX_AUTO:-} == 1 ]] && AUTO_MODE=1
+NO_TUI=$(env_bool PARTEX_NO_TUI)
+AUTO_MODE=$(env_bool PARTEX_AUTO)
 OUT_FILE=
 OUT_FILE_SET=
 JSON_OUT=
-PLAN_MODE=${PARTEX_PLAN:+1}
+PLAN_MODE=$(env_bool PARTEX_PLAN)
+PLAN_FLAG=  # --plan typed; only then does it conflict with --read-only or --no-tui
 PROMPT=
 PROMPT_SET=
 PROMPT_FILE=
 PROMPT_FILE_SET=
 MAX_REQUESTS=${PARTEX_MAX_REQUESTS:-50}
 MAX_RPS=${PARTEX_MAX_RPS:-2}
-ALLOW_METHODS=(${PARTEX_ALLOW_METHODS:-})
+read -r -d '' -a ENV_METHODS <<<"${PARTEX_ALLOW_METHODS:-}" || true  # split on whitespace, never glob
+ALLOW_METHODS=()  # -w
+METHOD_SET=
 MAX_WRITES=${PARTEX_MAX_WRITES:-}
-REQUEST_LIMIT=${PARTEX_REQUEST_LIMIT:-40}
+REQUEST_LIMIT=${PARTEX_REQUEST_LIMIT:-}  # unset: partex agent's own default
+REQUEST_LIMIT_SET=${PARTEX_REQUEST_LIMIT:+1}
 THINKING=${PARTEX_THINKING:-}
 METHOD=${PARTEX_METHOD:-read}
-RUN_ID=${RUN_ID:-}   # with --resume: the run to open; otherwise the run to read (--from)
+RUN_ID=${PARTEX_RUN_ID:-}   # with --resume: the run to open; otherwise the run to read (--from)
 while [[ $# -gt 0 ]]; do
   case $1 in
     -a|--attestation) ATTESTATION=${2?$1 needs a value}; shift 2 ;;
     -m|--model) MODEL=${2?$1 needs a value}; shift 2 ;;
     -r|--route) ROUTE=${2?$1 needs a value}; ROUTE_SET=1; shift 2 ;;
-    -S|--search-model) SEARCH_MODEL=${2?$1 needs a value}; shift 2 ;;
-    -D|--decision-model) DECISION_MODEL=${2?$1 needs a value}; shift 2 ;;
+    -S|--search-model) SEARCH_MODEL=${2?$1 needs a value}; export PARTEX_SEARCH_MODEL=$2; shift 2 ;;
+    -D|--decision-model) DECISION_MODEL=${2?$1 needs a value}; export PARTEX_DECISION_MODEL=$2; shift 2 ;;
     -d|--db) DB=${2?$1 needs a value}; shift 2 ;;
     -f|--from) RUN_ID=${2?$1 needs a value}; shift 2 ;;
     --resume) RESUME=1; shift; if [[ ${1:-} == run_* ]]; then RUN_ID=$1; shift; fi ;;
@@ -161,12 +181,13 @@ while [[ $# -gt 0 ]]; do
     -l|--list) LIST=1; shift ;;
     -n|--max-requests) MAX_REQUESTS=${2?$1 needs a value}; MAX_REQUESTS_SET=1; shift 2 ;;
     -R|--max-rps) MAX_RPS=${2?$1 needs a value}; MAX_RPS_SET=1; shift 2 ;;
-    -M|--method) METHOD=${2?$1 needs a value}; shift 2 ;;
+    -M|--method) METHOD=${2?$1 needs a value}; METHOD_SET=1; shift 2 ;;
     -w|--allow-method) ALLOW_METHODS+=("${2?$1 needs a value}"); shift 2 ;;
     -W|--max-writes) MAX_WRITES=${2?$1 needs a value}; shift 2 ;;
-    -L|--request-limit) REQUEST_LIMIT=${2?$1 needs a value}; shift 2 ;;
+    -L|--request-limit) REQUEST_LIMIT=${2?$1 needs a value}; REQUEST_LIMIT_SET=1; shift 2 ;;
     -T|--thinking) THINKING=${2?$1 needs a value}; shift 2 ;;
-    --plan) PLAN_MODE=1; shift ;;
+    --plan) PLAN_MODE=1 PLAN_FLAG=1; shift ;;
+    --no-plan) PLAN_MODE= PLAN_FLAG=; shift ;;
     --auto) AUTO_MODE=1; shift ;;
     --json) JSON_OUT=1; shift ;;
     --out) OUT_FILE=${2?$1 needs a value}; OUT_FILE_SET=1; shift 2 ;;
@@ -181,6 +202,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ $# -eq 0 || -n $TARGET_URL ]] || TARGET_URL=$1
+[[ -n $PLAN_FLAG || -z $READ_ONLY$NO_TUI ]] || PLAN_MODE=  # a leftover PARTEX_PLAN=1 does not block those modes
+# A typed -M read means read only, so it drops the exported methods (methods typed with -w still apply).
+[[ -n $METHOD_SET && $METHOD == read ]] || ALLOW_METHODS+=(${ENV_METHODS[@]+"${ENV_METHODS[@]}"})
 [[ -z $PROMPT_SET || -z $PROMPT_FILE_SET ]] || { echo "-p/--prompt and --prompt-file are mutually exclusive" >&2; exit 2; }
 [[ -z $PROMPT_FILE_SET || -n $PROMPT_FILE ]] || { echo "--prompt-file must not be empty" >&2; exit 2; }
 [[ -z $OUT_FILE_SET || -n $OUT_FILE ]] || { echo "--out must not be empty" >&2; exit 2; }
@@ -188,12 +212,12 @@ if [[ ( -n $PROMPT_SET || -n $PROMPT_FILE_SET ) && -n $READ_ONLY ]]; then
   echo "-p/--prompt and --prompt-file are only for live agent sessions; drop them with --read-only" >&2
   exit 2
 fi
-if [[ ( -n $PROMPT_SET || -n $PROMPT_FILE_SET ) && ( -n $NO_TUI || ${PARTEX_NO_TUI:-} == 1 ) ]]; then
+if [[ ( -n $PROMPT_SET || -n $PROMPT_FILE_SET ) && -n $NO_TUI ]]; then
   echo "-p/--prompt and --prompt-file need an agent session; drop them with --no-tui" >&2
   exit 2
 fi
 case $OUT_FILE in ''|/*) ;; *) OUT_FILE=$PWD/$OUT_FILE ;; esac
-if [[ -n $AUTO_MODE && ( -n $NO_TUI || ${PARTEX_NO_TUI:-} == 1 ) ]]; then
+if [[ -n $AUTO_MODE && -n $NO_TUI ]]; then
   echo "--auto and --no-tui are mutually exclusive" >&2
   exit 2
 fi
@@ -258,7 +282,7 @@ PROMPT_ARGS=()
 [[ -z $PROMPT_SET ]] || PROMPT_ARGS=("--prompt=$PROMPT")
 [[ -z $PROMPT_FILE_SET ]] || PROMPT_ARGS=(--prompt-file "$PROMPT_FILE")
 [[ $MAX_REQUESTS =~ ^(0|[1-9][0-9]*)$ ]] || { echo "MAX_REQUESTS must be 0 (unlimited) or a positive integer, got: $MAX_REQUESTS" >&2; exit 2; }
-[[ $REQUEST_LIMIT =~ ^[1-9][0-9]*$ ]] || { echo "REQUEST_LIMIT must be a positive integer, got: $REQUEST_LIMIT" >&2; exit 2; }
+[[ -z $REQUEST_LIMIT_SET || $REQUEST_LIMIT =~ ^[1-9][0-9]*$ ]] || { echo "REQUEST_LIMIT must be a positive integer, got: $REQUEST_LIMIT" >&2; exit 2; }
 [[ -z $THINKING || $THINKING =~ ^(minimal|low|medium|high|xhigh|max)$ ]] || { echo "THINKING must be minimal, low, medium, high, xhigh or max, got: $THINKING" >&2; exit 2; }
 [[ $MAX_RPS =~ ^[1-9][0-9]*$ ]] || { echo "MAX_RPS must be a positive integer, got: $MAX_RPS" >&2; exit 2; }
 case $METHOD in
@@ -467,9 +491,9 @@ fi
 
 if [[ -n $ROUTE || $MODEL == gateway/* || $MODEL != *:* ]] && [[ -z ${PYDANTIC_AI_GATEWAY_API_KEY:-} ]]; then
   # explicit check: bash 3.2 loses ${:?}'s status in the EXIT trap. Only Gateway models need this key.
-  echo 'set PYDANTIC_AI_GATEWAY_API_KEY (or NO_TUI=1 to skip the session)' >&2
+  echo 'set PYDANTIC_AI_GATEWAY_API_KEY (or pass --no-tui to skip the session)' >&2
   exit 1
 fi
 auto_note "opening a partex agent session on $TARGET_URL (db: $DB)"
-uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" --request-limit "$REQUEST_LIMIT" ${THINKING:+--thinking "$THINKING"} ${PLAN_MODE:+--plan} ${AUTO_MODE:+--auto} ${JSON_OUT:+--json} ${OUT_FILE:+--out "$OUT_FILE"} ${ROUTE:+--gateway-route "$ROUTE"} \
+uv run --quiet partex agent "$eng" --authorized --db "$DB" --model "$MODEL" ${REQUEST_LIMIT_SET:+--request-limit "$REQUEST_LIMIT"} ${THINKING:+--thinking "$THINKING"} ${PLAN_MODE:+--plan} ${AUTO_MODE:+--auto} ${JSON_OUT:+--json} ${OUT_FILE:+--out "$OUT_FILE"} ${ROUTE:+--gateway-route "$ROUTE"} \
   ${SEARCH_MODEL:+--search-model "$SEARCH_MODEL"} ${DECISION_MODEL:+--decision-model "$DECISION_MODEL"} ${URLS_FILE:+--urls-file "$URLS_FILE"} ${BUNDLE:+--bundle "$BUNDLE"} ${CLI_RECURSIVE:+--recursive} ${WRITE_ARGS[@]+"${WRITE_ARGS[@]}"} ${RUN_ID:+--from "$RUN_ID"} ${PROMPT_ARGS[@]+"${PROMPT_ARGS[@]}"}
