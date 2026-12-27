@@ -677,6 +677,35 @@ async def test_target_span_records_refusals_and_omits_exception_details(
 
 
 @pytest.mark.parametrize('download', [False, True])
+@pytest.mark.parametrize(
+    ('error', 'message', 'detail'),
+    [
+        (httpx2.ReadTimeout, '', 'ReadTimeout'),
+        (httpx2.ConnectError, 'refused fixture-token-value', 'ConnectError: refused <redacted>'),
+    ],
+)
+async def test_transport_error_names_type_and_scrubs_message(
+    target_server: FixtureServer,
+    tmp_path: Path,
+    download: bool,
+    error: type[httpx2.TransportError],
+    message: str,
+    detail: str,
+) -> None:
+    def fail(request: httpx2.Request) -> httpx2.Response:
+        raise error(message, request=request)
+
+    async with _stub_client(target_server, fail, secrets=('fixture-token-value',)) as client:
+        with pytest.raises(PartexError) as failed:
+            if download:
+                await client.download_asset(_url(target_server), dest_dir=tmp_path)
+            else:
+                await client.request('GET', _url(target_server))
+
+    assert str(failed.value).endswith(f' failed: {detail}')
+
+
+@pytest.mark.parametrize('download', [False, True])
 async def test_target_span_records_pre_send_failures(
     target_server: FixtureServer,
     in_memory_span_exporter: InMemorySpanExporter,

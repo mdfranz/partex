@@ -63,7 +63,7 @@ from .scope_plugin import SCOPE_PLUGIN_FACTORY, SCOPE_PLUGIN_ID, ScopeControl, c
 from .search import WebSearcher, build_search_agent, verify_search_model
 from .status_plugin import STATUS_PLUGIN_FACTORY, STATUS_PLUGIN_ID, StatusControl, current_status
 from .targets_plugin import TARGETS_PLUGIN_FACTORY, TARGETS_PLUGIN_ID, TargetsControl, current_targets
-from .tester import TesterDeps, _session_secrets, build_tester_agent
+from .tester import TesterDeps, _session_secrets, build_tester_agent, format_baseline_summary
 from .tools import ReviewDeps
 from .usage import UsageRecordingModel
 
@@ -296,6 +296,7 @@ async def run_agent(
         )
         console.print('[dim]web search is working[/]')
     initial_pass = from_run is None or checks is not None
+    run_briefing = (validated_prompt is None) if briefing is None else briefing
     async with await RunStore.open(db_path) as store:
         if from_run is not None:
             await store.get_run(from_run)  # unknown run → StoreError(run-not-found) before any socket
@@ -315,6 +316,12 @@ async def run_agent(
             max_writes=max_writes,
             checks=engine.DEFAULT_AGENT_CHECKS if checks is None else checks,
             initial_pass=initial_pass,
+            span_attributes={
+                'auto': False,
+                'plan_mode': plan_mode,
+                'initial_prompt': validated_prompt is not None,
+                'briefing': run_briefing,
+            },
         ) as session:
             seed_plan = None
             surface = ()
@@ -388,10 +395,12 @@ async def run_agent(
                 if from_run is not None and not initial_pass
                 else deps
             )
-            run_briefing = (validated_prompt is None) if briefing is None else briefing
             summary = await brief(recorded, briefing_deps, console, model_settings=safety) if run_briefing else None
             if validated_prompt is None:
                 await _pause_on(summary, console)
+            baseline_summary = (
+                format_baseline_summary(session, await store.findings(session.run_id)) if summary is None else None
+            )
             artifacts = run_artifact_dir(store.path, session.run_id)
             artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
             # The operator-only /scope command is a Pax plugin (slash commands exist only as plugins). A
@@ -410,6 +419,7 @@ async def run_agent(
                 agent = build_tester_agent(
                     recorded,
                     briefing=summary,
+                    baseline_summary=baseline_summary,
                     skills=skills,
                     artifacts_dir=artifacts,
                     web_search_enabled=searcher is not None,

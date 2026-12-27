@@ -1908,6 +1908,7 @@ async def live_session(
     checks: Sequence[str] = (),
     initial_pass: bool = True,
     registry: Mapping[str, Any] | None = None,
+    span_attributes: Mapping[str, Any] | None = None,
 ) -> AsyncGenerator[LiveSession]:
     """Open a new live run, do the deterministic pass, and yield it for operator-directed work.
 
@@ -1955,7 +1956,10 @@ async def live_session(
     await _record_tls_policy(store, run_id, engagement)
     await _record_credential_names(store, run_id, engagement)
     session = LiveSession(run_id=run_id, engagement=engagement, registry=registry, store=store)
-    with bind_session_secrets(session.client.credentials.secrets), run_span(run_id, 'agent'):  # one trace (#347, #413)
+    with (
+        bind_session_secrets(session.client.credentials.secrets),
+        run_span(run_id, 'agent', **(span_attributes or {})),
+    ):  # one trace (#347, #413)
         try:
             if initial_pass:
                 await session.request('GET', engagement.target.base_url)
