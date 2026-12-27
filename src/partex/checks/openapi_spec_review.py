@@ -25,13 +25,10 @@ findings.
 """
 
 import ipaddress
-import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 from urllib.parse import urlsplit
-
-import yaml
 
 from ..models import (
     ConfigEvidence,
@@ -42,15 +39,21 @@ from ..models import (
     Severity,
     get_header,
 )
+from ..openapi_helpers import (
+    deref_local,
+    expand_server_url,
+    json_pointer,
+    normalize_name,
+    origin_http_for_spec,
+    parse_openapi_mapping,
+)
 from ..openapi_resolver import (
     HTTP_METHODS,
-    MAX_OPENAPI_NODES,
     MAX_SCHEMA_DEPTH,
     ResolvedSchema,
     is_high_signal_secret_field,
     is_sensitive_field,
     load_openapi_contract,
-    resolve_local_pointer,
 )
 
 CHECK_ID = 'openapi-spec-review'
@@ -63,10 +66,6 @@ CHECK_DESCRIPTION = (
 )
 
 _STATE_CHANGING_METHODS = frozenset({'post', 'put', 'patch', 'delete'})
-_OAS_VERSION_RE = re.compile(r'^3\.(?:0|1)(?:\.\d+.*)?$')
-_TEMPLATE_TOKEN_RE = re.compile(r'\{([^{}/]+)\}')
-_CAMEL_BOUNDARY_RE = re.compile(r'(?<=[a-z0-9])(?=[A-Z])')
-_NON_ALNUM_RE = re.compile(r'[^A-Za-z0-9]+')
 
 _INTERNAL_TLDS = frozenset({'internal', 'local', 'localhost', 'corp', 'lan', 'intranet', 'home', 'arpa'})
 _NON_PROD_LABELS = frozenset(
@@ -106,114 +105,16 @@ _SSRF_REDIRECT_NAMES = frozenset(
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
-def _escape_pointer_token(token: str) -> str:
-    return token.replace('~', '~0').replace('/', '~1')
-
-
-def _json_pointer(*tokens: str | int) -> str:
-    return '#/' + '/'.join(_escape_pointer_token(str(tok)) for tok in tokens)
-
-
-def _normalize_name(name: str) -> tuple[list[str], str]:
-    parts: list[str] = []
-    for chunk in _CAMEL_BOUNDARY_RE.split(name):
-        parts.extend(_NON_ALNUM_RE.split(chunk))
-    tokens = [part.lower() for part in parts if part]
-    return tokens, '_'.join(tokens)
-
-
 def _is_credential_query_param(name: str) -> bool:
     if is_sensitive_field(name):
         return True
-    tokens, normalized = _normalize_name(name)
+    tokens, normalized = normalize_name(name)
     return normalized in _CREDENTIAL_QUERY_EXTRA or any(tok in {'jwt', 'credential', 'credentials'} for tok in tokens)
 
 
 def _is_ssrf_or_redirect_param(name: str) -> bool:
-    _, normalized = _normalize_name(name)
+    _, normalized = normalize_name(name)
     return normalized in _SSRF_REDIRECT_NAMES
-
-
-def _parse_openapi_mapping(content: str) -> dict[str, Any] | None:
-    stripped = content.lstrip()
-    if not stripped:
-        return None
-    parsed: Any
-    if stripped.startswith('{'):
-        try:
-            parsed = json.loads(content)
-        except json.JSONDecodeError:
-            try:
-                parsed = yaml.safe_load(content)
-            except yaml.YAMLError:
-                return None
-    else:
-        try:
-            parsed = yaml.safe_load(content)
-        except yaml.YAMLError:
-            return None
-    if not isinstance(parsed, dict):
-        return None
-    # Node budget guard (mirrors openapi_resolver._check_node_budget).
-    count = 0
-    stack: list[tuple[Any, int]] = [(parsed, 0)]
-    while stack:
-        current, depth = stack.pop()
-        count += 1
-        if count > MAX_OPENAPI_NODES or depth > MAX_SCHEMA_DEPTH:
-            return None
-        if isinstance(current, dict):
-            for val in cast(dict[Any, Any], current).values():
-                stack.append((val, depth + 1))
-        elif isinstance(current, list):
-            for item in cast(list[Any], current):
-                stack.append((item, depth + 1))
-    doc = cast(dict[str, Any], parsed)
-    raw_version = doc.get('openapi')
-    if not isinstance(raw_version, str) or not _OAS_VERSION_RE.match(raw_version.strip()):
-        return None
-    if not isinstance(doc.get('paths'), dict):
-        return None
-    return doc
-
-
-def _deref_local(raw: Any, doc: Mapping[str, Any], seen: frozenset[str] = frozenset()) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    obj = cast(dict[str, Any], raw)
-    ref = obj.get('$ref')
-    if not isinstance(ref, str):
-        return obj
-    if ref in seen:
-        return {k: v for k, v in obj.items() if k != '$ref'}
-    target, err = resolve_local_pointer(doc, ref)
-    if err is not None or not isinstance(target, dict):
-        return None
-    resolved = _deref_local(target, doc, seen | {ref})
-    if resolved is None:
-        return None
-    siblings = {k: v for k, v in obj.items() if k != '$ref'}
-    return {**resolved, **siblings}
-
-
-def _expand_server_url(server_obj: Mapping[str, Any]) -> str | None:
-    url = server_obj.get('url')
-    if not isinstance(url, str) or not url.strip():
-        return None
-    variables = server_obj.get('variables')
-    if isinstance(variables, dict):
-        var_map = cast(dict[str, Any], variables)
-
-        def _sub(match: re.Match[str]) -> str:
-            entry = var_map.get(match.group(1))
-            if isinstance(entry, dict):
-                default = cast(dict[str, Any], entry).get('default')
-                if isinstance(default, str):
-                    return default
-            return match.group(0)
-
-        url = _TEMPLATE_TOKEN_RE.sub(_sub, url)
-    return url.strip()
 
 
 def _classify_non_prod_host(host: str) -> str | None:
@@ -277,20 +178,6 @@ def _collect_sensitive_schema_props(
         _collect_sensitive_schema_props(branch, prefix, out, seen=next_seen, depth=depth + 1)
 
 
-def _origin_http_for_spec(
-    spec_ev: ConfigEvidence, http_by_id: Mapping[str, HttpEvidence]
-) -> tuple[HttpEvidence | None, str | None]:
-    """Return ``(origin_http, clean_url)`` when *spec_ev* was derived from a live 2xx capture (#155)."""
-    source = spec_ev.source
-    if not source.startswith('derived:'):
-        return None, None
-    rest = source.removeprefix('derived:')
-    origin_id, sep, url = rest.partition(':')
-    if not sep or not origin_id:
-        return None, None
-    return http_by_id.get(origin_id), url or None
-
-
 def _is_unauthenticated_request(http_ev: HttpEvidence) -> bool:
     headers = http_ev.http.request.headers
     return get_header(headers, 'Authorization') is None and get_header(headers, 'Cookie') is None
@@ -311,11 +198,11 @@ def _review_spec(
     spec_ev: ConfigEvidence,
     http_by_id: Mapping[str, HttpEvidence],
 ) -> tuple[list[FindingDraft], list[CoverageEntry]]:
-    doc = _parse_openapi_mapping(spec_ev.config.content)
+    doc = parse_openapi_mapping(spec_ev.config.content, require_contract=True)
     if doc is None:
         return [], []
 
-    origin_http, clean_url = _origin_http_for_spec(spec_ev, http_by_id)
+    origin_http, clean_url = origin_http_for_spec(spec_ev, http_by_id)
     spec_label = _spec_subject_key(spec_ev, clean_url)
     drafts: list[FindingDraft] = []
     coverage_entries: list[CoverageEntry] = []
@@ -334,13 +221,13 @@ def _review_spec(
         for idx, entry in enumerate(cast(list[Any], raw_servers)):
             if not isinstance(entry, dict):
                 continue
-            expanded = _expand_server_url(cast(dict[str, Any], entry))
+            expanded = expand_server_url(entry)
             if not expanded:
                 continue
             host = urlsplit(expanded).hostname or ''
             kind = _classify_non_prod_host(host)
             if kind is not None:
-                server_hits.append((_json_pointer(*pointer_prefix, idx, 'url'), kind))
+                server_hits.append((json_pointer(*pointer_prefix, idx, 'url'), kind))
 
     def _inspect_params(
         raw_params: Any,
@@ -350,14 +237,14 @@ def _review_spec(
         if not isinstance(raw_params, list):
             return
         for idx, raw_param in enumerate(cast(list[Any], raw_params)):
-            param = _deref_local(raw_param, doc)
+            param = deref_local(raw_param, doc)
             if param is None:
                 continue
             name = param.get('name')
             loc = param.get('in')
             if not isinstance(name, str) or not name or not isinstance(loc, str):
                 continue
-            ptr = _json_pointer(*pointer_prefix, idx)
+            ptr = json_pointer(*pointer_prefix, idx)
             if loc.lower() == 'query' and _is_credential_query_param(name):
                 cred_query_hits.append((ptr, name))
             if loc.lower() in {'query', 'path', 'header'} and _is_ssrf_or_redirect_param(name):
@@ -368,7 +255,7 @@ def _review_spec(
     for raw_tpl, raw_item in sorted(raw_paths.items(), key=lambda kv: str(kv[0])):
         if not isinstance(raw_tpl, str) or not raw_tpl.startswith('/'):
             continue
-        path_item = _deref_local(raw_item, doc)
+        path_item = deref_local(raw_item, doc)
         if path_item is None:
             continue
         _inspect_servers(path_item.get('servers'), ('paths', raw_tpl, 'servers'))
@@ -425,10 +312,10 @@ def _review_spec(
         for scheme_name, raw_scheme in sorted(cast(dict[Any, Any], raw_schemes).items(), key=lambda kv: str(kv[0])):
             if not isinstance(scheme_name, str):
                 continue
-            scheme = _deref_local(raw_scheme, doc)
+            scheme = deref_local(raw_scheme, doc)
             if scheme is None:
                 continue
-            ptr = _json_pointer('components', 'securitySchemes', scheme_name)
+            ptr = json_pointer('components', 'securitySchemes', scheme_name)
             stype = str(scheme.get('type', '')).lower()
             if stype == 'http' and str(scheme.get('scheme', '')).lower() == 'basic':
                 weak_schemes.append((ptr, 'HTTP Basic authentication'))
@@ -443,14 +330,14 @@ def _review_spec(
                     for url_key in ('authorizationUrl', 'tokenUrl', 'refreshUrl'):
                         val = flow.get(url_key)
                         if isinstance(val, str) and val.strip().lower().startswith('http://'):
-                            flow_ptr = _json_pointer(
+                            flow_ptr = json_pointer(
                                 'components', 'securitySchemes', scheme_name, 'flows', str(flow_name), url_key
                             )
                             weak_schemes.append((flow_ptr, f'OAuth2 {url_key} uses cleartext http://'))
             elif stype == 'openidconnect':
                 oidc_url = scheme.get('openIdConnectUrl')
                 if isinstance(oidc_url, str) and oidc_url.strip().lower().startswith('http://'):
-                    oidc_ptr = _json_pointer('components', 'securitySchemes', scheme_name, 'openIdConnectUrl')
+                    oidc_ptr = json_pointer('components', 'securitySchemes', scheme_name, 'openIdConnectUrl')
                     weak_schemes.append((oidc_ptr, 'OpenID Connect discovery URL uses cleartext http://'))
 
     if weak_schemes:

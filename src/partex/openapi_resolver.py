@@ -256,7 +256,7 @@ def is_high_signal_secret_field(name: str) -> bool:
 # ── Loading and YAML/JSON safety ─────────────────────────────────────────────
 
 
-def _check_node_budget(root: Any) -> bool:
+def within_openapi_node_budget(root: Any) -> bool:
     """Return ``True`` if *root* stays within node-count and nesting caps (guards YAML alias expansion)."""
     count = 0
     stack: list[tuple[Any, int]] = [(root, 0)]
@@ -296,7 +296,7 @@ def _parse_document(content: str) -> tuple[dict[str, Any] | None, str | None]:
             return None, f'invalid OpenAPI YAML: {exc}'
     if not isinstance(parsed, dict):
         return None, 'OpenAPI root must be a mapping'
-    if not _check_node_budget(parsed):
+    if not within_openapi_node_budget(parsed):
         return None, f'OpenAPI document exceeds complexity cap ({MAX_OPENAPI_NODES} nodes)'
     return cast(dict[str, Any], parsed), None
 

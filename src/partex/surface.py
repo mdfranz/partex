@@ -14,14 +14,11 @@ against the run's :class:`~partex.models.CoverageEntry` rows so agents can filte
 ``needs_follow_up`` routes (``uncovered_only=True``).
 """
 
-import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 from urllib.parse import parse_qsl, urlsplit
-
-import yaml
 
 from .checks.api_inventory import collapse_path_ids
 from .ids import sha256_hex
@@ -35,6 +32,7 @@ from .models import (
     scrub_secrets,
     scrub_url,
 )
+from .openapi_helpers import deref_local, expand_server_url, parse_openapi_mapping
 from .openapi_resolver import (
     HTTP_METHODS,
     DeclaredOperation,
@@ -42,7 +40,6 @@ from .openapi_resolver import (
     load_openapi_contract,
     match_operation,
     normalize_request_path,
-    resolve_local_pointer,
 )
 from .probes import (
     SURFACE_CATEGORIES,
@@ -274,83 +271,24 @@ class _RouteBuilder:
 # ── OpenAPI contract provenance and scoping ──────────────────────────────────
 
 
-def _expand_server_url(server_raw: Any) -> str:
-    if not isinstance(server_raw, dict):
-        return ''
-    srv = cast(dict[str, Any], server_raw)
-    url = srv.get('url')
-    if not isinstance(url, str) or not url.strip():
-        return ''
-    variables = srv.get('variables')
-    if isinstance(variables, dict):
-        var_map = cast(dict[str, Any], variables)
-
-        def _sub_var(match: re.Match[str]) -> str:
-            entry = var_map.get(match.group(1))
-            if isinstance(entry, dict):
-                default = cast(dict[str, Any], entry).get('default')
-                if isinstance(default, str):
-                    return default
-            return match.group(0)
-
-        url = _TEMPLATE_TOKEN_RE.sub(_sub_var, url)
-    return url.strip()
-
-
-def _deref_local(raw: Any, doc: Mapping[str, Any], seen: frozenset[str] = frozenset()) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    obj = cast(dict[str, Any], raw)
-    ref = obj.get('$ref')
-    if not isinstance(ref, str):
-        return obj
-    if ref in seen:
-        return {k: v for k, v in obj.items() if k != '$ref'}
-    target, err = resolve_local_pointer(doc, ref)
-    if err is not None or not isinstance(target, dict):
-        return None
-    resolved = _deref_local(target, doc, seen | {ref})
-    if resolved is None:
-        return None
-    siblings = {k: v for k, v in obj.items() if k != '$ref'}
-    return {**resolved, **siblings}
-
-
 def _extract_server_origins(content: str) -> list[_Origin]:
-    stripped = content.lstrip()
-    if not stripped:
+    doc = parse_openapi_mapping(content, require_contract=False)
+    if doc is None:
         return []
-    parsed: Any
-    if stripped.startswith('{'):
-        try:
-            parsed = json.loads(content)
-        except json.JSONDecodeError:
-            try:
-                parsed = yaml.safe_load(content)
-            except yaml.YAMLError:
-                return []
-    else:
-        try:
-            parsed = yaml.safe_load(content)
-        except yaml.YAMLError:
-            return []
-    if not isinstance(parsed, dict):
-        return []
-    doc = cast(dict[str, Any], parsed)
     origins: list[_Origin] = []
 
     def _collect(raw_servers: Any) -> None:
         if not isinstance(raw_servers, list):
             return
         for entry in cast(list[Any], raw_servers):
-            if (expanded := _expand_server_url(entry)) and (origin := _parse_origin(expanded)) is not None:
+            if (expanded := expand_server_url(entry)) and (origin := _parse_origin(expanded)) is not None:
                 _append_unique(origins, origin)
 
     _collect(doc.get('servers'))
     raw_paths = doc.get('paths')
     if isinstance(raw_paths, dict):
         for raw_item in cast(dict[Any, Any], raw_paths).values():
-            path_item = _deref_local(raw_item, doc)
+            path_item = deref_local(raw_item, doc)
             if path_item is None:
                 continue
             _collect(path_item.get('servers'))
