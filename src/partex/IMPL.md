@@ -34,6 +34,7 @@ See [ARCHITECTURE.md](../../ARCHITECTURE.md) for the system map and boundaries, 
 | | [`report.py`](report.py) | Cross-run reporting rollup for `partex report` |
 | | [`targets.py`](targets.py) | Deterministic cross-run target discovery rollup |
 | | [`status.py`](status.py) | Deterministic run `/status` and `/journey` methodology rollup |
+| | [`display.py`](display.py) | Display helpers shared by the `/status` and `/targets` rollups |
 | **Local runtime & telemetry** | [`paths.py`](paths.py) | Default state directory, DB, artifact, and report path resolution |
 | | [`telemetry.py`](telemetry.py) | Default `0600` local JSONL span log and opt-in Logfire export |
 | | [`models_config.py`](models_config.py) | Model resolution for analyst, search, and decision roles plus Gemini safety settings |
