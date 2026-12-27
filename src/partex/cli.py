@@ -24,6 +24,7 @@ from typing import Any
 import anyio
 
 from . import engine
+from .defaults import DEFAULT_REQUEST_LIMIT
 from .engagement import credential_posture_advisory, load_engagement
 from .engine import CheckSelectionError
 from .errors import PartexError, ValidationFailed
@@ -76,8 +77,8 @@ ALLOW_METHOD_HELP = (
 MAX_WRITES_HELP = 'budget of state-changing requests for this run (ceiling 1000); overrides max_write_requests'
 
 REQUEST_LIMIT_HELP = (
-    'most model turns one prompt may take before the turn stops (default {default}); a long investigation that '
-    'chains many tool calls may need more'
+    f'most model turns one prompt may take before the turn stops (default {DEFAULT_REQUEST_LIMIT}); a long '
+    'investigation that chains many tool calls may need more'
 )
 
 EXIT_OK = 0
@@ -181,12 +182,6 @@ async def _write_export(store: RunStore, run_id: str, out: str | None) -> None:
 
 
 THINKING_LEVELS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')
-
-
-def _request_limit_help() -> str:
-    from .agent_adapter import DEFAULT_REQUEST_LIMIT
-
-    return REQUEST_LIMIT_HELP.format(default=DEFAULT_REQUEST_LIMIT)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -388,7 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
         '--no-briefing', action='store_true', help='open the chat without the opening model summary of the run'
     )
     chat.add_argument('--skill-dir', **SKILL_DIR_ARGS)
-    chat.add_argument('--request-limit', type=_positive_int, default=None, metavar='N', help=_request_limit_help())
+    chat.add_argument('--request-limit', type=_positive_int, default=None, metavar='N', help=REQUEST_LIMIT_HELP)
     chat.set_defaults(handler=_cmd_chat)
 
     agent = subparsers.add_parser(
@@ -470,7 +465,7 @@ def build_parser() -> argparse.ArgumentParser:
         help='UTF-8 file containing the initial prompt to auto-submit as turn 1 '
         '(CLI-only; mutually exclusive with -p/--prompt)',
     )
-    agent.add_argument('--request-limit', type=_positive_int, default=None, metavar='N', help=_request_limit_help())
+    agent.add_argument('--request-limit', type=_positive_int, default=None, metavar='N', help=REQUEST_LIMIT_HELP)
     agent.add_argument(
         '--thinking',
         choices=THINKING_LEVELS,
