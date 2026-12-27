@@ -32,6 +32,7 @@ from .paths import mkdir_private, state_dir
 
 if TYPE_CHECKING:
     from logfire import ScrubMatch
+    from logfire.types import StringValue
 
 LOG_FILE_ENV = 'PARTEX_LOG_FILE'
 LOGFIRE_ENV = 'PARTEX_LOGFIRE'
@@ -282,6 +283,27 @@ def scrub_target_path(path: str) -> str:
     return '/'.join(segments)
 
 
+def transform_target_path(value: StringValue) -> str:
+    """Unconditionally apply :func:`scrub_target_path` to ``target_path`` on remote Logfire spans (#496).
+
+    Logfire's ``ScrubbingOptions(callback=...)`` only runs when a scrubber keyword regex matches, so a
+    keyword-free path carrying an unregistered runtime token (e.g. ``/api/verify/eyJhbGciOi...``) would
+    otherwise export verbatim. ``transform_string`` runs before pattern matching on both
+    ``('message', 'target_path')`` (rendering remote ``logfire.msg``) and ``('attributes', 'target_path')``,
+    while :class:`LocalJsonlSpanProcessor` runs upstream and re-renders local ``logfire.msg`` from the
+    un-scrubbed ``target_path`` (#415).
+    """
+    path = value.path
+    if (
+        len(path) == 2
+        and path[0] in {'attributes', 'message'}
+        and path[1] == 'target_path'
+        and value.value.startswith('/')
+    ):
+        return scrub_target_path(value.value)
+    return value.value
+
+
 def keep_target_path(match: ScrubMatch) -> Any:
     """Relax Logfire's keyword scrubber for a few uniquely named partex attributes only (#269, #345).
 
@@ -336,8 +358,9 @@ def configure_telemetry(
     Remote export (*remote* and any test *remote_processors*) sits downstream of Logfire's global scrubber:
     with *content*, :data:`CONTENT_ATTRIBUTES` skip the default keyword scrubber; without it,
     :data:`ANTHROPIC_CONTENT_ENV` is removed from this process (call before building any model). Remote
-    ``target_path`` keeps its route words, ``target_query_keys`` its names, and ``search_query`` its text in
-    all modes (:func:`keep_target_path`, #269, #345).
+    ``target_path`` (and its ``logfire.msg``) passes through :func:`scrub_target_path` unconditionally via
+    :func:`transform_target_path` (#496), while ``target_query_keys`` keeps its names and ``search_query``
+    keeps its text in all modes (:func:`keep_target_path`, #269, #345).
 
     Never ``instrument_httpx()``: the target client carries engagement credentials.
     """
@@ -355,7 +378,10 @@ def configure_telemetry(
         send_to_logfire='if-token-present' if remote else False,
         console=False,
         additional_span_processors=processors,
-        scrubbing=logfire.ScrubbingOptions(callback=keep_content if content else keep_target_path),
+        scrubbing=logfire.ScrubbingOptions(
+            callback=keep_content if content else keep_target_path,
+            transform_string=transform_target_path,
+        ),
     )
     if exporter is not None:
         active = instance if instance is not None else logfire.DEFAULT_LOGFIRE_INSTANCE
