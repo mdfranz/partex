@@ -233,7 +233,6 @@ class SubBudget:
         *,
         max_requests: int,
         pool: BudgetPool = 'subagent',
-        reserve_ratio: float = 0.10,
         task_id: str | None = None,
         subagent: str | None = None,
     ) -> None:
@@ -241,15 +240,18 @@ class SubBudget:
             raise ValueError('sub-budget max_requests must be 0 or more')
         if pool not in ('subagent', 'verification_reserve'):
             raise ValueError(f'unknown budget pool {pool!r}')
-        _validate_reserve_ratio(reserve_ratio)
         self._parent = parent
         self.max_requests = max_requests
         self.pool: BudgetPool = pool
-        self.reserve_ratio = reserve_ratio
         self.task_id = task_id
         self.subagent = subagent
         self._reserved = 0
         self._sent = 0
+
+    @property
+    def reserve_ratio(self) -> float:
+        """Read-only reserve fraction inherited from the parent :class:`RequestBudget` (#483)."""
+        return self._parent.reserve_ratio
 
     @property
     def requests_reserved(self) -> int:
@@ -269,12 +271,12 @@ class SubBudget:
     @property
     def pool_ceiling(self) -> int | None:
         """Current effective ceiling of this slice's assigned pool, or ``None`` when unlimited."""
-        return self._parent.pool_ceiling(self.pool, reserve_ratio=self.reserve_ratio)
+        return self._parent.pool_ceiling(self.pool)
 
     @property
     def pool_remaining(self) -> int | None:
         """Current remaining slots in this slice's assigned pool, or ``None`` when unlimited."""
-        return self._parent.pool_remaining(self.pool, reserve_ratio=self.reserve_ratio)
+        return self._parent.pool_remaining(self.pool)
 
     def _label(self) -> str:
         if self.subagent and self.task_id:
@@ -293,9 +295,18 @@ class RequestBudget:
     response lands.
     """
 
-    def __init__(self, max_requests: int, max_rps: int, max_write_requests: int = 0) -> None:
+    def __init__(
+        self,
+        max_requests: int,
+        max_rps: int,
+        max_write_requests: int = 0,
+        *,
+        reserve_ratio: float = 0.10,
+    ) -> None:
+        _validate_reserve_ratio(reserve_ratio)
         self.max_requests = max_requests
         self.max_write_requests = max_write_requests
+        self._reserve_ratio = float(reserve_ratio)
         self._remaining: int | None = max_requests or None  # None: unlimited (``max_requests == 0``)
         self._writes_remaining = max_write_requests
         self._writes_sent = 0
@@ -309,6 +320,11 @@ class RequestBudget:
         self._sent = 0
         self._lock = anyio.Lock()
         self._bucket = TokenBucket(float(max_rps))
+
+    @property
+    def reserve_ratio(self) -> float:
+        """Fixed fraction of ``max_requests`` reserved for ``verification_reserve`` across all handles (#483)."""
+        return self._reserve_ratio
 
     @property
     def requests_spent(self) -> int:
@@ -350,38 +366,34 @@ class RequestBudget:
         *,
         max_requests: int,
         pool: BudgetPool = 'subagent',
-        reserve_ratio: float = 0.10,
         task_id: str | None = None,
         subagent: str | None = None,
     ) -> SubBudget:
-        """Create a task-scoped :class:`SubBudget` bound to *pool* on this budget (#443)."""
+        """Create a task-scoped :class:`SubBudget` bound to *pool* on this budget (#443, #483)."""
         return SubBudget(
             self,
             max_requests=max_requests,
             pool=pool,
-            reserve_ratio=reserve_ratio,
             task_id=task_id,
             subagent=subagent,
         )
 
-    def pool_ceiling(self, pool: BudgetPool, *, reserve_ratio: float = 0.10) -> int | None:
+    def pool_ceiling(self, pool: BudgetPool) -> int | None:
         """Return the effective ceiling for *pool* at the current ``max_requests``, or ``None`` when unlimited."""
         if pool not in ('subagent', 'verification_reserve'):
             raise ValueError(f'unknown budget pool {pool!r}')
-        _validate_reserve_ratio(reserve_ratio)
         if self.max_requests == 0:
             return None
-        sub_cap = subagent_pool_ceiling(self.max_requests, reserve_ratio)
+        sub_cap = subagent_pool_ceiling(self.max_requests, self._reserve_ratio)
         return sub_cap if pool == 'subagent' else self.max_requests - sub_cap
 
-    def pool_remaining(self, pool: BudgetPool, *, reserve_ratio: float = 0.10) -> int | None:
+    def pool_remaining(self, pool: BudgetPool) -> int | None:
         """Return remaining slots available to *pool* at the current ``max_requests``, or ``None`` when unlimited."""
         if pool not in ('subagent', 'verification_reserve'):
             raise ValueError(f'unknown budget pool {pool!r}')
-        _validate_reserve_ratio(reserve_ratio)
         if self.max_requests == 0:
             return None
-        sub_cap = subagent_pool_ceiling(self.max_requests, reserve_ratio)
+        sub_cap = subagent_pool_ceiling(self.max_requests, self._reserve_ratio)
         overall_rem = max(0, self.max_requests - self._reserved)
         if pool == 'subagent':
             non_reserve_used = self._reserved - self._verification_reserve_reserved
@@ -460,18 +472,18 @@ class RequestBudget:
                 rule_code='budget-exhausted',
             )
         if subbudget is not None and kind == 'subagent':
-            sub_cap = subagent_pool_ceiling(self.max_requests, subbudget.reserve_ratio)
+            sub_cap = subagent_pool_ceiling(self.max_requests, self._reserve_ratio)
             res_cap = self.max_requests - sub_cap
-            pct = round((1.0 - subbudget.reserve_ratio) * 100)
+            pct = round((1.0 - self._reserve_ratio) * 100)
             return BudgetExhausted(
                 f'subagent pool ({pct}% ceiling: {sub_cap} of {self.max_requests} max_requests) exhausted; '
                 f'{res_cap} reserved for verification_reserve',
                 rule_code='budget-exhausted',
             )
         if subbudget is not None and kind == 'verification_reserve':
-            sub_cap = subagent_pool_ceiling(self.max_requests, subbudget.reserve_ratio)
+            sub_cap = subagent_pool_ceiling(self.max_requests, self._reserve_ratio)
             res_cap = self.max_requests - sub_cap
-            pct = round(subbudget.reserve_ratio * 100)
+            pct = round(self._reserve_ratio * 100)
             return BudgetExhausted(
                 f'verification_reserve pool ({pct}% reserve: {res_cap} of {self.max_requests} max_requests) '
                 f'exhausted; {self._verification_reserve_reserved} reserve slots used',
@@ -495,7 +507,7 @@ class RequestBudget:
             if subbudget._reserved >= subbudget.max_requests:
                 raise self._raise_pool_or_budget_exhausted(subbudget, kind='task')
             if self.max_requests > 0:
-                sub_cap = subagent_pool_ceiling(self.max_requests, subbudget.reserve_ratio)
+                sub_cap = subagent_pool_ceiling(self.max_requests, self._reserve_ratio)
                 res_cap = self.max_requests - sub_cap
                 if subbudget.pool == 'subagent':
                     non_reserve_used = self._reserved - self._verification_reserve_reserved
@@ -515,7 +527,7 @@ class RequestBudget:
         """Re-check ceilings after rate-limiter sleep in case live ``/budget`` or ``/method`` lowered them."""
         if self.max_requests > 0:
             if subbudget is not None:
-                sub_cap = subagent_pool_ceiling(self.max_requests, subbudget.reserve_ratio)
+                sub_cap = subagent_pool_ceiling(self.max_requests, self._reserve_ratio)
                 res_cap = self.max_requests - sub_cap
                 if subbudget.pool == 'subagent':
                     non_reserve_passed = self._passed_bucket - self._verification_reserve_passed_bucket
