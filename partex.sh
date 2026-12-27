@@ -69,15 +69,15 @@
 #                            write = also POST, PUT, PATCH; delete = write plus DELETE. write/delete need a budget:
 #                            --max-writes, default 10 here. Each write still waits for your approval; --no-tui denies them
 #   -w, --allow-method M     also authorize one state-changing method (POST, PUT, PATCH, DELETE); repeatable
-#                            [PARTEX_ALLOW_METHODS, space-separated]. Needs --max-writes (or --method)
+#                            [PARTEX_ALLOW_METHODS, whitespace-separated]. Needs --max-writes (or --method)
 #   -W, --max-writes N       budget of state-changing requests [PARTEX_MAX_WRITES, ceiling 1000]
 #   -L, --request-limit N    most model turns one prompt may take before it stops and waits for you
 #                            [PARTEX_REQUEST_LIMIT, default: partex agent's, 200]; raise it for a long investigation
 #   -T, --thinking LEVEL     reasoning effort of the tester model: minimal|low|medium|high|xhigh|max
 #                            [PARTEX_THINKING, default: the provider's]; lower is faster and cheaper
 #       --plan               start chat in Plan Mode [PARTEX_PLAN=1]. Initial target requests and any search
-#                            provider check still run before chat opens. A typed --read-only or --no-tui
-#                            ignores PARTEX_PLAN.
+#                            provider check still run before chat opens. Read-only and no-TUI modes ignore
+#                            PARTEX_PLAN, whether set by flag or variable.
 #       --no-plan            override PARTEX_PLAN=1
 #   -p, --prompt TEXT        initial prompt to auto-submit as turn 1 when Pax opens (CLI-only; no env var;
 #                            skips the opening briefing by default; composes with --plan)
@@ -134,8 +134,7 @@ READ_ONLY=$(env_bool PARTEX_READ_ONLY)
 RESUME=$READ_ONLY
 MAX_REQUESTS_SET=${PARTEX_MAX_REQUESTS:+1} MAX_RPS_SET=${PARTEX_MAX_RPS:+1}  # --resume: override the stored budget/rate
 NO_TUI=$(env_bool PARTEX_NO_TUI)
-AUTO_MODE=
-[[ ${PARTEX_AUTO:-} == 1 ]] && AUTO_MODE=1
+AUTO_MODE=$(env_bool PARTEX_AUTO)
 OUT_FILE=
 OUT_FILE_SET=
 JSON_OUT=

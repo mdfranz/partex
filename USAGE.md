@@ -281,7 +281,7 @@ uv run partex nmap sweep.xml sv.xml --out targets.txt
 | Remote Logfire | `--logfire` / `PARTEX_LOGFIRE=1` | `--logfire` | Opt-in remote span export (requires `LOGFIRE_TOKEN`); off by default |
 | Remote span content | `--logfire-content` / `PARTEX_LOGFIRE_CONTENT=1` | `--logfire-content` | Bypasses the default keyword scrubber for selected remote model and tool fields. Local JSONL redaction is independent. Use only for non-sensitive data. |
 
-The wrapper's on/off variables (`PARTEX_PLAN`, `PARTEX_INSECURE`, `PARTEX_RECURSIVE`, `PARTEX_NO_TUI`, `PARTEX_READ_ONLY`) take `1` (on), or `0` or empty (off); anything else is refused. `PARTEX_RUN_ID` supplies the run for `--from`, `--resume` and `--read-only`. The former `RUN_ID` is ignored, and the wrapper refuses to start while the former `CHAT_ONLY` or `NO_TUI` is set. A typed `-M read` drops `PARTEX_ALLOW_METHODS`.
+The wrapper's on/off variables (`PARTEX_PLAN`, `PARTEX_INSECURE`, `PARTEX_RECURSIVE`, `PARTEX_NO_TUI`, `PARTEX_READ_ONLY`, `PARTEX_AUTO`) take `1` (on), or `0` or empty (off); anything else is refused. `PARTEX_RUN_ID` supplies the run for `--from`, `--resume` and `--read-only`. The former `RUN_ID` is ignored, and the wrapper refuses to start while the former `CHAT_ONLY` or `NO_TUI` is set to anything but `0` or empty. A typed `-M read` drops `PARTEX_ALLOW_METHODS`.
 
 ## Interactive operator commands & agent tools
 

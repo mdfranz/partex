@@ -415,10 +415,10 @@ def test_partex_sh_auto_flags_and_no_tui_unchanged(tmp_path: Path) -> None:
     assert 'opening a partex agent session' in proc.stderr
     assert 'opening a partex agent session' not in proc.stdout
 
-    # PARTEX_AUTO=1 works; PARTEX_AUTO=0, true, and unprefixed AUTO=1 do not.
+    # PARTEX_AUTO=1 works; PARTEX_AUTO=0 and unprefixed AUTO=1 do not (other values are refused, #491).
     proc, calls = _run_wrapper(tmp_path, '-a', 'test auth', 'http://127.0.0.1:9/', env={'PARTEX_AUTO': '1'})
     assert proc.returncode == 0 and '--auto' in calls[-1]
-    for env in [{'PARTEX_AUTO': '0'}, {'PARTEX_AUTO': 'true'}, {'AUTO': '1'}]:
+    for env in [{'PARTEX_AUTO': '0'}, {'AUTO': '1'}]:
         proc, calls = _run_wrapper(tmp_path, '-a', 'test auth', 'http://127.0.0.1:9/', env=env)
         assert proc.returncode == 0 and '--auto' not in calls[-1]
 

@@ -702,16 +702,16 @@ def _agent_call(log: str) -> str:
 
 @pytest.mark.parametrize('value', ['0', ''])
 def test_boolean_variables_set_to_off_stay_off(tmp_path: Path, value: str) -> None:
-    names = ('PARTEX_PLAN', 'PARTEX_INSECURE', 'PARTEX_RECURSIVE', 'PARTEX_NO_TUI', 'PARTEX_READ_ONLY')
+    names = ('PARTEX_PLAN', 'PARTEX_INSECURE', 'PARTEX_RECURSIVE', 'PARTEX_NO_TUI', 'PARTEX_READ_ONLY', 'PARTEX_AUTO')
     result, log = _seed_session(tmp_path, 'http://127.0.0.1:9/', env=dict.fromkeys(names, value))
     assert result.returncode == 0, result.stderr
     call = _agent_call(log)
-    assert '--plan' not in call and '--recursive' not in call
+    assert '--plan' not in call and '--recursive' not in call and '--auto' not in call
     assert '"verify": false' not in log
 
 
 @pytest.mark.parametrize(
-    'name', ['PARTEX_PLAN', 'PARTEX_INSECURE', 'PARTEX_RECURSIVE', 'PARTEX_NO_TUI', 'PARTEX_READ_ONLY']
+    'name', ['PARTEX_PLAN', 'PARTEX_INSECURE', 'PARTEX_RECURSIVE', 'PARTEX_NO_TUI', 'PARTEX_READ_ONLY', 'PARTEX_AUTO']
 )
 def test_boolean_variables_refuse_other_values(tmp_path: Path, name: str) -> None:
     result, log = _seed_session(tmp_path, 'http://127.0.0.1:9/', env={name: 'false'})
