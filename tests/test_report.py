@@ -127,6 +127,24 @@ def test_build_report_aggregates_everything() -> None:
     assert (rc['calls'], rc['refused'], rc['errored']) == (1, 0, 1)
 
 
+@pytest.mark.parametrize(
+    ('result', 'refused', 'errored'),
+    [
+        ({'sent': 24, 'refused': 0, 'errored': 0}, 0, 0),
+        ({'sent': 21, 'refused': 3, 'errored': 0}, 1, 0),
+        ({'sent': 22, 'refused': 0, 'errored': 2}, 0, 1),
+        ({'refused': 'cap'}, 1, 0),
+        ({'refused': 'scope'}, 1, 0),
+        ({'error': 'boom'}, 0, 1),
+    ],
+)
+def test_build_report_counts_refused_and_errored_calls(result: object, refused: int, errored: int) -> None:
+    payload = build_report_payload([], [], [_call('http_request_batch', result)])
+
+    (row,) = payload['tool_calls']['by_tool']
+    assert (row['calls'], row['refused'], row['errored']) == (1, refused, errored)
+
+
 def test_build_report_empty() -> None:
     payload = build_report_payload([], [], [])
     assert payload['runs'] == {'total': 0, 'by_state': [], 'requests_spent': 0, 'first': None, 'last': None}

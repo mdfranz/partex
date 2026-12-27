@@ -37,6 +37,7 @@ from partex.telemetry import (
     bind_run_id,
     bind_session_secrets,
     configure_telemetry,
+    isolate_agent_baggage,
     resolve_log_path,
     run_span,
 )
@@ -899,3 +900,112 @@ async def test_run_test_and_run_verification_bind_and_reset_session_secrets_for_
     verify_span = next(s for s in spans if s['name'] == 'verify.match {note}')
     assert verify_span['attributes']['note'] == f'Cookie: sid=<redacted>; role={REDACTED}'
     assert verify_span['attributes']['logfire.msg'] == f'verify.match Cookie: sid=<redacted>; role={REDACTED}'
+
+
+def test_isolate_agent_baggage_strips_gen_ai_preserves_run_id_and_restores_on_error(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """#507: isolate_agent_baggage drops gen_ai.* baggage while keeping run_id, custom keys, and trace linkage."""
+    from opentelemetry import baggage as otel_baggage
+
+    with (
+        logfire.set_baggage(
+            **{
+                'run_id': 'run_iso_1',
+                'custom.key': 'kept',
+                'gen_ai.agent.name': 'partex_tester_agent',
+                'gen_ai.agent.call.id': 'call_parent',
+                'gen_ai.conversation.id': 'conv_parent',
+            }
+        ),
+        logfire.span('parent.span') as parent_span,
+    ):
+        with isolate_agent_baggage():
+            inside = dict(otel_baggage.get_all())
+            assert inside == {'run_id': 'run_iso_1', 'custom.key': 'kept'}
+            with logfire.span('child.span', **{'gen_ai.agent.name': 'partex_search_agent'}):
+                pass
+        assert dict(otel_baggage.get_all()) == {
+            'run_id': 'run_iso_1',
+            'custom.key': 'kept',
+            'gen_ai.agent.name': 'partex_tester_agent',
+            'gen_ai.agent.call.id': 'call_parent',
+            'gen_ai.conversation.id': 'conv_parent',
+        }
+        with pytest.raises(RuntimeError, match='boom'), isolate_agent_baggage():
+            assert 'gen_ai.agent.name' not in otel_baggage.get_all()
+            raise RuntimeError('boom')
+        assert otel_baggage.get_baggage('gen_ai.agent.name') == 'partex_tester_agent'
+        parent_ctx = parent_span.get_span_context()
+
+    finished = in_memory_span_exporter.get_finished_spans()
+    child = next(sp for sp in finished if sp.name == 'child.span')
+    assert child.parent is not None
+    assert parent_ctx is not None
+    assert child.parent.span_id == parent_ctx.span_id
+    attrs = dict(child.attributes or {})
+    assert attrs['run_id'] == 'run_iso_1'
+    assert attrs['custom.key'] == 'kept'
+    assert attrs['gen_ai.agent.name'] == 'partex_search_agent'
+    assert not [key for key in attrs if key.startswith('baggage_conflict.')]
+
+
+def test_run_span_records_mode_attributes_and_omits_none(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """PR #517 follow-up: run_span attaches extra non-None mode booleans to partex.run."""
+    with run_span(
+        'run_mode_1',
+        'agent',
+        auto=True,
+        plan_mode=False,
+        initial_prompt=True,
+        briefing=False,
+        ignored=None,
+    ):
+        pass
+    (span,) = [sp for sp in in_memory_span_exporter.get_finished_spans() if sp.name == 'partex.run']
+    attrs = dict(span.attributes or {})
+    assert attrs['run_id'] == 'run_mode_1'
+    assert attrs['mode'] == 'agent'
+    assert attrs['auto'] is True
+    assert attrs['plan_mode'] is False
+    assert attrs['initial_prompt'] is True
+    assert attrs['briefing'] is False
+    assert 'ignored' not in attrs
+
+
+async def test_isolate_agent_baggage_restores_parent_baggage_on_cancellation() -> None:
+    """#507: task cancellation inside isolate_agent_baggage restores parent gen_ai.* and run_id baggage."""
+    import anyio
+    from opentelemetry import baggage as otel_baggage
+
+    entered = anyio.Event()
+    inside_snapshot: dict[str, object] = {}
+    restored_in_task: dict[str, object] = {}
+    parent_baggage = {
+        'run_id': 'run_cancel_507',
+        'custom.key': 'kept',
+        'gen_ai.agent.name': 'partex_tester_agent',
+        'gen_ai.agent.call.id': 'call_parent',
+        'gen_ai.conversation.id': 'conv_parent',
+    }
+
+    async def _worker() -> None:
+        try:
+            with isolate_agent_baggage():
+                inside_snapshot.update(otel_baggage.get_all())
+                entered.set()
+                await anyio.sleep_forever()
+        finally:
+            restored_in_task.update(otel_baggage.get_all())
+
+    with logfire.set_baggage(**parent_baggage):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_worker)
+            await entered.wait()
+            tg.cancel_scope.cancel()
+        assert dict(otel_baggage.get_all()) == parent_baggage
+
+    assert inside_snapshot == {'run_id': 'run_cancel_507', 'custom.key': 'kept'}
+    assert restored_in_task == parent_baggage
