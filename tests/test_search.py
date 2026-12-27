@@ -162,3 +162,76 @@ async def test_web_searcher_refuses_encoded_and_retired_otp_secrets_without_leak
         assert 'search_query' not in attrs
         dumped = sp.to_json()
         assert 's3cr3t' not in dumped and otp_val not in dumped
+
+
+async def test_web_searcher_isolates_parent_gen_ai_baggage_without_conflicts(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """#507: nested partex_search_agent keeps run_id and parent linkage without baggage_conflict.gen_ai.*."""
+    import logfire
+    from opentelemetry import baggage as otel_baggage
+
+    class _FlakySearchModel(FunctionModel):
+        def __init__(self) -> None:
+            super().__init__(
+                lambda messages, info: ModelResponse(parts=[TextPart('ok')]),
+                model_name='fake-search',
+                profile=ModelProfile(supported_native_tools=frozenset({WebSearchTool})),
+            )
+            self.fail = False
+
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            if self.fail:
+                raise RuntimeError('search boom')
+            return ModelResponse(
+                parts=[TextPart('factual answer')], usage=RequestUsage(input_tokens=4, output_tokens=2)
+            )
+
+    fake_model = _FlakySearchModel()
+    agent = build_search_agent(fake_model, provider='openai')
+    cfg = SearchModelConfig(
+        spec='openai:gpt-5.5',
+        provider='openai',
+        model_name='gpt-5.5',
+        auth_mode='api_key',
+        model=fake_model,
+    )
+    searcher = WebSearcher(config=cfg, agent=agent)
+
+    async def noop_audit(tool: str, args: dict[str, Any], result: dict[str, Any]) -> None:
+        return None
+
+    parent_baggage = {
+        'run_id': 'run_baggage_507',
+        'gen_ai.agent.name': 'partex_tester_agent',
+        'gen_ai.agent.call.id': 'parent_call_id',
+        'gen_ai.conversation.id': 'parent_conv_id',
+    }
+    with logfire.set_baggage(**parent_baggage):
+        await searcher.search('nginx stable release', secrets=(), audit=noop_audit)
+        assert dict(otel_baggage.get_all()) == parent_baggage
+
+        fake_model.fail = True
+        with pytest.raises(RuntimeError, match='search boom'):
+            await searcher.search('nginx changelog', secrets=(), audit=noop_audit)
+        assert dict(otel_baggage.get_all()) == parent_baggage
+
+    finished = in_memory_span_exporter.get_finished_spans()
+    web_span = next(sp for sp in finished if sp.name == 'partex.web_search')
+    web_ctx = web_span.get_span_context()
+    assert web_ctx is not None
+    search_span = next(
+        sp
+        for sp in finished
+        if sp.name == 'invoke_agent partex_search_agent'
+        and sp.parent is not None
+        and sp.parent.span_id == web_ctx.span_id
+    )
+    attrs = dict(search_span.attributes or {})
+    assert attrs.get('run_id') == 'run_baggage_507'
+    assert not [key for key in attrs if key.startswith('baggage_conflict.')]

@@ -14,7 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import logfire
 from pydantic_ai_pax.plugins import NoSettings, Plugin, PluginHost, SessionStart
+
+from ..telemetry import suppress_unconfigured_warning
 
 INITIAL_PROMPT_PLUGIN_ID = 'partex_initial_prompt'
 INITIAL_PROMPT_PLUGIN_FACTORY = 'partex.agent_adapter.initial_prompt:InitialPromptPlugin'
@@ -90,12 +93,18 @@ class InitialPromptPlugin(Plugin[NoSettings]):
             return
         prompt = validate_initial_prompt(self._control.prompt)
         self._control.submitted = True
-        try:
-            self.host.send_input(prompt)
-        except RuntimeError as exc:
-            self.host.console.print(
-                f'initial prompt warning: could not auto-submit prompt ({exc}); '
-                'enter it manually or run in an interactive terminal.',
-                style='yellow',
-                markup=False,
-            )
+        suppress_unconfigured_warning()
+        with logfire.span('partex.initial_prompt', prompt_chars=len(prompt)) as span:
+            try:
+                self.host.send_input(prompt)
+            except RuntimeError as exc:
+                span.set_attribute('submitted', False)
+                span.set_attribute('error_type', 'RuntimeError')
+                self.host.console.print(
+                    f'initial prompt warning: could not auto-submit prompt ({exc}); '
+                    'enter it manually or run in an interactive terminal.',
+                    style='yellow',
+                    markup=False,
+                )
+            else:
+                span.set_attribute('submitted', True)
