@@ -349,6 +349,106 @@ def test_token_bucket_waits_between_requests() -> None:
     assert waits == [0.5, 0.5]
 
 
+class _FakeTime:
+    """An injected clock and sleep. While *gate* is set to an unset event, sleepers stay asleep."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.gate: anyio.Event | None = None
+
+    def clock(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        wake_at = self.now + seconds
+        if self.gate is None:
+            await anyio.lowlevel.checkpoint()
+        else:
+            await self.gate.wait()
+        self.now = max(self.now, wake_at)
+
+
+async def test_token_bucket_grants_concurrent_callers_in_arrival_order() -> None:
+    time = _FakeTime()
+    bucket = TokenBucket(2.0, clock=time.clock, sleep=time.sleep)
+    granted: list[tuple[int, float]] = []
+
+    async def caller(index: int) -> None:
+        await bucket.acquire()
+        granted.append((index, time.now))
+
+    async with anyio.create_task_group() as tg:
+        for index in range(10):
+            tg.start_soon(caller, index)
+            await anyio.wait_all_tasks_blocked()
+
+    assert granted == [(index, index / 2.0) for index in range(10)]
+
+
+async def test_token_bucket_newcomer_cannot_overtake_a_waiter() -> None:
+    """A caller arriving once the token has refilled, but before the waiter wakes, queues behind it (#535)."""
+    time = _FakeTime()
+    bucket = TokenBucket(1.0, clock=time.clock, sleep=time.sleep)
+    await bucket.acquire()
+    time.gate = anyio.Event()
+    granted: list[str] = []
+
+    async def caller(name: str) -> None:
+        await bucket.acquire()
+        granted.append(name)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(caller, 'waiter')
+        await anyio.wait_all_tasks_blocked()
+        time.now = 1.0
+        tg.start_soon(caller, 'newcomer')
+        await anyio.wait_all_tasks_blocked()
+        assert granted == []
+        time.gate.set()
+
+    assert granted == ['waiter', 'newcomer']
+
+
+@pytest.mark.parametrize('cancelled', [0, 1], ids=['sleeping-head', 'queued-behind'])
+async def test_token_bucket_cancelled_caller_gives_up_its_place(cancelled: int) -> None:
+    time = _FakeTime()
+    bucket = TokenBucket(1.0, clock=time.clock, sleep=time.sleep)
+    await bucket.acquire()
+    time.gate = anyio.Event()
+    scopes = [anyio.CancelScope(), anyio.CancelScope()]
+    granted: list[tuple[int, float]] = []
+
+    async def caller(index: int) -> None:
+        with scopes[index]:
+            await bucket.acquire()
+            granted.append((index, time.now))
+
+    async with anyio.create_task_group() as tg:
+        for index in range(2):
+            tg.start_soon(caller, index)
+            await anyio.wait_all_tasks_blocked()
+        scopes[cancelled].cancel()
+        await anyio.wait_all_tasks_blocked()
+        time.gate.set()
+
+    # The survivor gets the very next slot: a cancelled caller leaves no gap behind.
+    assert granted == [(1 - cancelled, 1.0)]
+
+
+async def test_token_bucket_does_not_bank_tokens_while_idle() -> None:
+    time = _FakeTime()
+    bucket = TokenBucket(2.0, clock=time.clock, sleep=time.sleep)
+    await bucket.acquire()
+    time.now = 60.0
+
+    granted: list[float] = []
+    for _ in range(3):
+        await bucket.acquire()
+        granted.append(time.now)
+
+    assert granted == [60.0, 60.5, 61.0]
+
+
 # ── DNS pinning (rule 2): resolve once, keep Host + SNI + cert identity ───────
 
 
