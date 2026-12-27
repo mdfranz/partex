@@ -40,7 +40,7 @@ import re
 import socket
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
@@ -144,6 +144,13 @@ def _decode_body(content: bytes, *, truncated: bool) -> tuple[str | None, Litera
     if non_printable > _NON_PRINTABLE_LIMIT * max(len(text), 1):
         return None, 'refused'
     return text, 'truncated' if truncated else None
+
+
+def _transport_detail(exc: httpx2.HTTPError, secrets: Iterable[str]) -> str:
+    """The exception's type and scrubbed message; several, such as timeouts, often carry no message."""
+    name = type(exc).__name__
+    message = scrub_secrets(str(exc), secrets)
+    return f'{name}: {message}' if message else name
 
 
 async def _read_capped(response: httpx2.Response) -> tuple[bytes, bool]:
@@ -1051,10 +1058,11 @@ class ScopedHttpClient:
                     await response.aclose()
             except httpx2.HTTPError as exc:
                 event.transport_error_type = type(exc).__name__
+                detail = _transport_detail(exc, self._secrets)
                 if wire_url == url and wire_headers == header_list and wire_body == body:
-                    raise PartexError(f'request to {url} failed: {exc}') from exc
+                    raise PartexError(f'request to {url} failed: {detail}') from exc
                 # ``from None``: the exception holds the substituted request.
-                raise PartexError(f'request to {url} failed: {scrub_secrets(str(exc), self._secrets)}') from None
+                raise PartexError(f'request to {url} failed: {detail}') from None
             event.stage = 'capture'
             self._budget.record_send(subbudget=subbudget)
             if uses_credential:  # #372: count what was sent; the status says whether the target accepted the credential
@@ -1173,7 +1181,7 @@ class ScopedHttpClient:
                 await self._record_failed_send(sent)
                 event.stage = 'transport'
                 event.transport_error_type = type(exc).__name__
-                raise PartexError(f'asset download {url} failed: {exc}') from exc
+                raise PartexError(f'asset download {url} failed: {_transport_detail(exc, self._secrets)}') from exc
             except Exception as exc:
                 failed_stage = event.stage
                 event.stage = 'capture'

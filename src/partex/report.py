@@ -24,11 +24,13 @@ def _count(pairs: dict[str, int]) -> list[dict[str, Any]]:
 
 
 def _refused(result: Any) -> bool:
-    return isinstance(result, dict) and 'refused' in result
+    # A single call records its reason; `http_request_batch` records a count, which may be zero.
+    return isinstance(result, dict) and bool(result.get('refused'))
 
 
 def _errored(result: Any) -> bool:
-    return isinstance(result, dict) and 'error' in result
+    # `http_request_batch` counts its failed items under `errored`.
+    return isinstance(result, dict) and bool(result.get('error') or result.get('errored'))
 
 
 def _severity_breakdown(findings: Sequence[Finding]) -> list[dict[str, Any]]:
