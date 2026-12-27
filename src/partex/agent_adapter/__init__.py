@@ -64,8 +64,8 @@ from .scope_plugin import SCOPE_PLUGIN_FACTORY, SCOPE_PLUGIN_ID, ScopeControl, c
 from .search import WebSearcher, build_search_agent, verify_search_model
 from .status_plugin import STATUS_PLUGIN_FACTORY, STATUS_PLUGIN_ID, StatusControl, current_status
 from .targets_plugin import TARGETS_PLUGIN_FACTORY, TARGETS_PLUGIN_ID, TargetsControl, current_targets
-from .tester import TesterDeps, _session_secrets, build_tester_agent, format_baseline_summary
-from .tools import ReviewDeps
+from .tester import TesterDeps, build_tester_agent, format_baseline_summary
+from .tools import ReviewDeps, session_secrets
 from .usage import UsageRecordingModel
 
 # Explicit Pax settings, so the operator's saved Pax preferences cannot change what the reviewer is:
@@ -375,7 +375,7 @@ async def run_agent(
                 reader=store,
                 previous_run_id=from_run,
                 bundle_run_id=bundle_run_id,
-                bundle_secrets=partial(_session_secrets, session),
+                bundle_secrets=partial(session_secrets, session),
                 session=session,
                 store=store,
                 seed_surface=surface,

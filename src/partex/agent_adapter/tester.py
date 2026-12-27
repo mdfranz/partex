@@ -307,7 +307,7 @@ async def http_request(
     verb = method.strip().upper()
     session = ctx.deps.session
     url = path if '://' in path else urljoin(session.engagement.target.base_url, path)
-    secrets = _session_secrets(session)
+    secrets = session_secrets(session)
     args: dict[str, Any] = {'method': verb, 'url': scrub_secrets(url, secrets), 'header_names': sorted(headers or {})}
     if body is not None:
         args['body_chars'] = len(body)
@@ -530,7 +530,7 @@ async def http_request_batch(ctx: RunContext[TesterDeps], requests: list[BatchRe
             f'split into batches of at most {BATCH_MAX_ITEMS} requests.'
         )
 
-    secrets = _session_secrets(session)
+    secrets = session_secrets(session)
     limiter = anyio.CapacityLimiter(BATCH_CONCURRENCY)
     items: list[dict[str, Any] | None] = [None] * len(requests)
     audit_requests = [
@@ -627,7 +627,7 @@ async def download_asset(ctx: RunContext[TesterDeps], path: str, headers: dict[s
     """
     session = ctx.deps.session
     url = path if '://' in path else urljoin(session.engagement.target.base_url, path)
-    secrets = _session_secrets(session)
+    secrets = session_secrets(session)
     args = {'method': 'GET', 'url': scrub_secrets(url, secrets), 'header_names': sorted(headers or {})}
     if _has_placeholder(url, headers):
         await _audit(ctx, 'download_asset', args, {'refused': 'credential'})
@@ -696,15 +696,12 @@ async def discover_js_assets(ctx: RunContext[TesterDeps]) -> str:
     )
 
 
-_session_secrets = session_secrets
-
-
 def _scrub_credentials(text: str, session: LiveSession) -> tuple[str, int]:
     """Replace any engagement credential value that reached *text* with ``<redacted>``; return it and the count.
 
     Defense in depth: the model only ever sees redacted tool results, so this should never match.
     """
-    return scrub_secrets_counted(text, _session_secrets(session))
+    return scrub_secrets_counted(text, session_secrets(session))
 
 
 async def web_search(ctx: RunContext[TesterDeps], query: str) -> str:
@@ -726,7 +723,7 @@ async def web_search(ctx: RunContext[TesterDeps], query: str) -> str:
         raise ToolFailed('web search is not enabled in this session')
     return await searcher.search(
         query,
-        secrets=_session_secrets(ctx.deps.session),
+        secrets=session_secrets(ctx.deps.session),
         audit=partial(_audit, ctx),
         record=partial(ctx.deps.store.add_web_research, ctx.deps.run_id),
     )
@@ -910,7 +907,7 @@ def _engagement_policy(session: LiveSession) -> str:
     statement on every request (``_engagement_budget_reminder`` has them).
     """
     scope = session.engagement.scope
-    secrets = _session_secrets(session)
+    secrets = session_secrets(session)
     names = session.client.credentials.names()
     hosts = scrub_secrets(', '.join(scope.hosts), secrets)
     paths = scrub_secrets(', '.join(scope.path_prefixes), secrets) or '/'
@@ -940,7 +937,7 @@ async def _scrub_engagement_policy_history(
     ctx: RunContext[TesterDeps], messages: list[ModelMessage]
 ) -> list[ModelMessage]:
     """Remove newly registered secrets from earlier policy snapshots and their stored diffs."""
-    secrets = _session_secrets(ctx.deps.session)
+    secrets = session_secrets(ctx.deps.session)
     if not secrets:
         return messages
 
@@ -1268,7 +1265,7 @@ def format_baseline_summary(session: LiveSession, findings: Sequence[Finding]) -
     """
     if not session.captured and not session.initial_checks_ran:
         return None
-    secrets = _session_secrets(session)
+    secrets = session_secrets(session)
     lines: list[str] = []
     http_items = [item for item in session.captured if isinstance(item, HttpEvidence)]
     if http_items:
@@ -1375,7 +1372,7 @@ def build_tester_agent(
         session = ctx.deps.session
         previous = f'; continues from {ctx.deps.previous_run_id}' if ctx.deps.previous_run_id else ''
         # A newly registered credential can still change the displayed target URL or seed preview.
-        target_url = scrub_secrets(session.engagement.target.base_url, _session_secrets(session))
+        target_url = scrub_secrets(session.engagement.target.base_url, session_secrets(session))
         seed = _surface_context(ctx.deps.seed_surface, session)
         seed += await bundle_run_note(ctx.deps)
         installed_checks = (

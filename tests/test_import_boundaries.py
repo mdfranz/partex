@@ -11,17 +11,10 @@ type PrivateImport = tuple[str, str, str]
 
 ALLOWED_PRIVATE_IMPORTS: frozenset[PrivateImport] = frozenset(
     {
-        ('partex.agent_adapter', 'partex.agent_adapter.tester', '_session_secrets'),  # #551
         ('partex.agent_adapter.auto', 'partex.agent_adapter', '_load_seed_bundle'),  # #552
         ('partex.agent_adapter.auto', 'partex.agent_adapter', '_review_bundle'),  # #552
         ('partex.agent_adapter.auto', 'partex.agent_adapter', '_safety_warning'),  # #552
         ('partex.agent_adapter.auto', 'partex.agent_adapter', '_session_model_settings'),  # #552
-        ('partex.agent_adapter.auto', 'partex.agent_adapter.tester', '_session_secrets'),  # #551
-        (
-            'partex.agent_adapter.research_plugin',
-            'partex.agent_adapter.status_plugin',
-            '_resolve_standalone_db',
-        ),  # #551
         ('partex.agent_adapter.skills', 'partex.registry', '_split_frontmatter'),
         ('partex.checks.open_redirect', 'partex.checks.ssrf', '_canonical_url_shape'),  # #547
         ('partex.checks.open_redirect', 'partex.checks.ssrf', '_check_safe_candidate_invariants'),  # #547
