@@ -36,7 +36,7 @@ from pydantic_ai.settings import ModelSettings
 
 from ..models import ArtifactEvidence, ConfigEvidence, Evidence, HttpEvidence, redact, scrub_secrets
 from ..models_config import DecisionModelConfig
-from ..telemetry import suppress_unconfigured_warning
+from ..telemetry import isolate_agent_baggage, suppress_unconfigured_warning
 from .tools import UNTRUSTED_TAG
 
 DECISION_DEFAULT_TIMEOUT_SECONDS = 10.0
@@ -498,7 +498,7 @@ class DecisionRunner:
         ) as span:
             try:
                 settings: ModelSettings = {'timeout': effective_timeout}
-                with anyio.fail_after(effective_timeout):
+                with isolate_agent_baggage(), anyio.fail_after(effective_timeout):
                     run_result = await agent.run(context, model_settings=settings)
             except DecisionHandOff as exc:
                 latency_ms = round((time.perf_counter() - start) * 1000.0, 2)

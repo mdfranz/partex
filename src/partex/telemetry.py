@@ -22,7 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
-from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, Context, get_value
+from opentelemetry import baggage as otel_baggage
+from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, Context, attach, detach, get_current, get_value
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
@@ -411,17 +412,41 @@ def bind_run_id(run_id: str) -> Generator[None]:
 
 
 @contextmanager
-def run_span(run_id: str, mode: str) -> Generator[None]:
+def isolate_agent_baggage() -> Generator[None]:
+    """Strip parent ``gen_ai.*`` OTel baggage around nested auxiliary agent runs (#507).
+
+    Keeps ``run_id``, any non-``gen_ai.*`` baggage entries, and the active parent trace/span context intact,
+    and restores the parent baggage on normal exit, exception, or cancellation.
+    """
+    current = get_current()
+    gen_ai_keys = [key for key in otel_baggage.get_all(context=current) if key.startswith('gen_ai.')]
+    if not gen_ai_keys:
+        yield
+        return
+    clean = current
+    for key in gen_ai_keys:
+        clean = otel_baggage.remove_baggage(key, context=clean)
+    token = attach(clean)
+    try:
+        yield
+    finally:
+        detach(token)
+
+
+@contextmanager
+def run_span(run_id: str, mode: str, **attributes: Any) -> Generator[None]:
     """Bind *run_id* and put a whole chat/agent session under one ``partex.run`` span, so one trace (#347).
 
-    An exception leaving the session records its class name only: Logfire would otherwise record the raw
-    exception, which can carry URLs or response bodies.
+    Extra non-``None`` *attributes* (for example ``auto``, ``plan_mode``, ``initial_prompt``, ``briefing``)
+    are attached directly to the ``partex.run`` span. An exception leaving the session records its class
+    name only: Logfire would otherwise record the raw exception, which can carry URLs or response bodies.
     """
     import logfire
 
     suppress_unconfigured_warning()
+    extra = {key: value for key, value in attributes.items() if value is not None}
     with bind_run_id(run_id), ExitStack() as stack:
-        span = stack.enter_context(logfire.span('partex.run', mode=mode))
+        span = stack.enter_context(logfire.span('partex.run', mode=mode, **extra))
         try:
             yield
         except BaseException as exc:
