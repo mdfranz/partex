@@ -23,12 +23,12 @@ def _count(pairs: dict[str, int]) -> list[dict[str, Any]]:
     return [{'name': k, 'count': v} for k, v in sorted(pairs.items(), key=lambda kv: (-kv[1], kv[0]))]
 
 
-def _refused(result: Any) -> bool:
+def refused_call(result: Any) -> bool:
     # A single call records its reason; `http_request_batch` records a count, which may be zero.
     return isinstance(result, dict) and bool(result.get('refused'))
 
 
-def _errored(result: Any) -> bool:
+def errored_call(result: Any) -> bool:
     # `http_request_batch` counts its failed items under `errored`.
     return isinstance(result, dict) and bool(result.get('error') or result.get('errored'))
 
@@ -92,8 +92,8 @@ def build_report_payload(
     for call in tool_calls:
         agg = tools.setdefault(call.tool, {'calls': 0, 'refused': 0, 'errored': 0})
         agg['calls'] += 1
-        agg['refused'] += 1 if _refused(call.result) else 0
-        agg['errored'] += 1 if _errored(call.result) else 0
+        agg['refused'] += 1 if refused_call(call.result) else 0
+        agg['errored'] += 1 if errored_call(call.result) else 0
     by_tool = [
         {'tool': tool, 'calls': agg['calls'], 'refused': agg['refused'], 'errored': agg['errored']}
         for tool, agg in sorted(tools.items(), key=lambda kv: (-kv[1]['calls'], kv[0]))

@@ -66,6 +66,7 @@ The `version-disclosure` check probes for evidence such as:
 
 - `./partex.sh list` (or `./partex.sh -l`) lists saved runs from the default database along with detected host sandboxes.
 - `uv run partex show RUN_ID --format text` prints saved evidence, findings, coverage gaps, and `llm_usage`.
+- `uv run partex show RUN_ID --format markdown` (or `md`) prints the full report that `/report` writes: every finding with its description, remediation, verifications and linked evidence (headers and body excerpts), then coverage, web research, a tool-call tally and the evidence index. Secrets are redacted unless you pass `--include-secrets`; add `--out PATH` to write a file. The report carries target content, so handle it like the JSON export.
 - `uv run partex reports RUN_ID` lists Markdown reports saved by the agent's `save_report` tool; `uv run partex reports RUN_ID NAME` prints one report (both accept `--db PATH` and `--json`).
 - `./partex.sh --read-only [RUN_ID]` opens a read-only Pax chat session over a saved run without contacting the target. Chat still uses the configured model provider.
 - `./partex.sh --resume [RUN_ID]` continues testing: opens a new live session on the earlier run's recorded target, latest scope (including accepted amendments), TLS policy, and authorization (leaving the earlier run unchanged). Write methods are not carried over: pass `-M`/`-w`/`-W` again to allow them. `-n`, `-R`, `-k`, and `-a` override the stored budget, rate, TLS policy, and attestation; a target URL or `-N` is refused with `--resume`.
@@ -329,7 +330,7 @@ Run `uv run partex --help` or `uv run partex <command> --help` for full options:
 | `partex agent <engagement>` | Live, interactive TUI | Open a scoped Pax live testing session (`--authorized` and `--model` required) |
 | `partex chat <run-id>` | Model provider only | Open a read-only Pax reviewer over a saved run (`--model` required) |
 | `partex runs` | Offline | List runs stored in the database (`--json` supported) |
-| `partex show <run-id>` | Offline | Export or display a saved run (`--format text\|json`, `--include-secrets`, `--out`) |
+| `partex show <run-id>` | Offline | Export or display a saved run (`--format text\|json\|markdown`, `--include-secrets`, `--out`) |
 | `partex report` | Offline | Cross-run rollup of findings, model spend, and tool calls |
 | `partex reports <run-id> [name]` | Offline | List or print saved Markdown reports |
 | `partex import-har <file.har>` | Offline | Convert an operator-exported HAR into a scope-filtered passive bundle |
