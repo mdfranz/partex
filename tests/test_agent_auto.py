@@ -433,7 +433,7 @@ def test_partex_sh_auto_flags_and_no_tui_unchanged(tmp_path: Path) -> None:
     # Incompatible combinations fail fast with exit 2.
     for extra, env, msg in [
         (['--auto', '--no-tui'], None, 'mutually exclusive'),
-        (['--auto'], {'NO_TUI': '1'}, 'mutually exclusive'),
+        (['--auto'], {'NO_TUI': '1'}, 'NO_TUI is no longer read'),
         (['--auto'], {'PARTEX_NO_TUI': '1'}, 'mutually exclusive'),
         (['--auto', '-M', 'write'], None, 'forbids write methods'),
         (['--auto', '-M', 'delete'], None, 'forbids write methods'),

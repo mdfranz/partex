@@ -406,7 +406,8 @@ def build_parser() -> argparse.ArgumentParser:
         '--search-model',
         default=None,
         help='optional separate model for web_search (anthropic:, google:, google-cloud:, or openai:<name>); '
-        'Anthropic may filter security-research queries, and repeated filters trigger an operator warning',
+        'Anthropic may filter security-research queries, and repeated filters trigger an operator warning; '
+        'or set PARTEX_SEARCH_MODEL',
     )
     agent.add_argument(
         '-D',
@@ -1007,7 +1008,13 @@ def _validate_out_path(raw: str) -> Path:
 
 def _cmd_agent(args: argparse.Namespace) -> int:
     from .agent_adapter import resolve_initial_prompt, run_agent, run_auto
-    from .models_config import DECISION_MODEL_ENV, resolve_decision_model, resolve_model, resolve_search_model
+    from .models_config import (
+        DECISION_MODEL_ENV,
+        SEARCH_MODEL_ENV,
+        resolve_decision_model,
+        resolve_model,
+        resolve_search_model,
+    )
 
     auto_mode = bool(args.auto) or os.environ.get(AUTO_ENV) == '1'
     if args.recursive and args.urls_file is None:
@@ -1055,7 +1062,10 @@ def _cmd_agent(args: argparse.Namespace) -> int:
 
         anyio.run(check_from)  # unknown store or run: exit 1 before a model, a run row, or a socket
     model = resolve_model(args.model, gateway_route=args.gateway_route)
-    search_model = resolve_search_model(args.search_model) if args.search_model is not None else None
+    raw_search = (
+        args.search_model if args.search_model is not None else (os.environ.get(SEARCH_MODEL_ENV) or '').strip() or None
+    )
+    search_model = resolve_search_model(raw_search) if raw_search is not None else None
     raw_decision = (
         args.decision_model
         if args.decision_model is not None
