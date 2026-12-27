@@ -9,14 +9,12 @@ Supports three modes:
 """
 
 import json
-import os
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic import BaseModel, ConfigDict
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 from pydantic_ai_pax.commands import Command
 from pydantic_ai_pax.plugins import Plugin
@@ -24,7 +22,6 @@ from rich.markdown import Markdown
 
 from ..engine import LiveSession
 from ..errors import PartexError
-from ..paths import state_dir
 from ..registry import Registry, build_registry
 from ..status import (
     RunStatusRollup,
@@ -34,6 +31,7 @@ from ..status import (
     render_status,
 )
 from ..storage import RunReader, StoreError
+from .plugin_utils import DbPluginSettings, open_standalone_reader, resolve_standalone_db
 
 STATUS_PLUGIN_ID = 'partex_status'
 STATUS_PLUGIN_FACTORY = 'partex.agent_adapter.status_plugin:StatusPlugin'
@@ -56,20 +54,7 @@ _JOURNEY_HELP = (
 )
 
 
-class StatusPluginSettings(BaseModel):
-    """Optional settings for standalone Pax use; empty when loaded inside partex."""
-
-    model_config = ConfigDict(extra='forbid', frozen=True)
-
-    db: str | None = None
-
-
-def _resolve_standalone_db(configured: str | None) -> Path:
-    if configured:
-        return Path(configured).expanduser()
-    if env_db := os.environ.get('PARTEX_DB'):
-        return Path(env_db).expanduser()
-    return state_dir() / 'partex.db'
+StatusPluginSettings = DbPluginSettings
 
 
 def extract_loaded_skills(messages: Sequence[Any]) -> tuple[str, ...]:
@@ -247,7 +232,7 @@ class StatusControl:
             )
 
         assert self.db_path is not None
-        async with await RunReader.open(self.db_path) as reader:
+        async with open_standalone_reader(self.db_path) as reader:
             chosen = target_run_id or await latest_usable_run_id(reader)
             if chosen is None:
                 return None
@@ -313,7 +298,7 @@ class StatusPlugin(Plugin[StatusPluginSettings]):
             if bound.messages_provider is None:
                 bound.messages_provider = lambda: _host_messages(self.host)
             return bound
-        control = StatusControl.for_db(_resolve_standalone_db(self.settings.db))
+        control = StatusControl.for_db(resolve_standalone_db(self.settings.db))
         control.messages_provider = lambda: _host_messages(self.host)
         return control
 

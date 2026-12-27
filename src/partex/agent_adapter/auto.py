@@ -51,7 +51,8 @@ from .decide import DecisionRunner
 from .initial_prompt import validate_initial_prompt
 from .plan_mode import headless_plan_approver
 from .search import SEARCH_AUTO_ERROR_THRESHOLD, WebSearcher, build_search_agent, verify_search_model
-from .tester import TesterDeps, _session_secrets, build_tester_agent, format_baseline_summary
+from .tester import TesterDeps, build_tester_agent, format_baseline_summary
+from .tools import session_secrets
 from .usage import UsageRecordingModel
 
 DEFAULT_AUTO_PROMPT = files(__package__).joinpath('auto_instructions.md').read_text(encoding='utf-8').rstrip('\n')
@@ -333,7 +334,7 @@ async def run_auto(
                     reader=store,
                     previous_run_id=from_run,
                     bundle_run_id=bundle_run_id,
-                    bundle_secrets=partial(_session_secrets, session),
+                    bundle_secrets=partial(session_secrets, session),
                     session=session,
                     store=store,
                     seed_surface=surface,
@@ -357,7 +358,7 @@ async def run_auto(
                         headless_plan_approver(
                             store=store,
                             run_id=session.run_id,
-                            secrets_provider=partial(_session_secrets, session),
+                            secrets_provider=partial(session_secrets, session),
                         )
                         if plan_mode
                         else None

@@ -8,14 +8,12 @@ Supports three modes:
 ``get_capabilities()`` always returns ``()`` so cross-target discoveries never reach any model context.
 """
 
-import os
 from collections.abc import Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
 from pydantic_ai_pax.commands import Command
 from pydantic_ai_pax.plugins import Plugin
 from pydantic_ai_pax.ui.rendering.status import StatusSegment
@@ -23,7 +21,6 @@ from pydantic_ai_pax.ui.rendering.status import StatusSegment
 from ..engine import LiveSession
 from ..errors import PartexError
 from ..models import ArtifactEvidence, HttpEvidence
-from ..paths import state_dir
 from ..scope import entry_url
 from ..storage import RunReader, StoreError
 from ..targets import (
@@ -37,6 +34,7 @@ from ..targets import (
     render_target_detail,
     render_targets_overview,
 )
+from .plugin_utils import DbPluginSettings, open_standalone_reader, resolve_standalone_db
 
 TARGETS_PLUGIN_ID = 'partex_targets'
 TARGETS_PLUGIN_FACTORY = 'partex.agent_adapter.targets_plugin:TargetsPlugin'
@@ -52,20 +50,7 @@ _HELP = (
 )
 
 
-class TargetsPluginSettings(BaseModel):
-    """Optional settings for standalone Pax use; empty when loaded inside partex."""
-
-    model_config = ConfigDict(extra='forbid', frozen=True)
-
-    db: str | None = None
-
-
-def _resolve_standalone_db(configured: str | None) -> Path:
-    if configured:
-        return Path(configured).expanduser()
-    if env_db := os.environ.get('PARTEX_DB'):
-        return Path(env_db).expanduser()
-    return state_dir() / 'partex.db'
+TargetsPluginSettings = DbPluginSettings
 
 
 @dataclass(slots=True)
@@ -176,7 +161,7 @@ class TargetsControl:
                 return await gather_all_targets(self.reader, current_run_id=self.run_id)
             return await gather_run_targets(self.reader, self.run_id)
         assert self.db_path is not None
-        async with await RunReader.open(self.db_path) as reader:
+        async with open_standalone_reader(self.db_path) as reader:
             return await gather_all_targets(reader)
 
     async def handle(self, args: list[str]) -> str:
@@ -225,7 +210,7 @@ class TargetsPlugin(Plugin[TargetsPluginSettings]):
         bound = current_targets.get()
         if bound is not None:
             return bound
-        return TargetsControl.for_db(_resolve_standalone_db(self.settings.db))
+        return TargetsControl.for_db(resolve_standalone_db(self.settings.db))
 
     def get_capabilities(self) -> Sequence[Any]:
         return ()
