@@ -19,14 +19,11 @@ Reconciles captured ``HttpEvidence`` exchanges against ``ConfigEvidence`` items 
   - No contract in bundle / unresolvable external ``$ref`` -> ``not_applicable`` (insufficient evidence)
 """
 
-import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 from urllib.parse import parse_qsl, urlsplit
-
-import yaml
 
 from ..ids import normalized_operation_key, sha256_hex
 from ..models import (
@@ -39,6 +36,7 @@ from ..models import (
     Severity,
     get_header,
 )
+from ..openapi_helpers import deref_local, expand_server_url, parse_openapi_mapping
 from ..openapi_resolver import (
     HTTP_METHODS,
     DeclaredOperation,
@@ -49,7 +47,6 @@ from ..openapi_resolver import (
     match_operation,
     max_violation_severity,
     normalize_request_path,
-    resolve_local_pointer,
 )
 
 CHECK_ID = 'api-contract-conformance'
@@ -66,7 +63,6 @@ _UUID_SEG = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-
 _LONG_HEX_SEG = re.compile(r'^[0-9a-fA-F]{16,}$')
 _API_LIKE_PREFIX = re.compile(r'^/(?:api|v\d+|graphql|gql|rpc|jsonrpc)(?:/|$)', re.IGNORECASE)
 _VERSION_PREFIX_RE = re.compile(r'^/(?:api/)?(v\d+)(?:/|$)', re.IGNORECASE)
-_TEMPLATE_TOKEN_RE = re.compile(r'\{([^{}/]+)\}')
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -170,84 +166,25 @@ def _declared_versions(operations: Sequence[DeclaredOperation]) -> frozenset[str
 # ── Contract host provenance extraction ──────────────────────────────────────
 
 
-def _expand_server_url(server_raw: Any) -> str:
-    if not isinstance(server_raw, dict):
-        return ''
-    srv = cast(dict[str, Any], server_raw)
-    url = srv.get('url')
-    if not isinstance(url, str) or not url.strip():
-        return ''
-    variables = srv.get('variables')
-    if isinstance(variables, dict):
-        var_map = cast(dict[str, Any], variables)
-
-        def _sub_var(match: re.Match[str]) -> str:
-            entry = var_map.get(match.group(1))
-            if isinstance(entry, dict):
-                default = cast(dict[str, Any], entry).get('default')
-                if isinstance(default, str):
-                    return default
-            return match.group(0)
-
-        url = _TEMPLATE_TOKEN_RE.sub(_sub_var, url)
-    return url.strip()
-
-
-def _deref_local(raw: Any, doc: Mapping[str, Any], seen: frozenset[str] = frozenset()) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    obj = cast(dict[str, Any], raw)
-    ref = obj.get('$ref')
-    if not isinstance(ref, str):
-        return obj
-    if ref in seen:
-        return {k: v for k, v in obj.items() if k != '$ref'}
-    target, err = resolve_local_pointer(doc, ref)
-    if err is not None or not isinstance(target, dict):
-        return None
-    resolved = _deref_local(target, doc, seen | {ref})
-    if resolved is None:
-        return None
-    siblings = {k: v for k, v in obj.items() if k != '$ref'}
-    return {**resolved, **siblings}
-
-
 def _extract_contract_server_hosts(content: str) -> tuple[str, ...]:
     """Extract normalized explicit hostnames declared in OpenAPI ``servers`` lists."""
-    stripped = content.lstrip()
-    if not stripped:
+    doc = parse_openapi_mapping(content, require_contract=False)
+    if doc is None:
         return ()
-    parsed: Any
-    if stripped.startswith('{'):
-        try:
-            parsed = json.loads(content)
-        except json.JSONDecodeError:
-            try:
-                parsed = yaml.safe_load(content)
-            except yaml.YAMLError:
-                return ()
-    else:
-        try:
-            parsed = yaml.safe_load(content)
-        except yaml.YAMLError:
-            return ()
-    if not isinstance(parsed, dict):
-        return ()
-    doc = cast(dict[str, Any], parsed)
     hosts: set[str] = set()
 
     def _collect(raw_servers: Any) -> None:
         if not isinstance(raw_servers, list):
             return
         for entry in cast(list[Any], raw_servers):
-            if (expanded := _expand_server_url(entry)) and (host := _host_of(expanded)):
+            if (expanded := expand_server_url(entry)) and (host := _host_of(expanded)):
                 hosts.add(host)
 
     _collect(doc.get('servers'))
     raw_paths = doc.get('paths')
     if isinstance(raw_paths, dict):
         for raw_item in cast(dict[Any, Any], raw_paths).values():
-            path_item = _deref_local(raw_item, doc)
+            path_item = deref_local(raw_item, doc)
             if path_item is None:
                 continue
             _collect(path_item.get('servers'))

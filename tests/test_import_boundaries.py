@@ -26,12 +26,6 @@ ALLOWED_PRIVATE_IMPORTS: frozenset[PrivateImport] = frozenset(
         ('partex.checks.open_redirect', 'partex.checks.ssrf', '_canonical_url_shape'),  # #547
         ('partex.checks.open_redirect', 'partex.checks.ssrf', '_check_safe_candidate_invariants'),  # #547
         ('partex.checks.privacy_signals', 'partex.checks.js_analysis', '_is_js_evidence'),  # #547
-        ('partex.checks.ssrf', 'partex.checks.openapi_spec_review', '_deref_local'),  # #546
-        ('partex.checks.ssrf', 'partex.checks.openapi_spec_review', '_expand_server_url'),  # #546
-        ('partex.checks.ssrf', 'partex.checks.openapi_spec_review', '_json_pointer'),  # #546
-        ('partex.checks.ssrf', 'partex.checks.openapi_spec_review', '_normalize_name'),  # #546
-        ('partex.checks.ssrf', 'partex.checks.openapi_spec_review', '_origin_http_for_spec'),  # #546
-        ('partex.checks.ssrf', 'partex.checks.openapi_spec_review', '_parse_openapi_mapping'),  # #546
     }
 )
 
