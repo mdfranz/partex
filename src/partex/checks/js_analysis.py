@@ -23,6 +23,7 @@ import tree_sitter_javascript
 from ..artifacts import read_verified_artifact
 from ..models import ArtifactEvidence, CoverageEntry, Evidence, FindingDraft, HttpEvidence, Scope, get_header
 from ..scope import ScopeViolation, check_url
+from .common import is_js_evidence
 
 CHECK_ID = 'js-analysis'
 JS_ANALYSIS_RISK = CHECK_ID
@@ -207,13 +208,6 @@ class _ScriptTagParser(HTMLParser):
                 self.srcs.append(value.strip())
 
 
-def _is_js_content_type(content_type: str | None) -> bool:
-    if not content_type:
-        return False
-    lower = content_type.lower()
-    return 'javascript' in lower or 'ecmascript' in lower
-
-
 def _url_path(url: str) -> str:
     """The lower-cased path of *url*, or ``''`` when it cannot be split (e.g. an unbalanced IPv6 bracket)."""
     try:
@@ -222,33 +216,11 @@ def _url_path(url: str) -> str:
         return ''
 
 
-def _is_js_url(url: str) -> bool:
-    return _url_path(url).endswith(('.js', '.mjs', '.cjs'))
-
-
 def _is_html_content_type(content_type: str | None) -> bool:
     if not content_type:
         return False
     lower = content_type.lower()
     return 'text/html' in lower or 'application/xhtml+xml' in lower
-
-
-def _is_js_evidence(item: Evidence) -> bool:
-    """A successful, non-HTML response that is JavaScript by content type or URL (a ``/x.js`` 404 page is not)."""
-    if isinstance(item, ArtifactEvidence):
-        asset = item.artifact
-        if _is_html_content_type(asset.content_type) or not 200 <= asset.status_code < 300:
-            return False
-        return _is_js_content_type(asset.content_type) or _is_js_url(asset.url)
-    if isinstance(item, HttpEvidence):
-        response = item.http.response
-        if response.body is None or not 200 <= response.status_code < 300:
-            return False
-        ct = get_header(response.headers, 'content-type')
-        if _is_html_content_type(ct):
-            return False
-        return _is_js_content_type(ct) or _is_js_url(item.http.request.url)
-    return False
 
 
 def _is_sourcemap_evidence(item: Evidence) -> bool:
@@ -671,7 +643,7 @@ def _read_js_source(item: Evidence) -> tuple[bytes | None, str, bool, str | None
 def iter_js_sources(evidence: Sequence[Evidence]) -> Iterator[tuple[str, str, bytes]]:
     """Yield ``(evidence_id, url, source_bytes)`` for each readable JavaScript evidence item."""
     for item in evidence:
-        if not _is_js_evidence(item):
+        if not is_js_evidence(item):
             continue
         data, url, _, _ = _read_js_source(item)
         if data is not None:
@@ -1041,7 +1013,7 @@ def discover_js_urls(evidence: Sequence[Evidence], scope: Scope | None = None) -
                 page_base = _document_base(item.http.request.url, parser)
                 for src in parser.srcs:
                     discovered.append(urljoin(page_base, src))
-        if _is_js_evidence(item):
+        if is_js_evidence(item):
             data, base_url, _, _ = _read_js_source(item)
             if data is not None:
                 parsed = analyze_js_bytes(data)
@@ -1067,7 +1039,7 @@ def extract_js_surface(evidence: Sequence[Evidence]) -> list[dict[str, Any]]:
     """Return deterministic endpoint surface rows extracted from JS evidence."""
     by_endpoint: dict[str, set[str]] = {}
     for item in evidence:
-        if not _is_js_evidence(item):
+        if not is_js_evidence(item):
             continue
         data, _, _, _ = _read_js_source(item)
         if data is None:
@@ -1095,7 +1067,7 @@ class JsAnalysisCheck:
         self._last_review: tuple[tuple[str, ...], tuple[FindingDraft, ...]] | None = None
 
     def applies_to(self, evidence: Sequence[Evidence]) -> bool:
-        return any(_is_js_evidence(item) or _is_sourcemap_evidence(item) for item in evidence) or bool(
+        return any(is_js_evidence(item) or _is_sourcemap_evidence(item) for item in evidence) or bool(
             _first_party_html_scripts(evidence)
         )
 
@@ -1111,7 +1083,7 @@ class JsAnalysisCheck:
                 evidence_origin.setdefault(eid, origin)
 
         for item in evidence:
-            if _is_js_evidence(item):
+            if is_js_evidence(item):
                 data, url, _, _ = _read_js_source(item)
                 key = _script_key(url)
                 if key is None:  # relative, empty, or malformed URL: no origin to attribute it to
@@ -1232,7 +1204,7 @@ class JsAnalysisCheck:
         js_groups: dict[str, _JsGroup] = {}
         unreadable_groups: dict[tuple[str, str], _UnreadableGroup] = {}
         for item in evidence:
-            if not _is_js_evidence(item):
+            if not is_js_evidence(item):
                 continue
             data, url, truncated, read_error = _read_js_source(item)
             display = _display_url(url)

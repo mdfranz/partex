@@ -24,12 +24,11 @@ from ..models import (
 )
 from ..scope import check_url, parse_scoped_url
 from . import TargetClient
+from .common import canonical_url_shape, check_safe_candidate_invariants
 from .ssrf import (
     EvidenceCommit,
     SkippedUrlFetchLead,
     UrlFetchCandidate,
-    _canonical_url_shape,
-    _check_safe_candidate_invariants,
     plan_ssrf_candidates,
     replace_query_parameter,
     validate_canary_base_url,
@@ -57,7 +56,7 @@ def _normalize_absolute(url: str) -> str:
     parts = urlsplit(url)
     if parts.username is not None or parts.password is not None:
         raise ScopeViolation('redirect destination must not contain userinfo', rule_code='scope-invalid')
-    return _canonical_url_shape(url)
+    return canonical_url_shape(url)
 
 
 def _normalized_location(item: HttpEvidence) -> str | None:
@@ -102,7 +101,7 @@ def _prepare_probe(candidate: UrlFetchCandidate, scope: Scope, destination: str)
     """Authorize one outer request shape. Destination authorization was completed by the caller."""
     if candidate.lead_kind != 'open-redirect':
         raise ScopeViolation('candidate is not an open-redirect lead', rule_code='scope-invalid')
-    _check_safe_candidate_invariants(candidate)
+    check_safe_candidate_invariants(candidate)
     check_url(scope, candidate.url)
     try:
         probe_url = replace_query_parameter(candidate.url, candidate.parameter, destination)
