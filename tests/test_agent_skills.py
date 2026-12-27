@@ -529,3 +529,17 @@ async def test_skill_activation_audits_once_for_writable_deps_and_never_for_revi
     assert recorded[0].tool == 'load_skill'
     assert recorded[0].args == {'skill': 'demo-playbook'}
     assert recorded[0].result == {'loaded': True}
+
+
+def test_header_review_skill_documents_cors_reflection_and_nonce_cookies() -> None:
+    """#530, #532: header-review stays diagnostic-clean, within cap, and aligned with v1.4 rules."""
+    registry = build_registry()
+    skill = registry.skills['header-review']
+    assert [d for d in registry.diagnostics if d.skill == 'header-review'] == []
+    text = skill_text(skill)
+    assert len(text) < MAX_SKILL_CHARS
+    assert 'Reflected CORS origin with credentials' in text
+    assert 'Vary: Origin' in text
+    assert 'same-site' in text.lower()
+    assert 'cookie:XSRF_NONCE_*' in text
+    assert 'cookie:PREFIX_*' in text

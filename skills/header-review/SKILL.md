@@ -38,12 +38,17 @@ on API payloads or redirects do not generate false positives.
 - **Aggregation (#38).** Findings aggregate per host and issue class: one finding per
   (host, subject) with every affected evidence ID attached, so a large capture produces one
   `Missing HSTS header` finding per host, not one per exchange.
-- **Precision rules (#38).** Classify session cookies by whole name tokens (`sid` must not
-  match `inside`); CSRF double-submit cookies do not require `HttpOnly`; accept a quoted
-  HSTS `max-age` and treat an unparseable one as a malformed-directive finding, not
-  `max-age=0`; do not flag `'unsafe-inline'` when a nonce/hash makes it inert; rate passive
-  wildcard-with-credentials CORS `medium` (the exploitable reflected-origin variant needs an
-  active probe).
+- **Precision rules (#38, #530, #532).** Classify session cookies by whole name tokens
+  (`sid` must not match `inside`, stripping `__Host-Http-`, `__Secure-`, `__Host-`, and
+  `__Http-` prefixes); CSRF double-submit cookies do not require `HttpOnly`; dynamic/nonce-
+  suffixed cookie names (e.g. `XSRF_NONCE_<random>`) normalize into wildcard families
+  (`cookie:XSRF_NONCE_*`) with bounded sample names; accept a quoted HSTS `max-age` and treat
+  an unparseable one as a malformed-directive finding, not `max-age=0`; do not flag
+  `'unsafe-inline'` when a nonce/hash makes it inert; rate passive `*`/`null` CORS with
+  credentials `medium` (`Permissive CORS with credentials`), and flag reflected cross-origin
+  `Origin` headers with credentials as `Reflected CORS origin with credentials` (`high` for
+  cross-site or `http://`-on-`https://` scheme downgrade; `low` for schemeful same-site
+  pending explicit allowlist confirmation; note missing `Vary: Origin`).
 - **Insufficient evidence.** When `Content-Type` is missing or the exchange is a
   `body_refused` stub without headers, record insufficient evidence rather than guessing.
 - **Secret redaction.** Never echo raw `Set-Cookie` values, session tokens, or
@@ -63,7 +68,8 @@ on API payloads or redirects do not generate false positives.
 | Missing or unsafe CSP | HTML response lacks `Content-Security-Policy` or allows `unsafe-inline` / wildcard `script-src` | `medium` |
 | Missing `X-Content-Type-Options` | Response lacks `X-Content-Type-Options: nosniff` | `low` |
 | Weak `Set-Cookie` attributes | Session-like cookie lacks `HttpOnly`, `Secure` (on HTTPS), or `SameSite` | `low` / `medium` |
-| Permissive CORS with credentials | `Access-Control-Allow-Origin: *` or unvalidated origin reflection paired with `Access-Control-Allow-Credentials: true` | `medium` |
+| Permissive CORS with credentials | `Access-Control-Allow-Origin: *` or `null` paired with `Access-Control-Allow-Credentials: true` | `medium` |
+| Reflected CORS origin with credentials | Captured cross-origin request `Origin` reflected in `Access-Control-Allow-Origin` with `Access-Control-Allow-Credentials: true` (same-origin excluded; missing `Vary: Origin` noted) | `high` (cross-site or `http://`-on-`https://` downgrade) / `low` (schemeful same-site pending allowlist check) |
 
 ## Output Discipline
 
