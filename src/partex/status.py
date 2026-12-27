@@ -29,7 +29,6 @@ from .models import (
     Finding,
     HttpEvidence,
     Scope,
-    Severity,
     get_header,
     redact,
 )
@@ -42,7 +41,6 @@ type StatusStore = RunReader | RunStore
 type CheckMode = Literal['active', 'passive']
 type CoverageOutcome = Literal['reported', 'no_issue_found', 'needs_follow_up', 'not_applicable']
 
-_SEVERITIES: tuple[Severity, ...] = tuple(sorted(SEVERITY_RANK, key=lambda s: -SEVERITY_RANK[s]))
 _OUTCOME_ORDER: tuple[CoverageOutcome, ...] = ('reported', 'no_issue_found', 'needs_follow_up', 'not_applicable')
 _DEFAULT_UNLOADED_SHOWN = 6
 _DEFAULT_COVERAGE_PER_OUTCOME = 8

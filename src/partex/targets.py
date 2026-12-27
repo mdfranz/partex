@@ -23,7 +23,6 @@ from .models import (
     Finding,
     HttpEvidence,
     Scope,
-    Severity,
     get_header,
     redact,
 )
@@ -50,7 +49,6 @@ _GENERIC_TITLE_RE = re.compile(
 _BANNER_HEADERS = ('server', 'x-powered-by', 'x-aspnet-version', 'x-generator')
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _STATUS_RANK = {'verified': 2, 'verification_failed': 1, 'reported': 0}
-_SEVERITIES: tuple[Severity, ...] = tuple(sorted(SEVERITY_RANK, key=lambda s: -SEVERITY_RANK[s]))
 _COVERAGE_GAP_OUTCOMES = frozenset({'not_applicable', 'needs_follow_up'})
 
 

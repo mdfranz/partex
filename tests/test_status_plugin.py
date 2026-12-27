@@ -1142,7 +1142,7 @@ def test_journey_replaces_a_malformed_saved_url(tool: str) -> None:
     assert 'LEAK' not in text
 
 
-def test_a_malformed_artifact_url_counts_by_content_type_in_status_and_targets() -> None:
+def test_a_malformed_artifact_url_counts_by_content_type_in_display_and_status() -> None:
     artifact = _artifact_ev('http://[broken')
     assert is_js_artifact(artifact)
     rollup = build_status_rollup(
