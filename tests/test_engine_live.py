@@ -6,12 +6,10 @@ request log untouched — no bytes on the wire.
 """
 
 import http.server
-import importlib.util
 import json
 import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from types import ModuleType
 from typing import cast
 
 import pytest
@@ -33,30 +31,7 @@ from partex.storage import RunStore
 from partex.target import ScopedHttpClient
 
 # tmp_store comes from the root conftest's pytest_plugins (registered there by #8).
-
-_TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
-
-
-def _load_target_app() -> ModuleType:
-    spec = importlib.util.spec_from_file_location('partex_fixture_target_app', _TARGET_APP)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture
-def target_app() -> Iterator[FixtureApp]:
-    """The deliberately vulnerable fixture app on an ephemeral localhost port."""
-    app = _load_target_app()
-    server = app.make_server()
-    thread = app.serve_thread(server)
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+# target_app comes from tests/plugins/target_app.py (registered in the root conftest).
 
 
 def engagement_dir(tmp_path: Path, server: FixtureApp, **scope: object) -> Path:

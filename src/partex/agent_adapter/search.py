@@ -11,6 +11,7 @@ audited without result bodies, and returned framed as untrusted data. When the s
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
@@ -370,17 +371,39 @@ async def verify_search_model(agent: Agent[None, str], *, spec: str) -> RunUsage
     Returns the probe's :class:`RunUsage` so the caller can include it in run totals once the store opens.
     Raises :class:`PartexError` (``search-unavailable``). The message never carries the provider's response body.
     """
-    try:
-        with anyio.fail_after(SEARCH_PROBE_TIMEOUT):
-            result = await agent.run(SEARCH_PROBE_QUERY)
-    except ModelHTTPError as exc:
-        reason = f'the provider returned HTTP {exc.status_code}; check the model ID and its API key'
-    except TimeoutError:
-        reason = f'no answer within {SEARCH_PROBE_TIMEOUT:.0f}s'
-    except (AgentRunError, UserError, PartexError, OSError) as exc:  # str(exc) can carry the response body
-        reason = type(exc).__name__
-    else:
-        return result.usage
+    suppress_unconfigured_warning()
+    span_attrs: dict[str, Any] = {'model': spec, 'startup_probe': True}
+    provider = spec.partition(':')[0] if ':' in spec else ''
+    if provider:
+        span_attrs['provider'] = provider
+    reason: str | None = None
+    with isolate_agent_baggage(), ExitStack() as stack:
+        span = stack.enter_context(logfire.span('partex.web_search_probe', **span_attrs))
+        try:
+            with anyio.fail_after(SEARCH_PROBE_TIMEOUT):
+                result = await agent.run(SEARCH_PROBE_QUERY)
+        except ModelHTTPError as exc:
+            reason = f'the provider returned HTTP {exc.status_code}; check the model ID and its API key'
+            span.set_attribute('error', f'http_{exc.status_code}')
+            span.set_attribute('error_type', type(exc).__name__)
+            stack.close()
+        except TimeoutError as exc:
+            reason = f'no answer within {SEARCH_PROBE_TIMEOUT:.0f}s'
+            span.set_attribute('error', 'timeout')
+            span.set_attribute('error_type', type(exc).__name__)
+            stack.close()
+        except (AgentRunError, UserError, PartexError, OSError) as exc:  # str(exc) can carry the response body
+            reason = type(exc).__name__
+            span.set_attribute('error', reason)
+            span.set_attribute('error_type', reason)
+            stack.close()
+        except BaseException as exc:
+            span.set_attribute('error_type', type(exc).__name__)
+            stack.close()
+            raise
+        else:
+            span.set_attribute('ok', True)
+            return result.usage
     raise PartexError(
         f'web search model {spec} is not working: {reason}. Fix --search-model or omit it.',
         rule_code='search-unavailable',

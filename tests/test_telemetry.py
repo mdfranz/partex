@@ -738,6 +738,10 @@ async def test_dual_sink_live_session_redacts_credentials_preserves_run_code_obj
     assert '/api/session/123' not in remote_target_paths
     assert f'/api/session/{uuid_seg}' not in remote_target_paths
     assert remote_target_paths.count('/api/session/[redacted]') == 2
+    assert '/api/users/123/roles/2' not in remote_target_paths
+    assert '/api/users/123' not in remote_target_paths
+    assert '/api/users/[redacted]/roles/[redacted]' in remote_target_paths
+    assert '/api/users/[redacted]' in remote_target_paths
 
     # 4. Auxiliary roles emit curated partex.decision / partex.web_search spans without leaking prompt/result bodies,
     # and no httpx target-client spans exist.
@@ -1009,3 +1013,113 @@ async def test_isolate_agent_baggage_restores_parent_baggage_on_cancellation() -
 
     assert inside_snapshot == {'run_id': 'run_cancel_507', 'custom.key': 'kept'}
     assert restored_in_task == parent_baggage
+
+
+def test_transform_target_path_only_transforms_top_level_target_path() -> None:
+    """#496: transform_target_path scrubs top-level target_path attribute/message entries only."""
+    from logfire.types import StringValue
+
+    from partex.telemetry import transform_target_path
+
+    jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl'
+    assert transform_target_path(StringValue(('attributes', 'target_path'), f'/api/verify/{jwt}')) == (
+        '/api/verify/[redacted]'
+    )
+    assert transform_target_path(StringValue(('message', 'target_path'), f'/api/verify/{jwt}')) == (
+        '/api/verify/[redacted]'
+    )
+    assert transform_target_path(StringValue(('attributes', 'path'), f'/api/verify/{jwt}')) == f'/api/verify/{jwt}'
+    assert (
+        transform_target_path(StringValue(('attributes', 'nested', 'target_path'), f'/api/verify/{jwt}'))
+        == f'/api/verify/{jwt}'
+    )
+    assert transform_target_path(StringValue(('attributes', 'target_path'), '[redacted]')) == '[redacted]'
+
+
+async def test_verify_search_model_emits_named_probe_span_and_inherits_run_id_when_bound(
+    in_memory_span_exporter: InMemorySpanExporter,
+) -> None:
+    """#496: verify_search_model emits partex.web_search_probe, inherits run_id in a run trace, and hides raw errors."""
+    from pydantic_ai import ModelProfile, WebSearchTool
+    from pydantic_ai.exceptions import ModelHTTPError
+    from pydantic_ai.models import ModelRequestParameters
+    from pydantic_ai.settings import ModelSettings
+    from pydantic_ai.usage import RequestUsage
+
+    from partex.agent_adapter.search import verify_search_model
+    from partex.errors import PartexError
+
+    class _FakeProbeModel(FunctionModel):
+        def __init__(self, *, fail_body: str | None = None) -> None:
+            self._fail_body = fail_body
+            super().__init__(
+                lambda _m, _i: ModelResponse(parts=[]),
+                model_name='fake-search',
+                profile=ModelProfile(supported_native_tools=frozenset({WebSearchTool})),
+            )
+
+        async def request(
+            self,
+            messages: list[ModelMessage],
+            model_settings: ModelSettings | None,
+            model_request_parameters: ModelRequestParameters,
+        ) -> ModelResponse:
+            if self._fail_body is not None:
+                raise ModelHTTPError(status_code=404, model_name='missing', body=self._fail_body)
+            return ModelResponse(
+                parts=[TextPart('ok')],
+                usage=RequestUsage(input_tokens=5, output_tokens=3),
+                model_name='fake-search',
+            )
+
+    logfire.instrument_pydantic_ai()
+
+    # (a) Standalone pre-DB call emits partex.web_search_probe with startup_probe=True and nests child agent spans.
+    usage = await verify_search_model(
+        build_search_agent(_FakeProbeModel(), provider='google'), spec='google:fake-search'
+    )
+    assert usage.requests == 1 and usage.input_tokens == 5 and usage.output_tokens == 3
+    spans_a = in_memory_span_exporter.get_finished_spans()
+    probe_a = next(sp for sp in spans_a if sp.name == 'partex.web_search_probe')
+    assert probe_a.context is not None
+    attrs_a = dict(probe_a.attributes or {})
+    assert attrs_a['model'] == 'google:fake-search'
+    assert attrs_a['provider'] == 'google'
+    assert attrs_a['startup_probe'] is True
+    assert attrs_a['ok'] is True
+    child_a = next(sp for sp in spans_a if sp.name.startswith('invoke_agent '))
+    assert child_a.context is not None and child_a.context.trace_id == probe_a.context.trace_id
+    assert child_a.parent is not None and child_a.parent.span_id == probe_a.context.span_id
+    in_memory_span_exporter.clear()
+
+    # (b) Inside run_span, probe inherits run_id, nests under partex.run, and avoids gen_ai baggage conflicts.
+    with (
+        logfire.set_baggage(**{'gen_ai.agent.name': 'partex_tester_agent'}),
+        run_span('run_probe_496', 'agent'),
+    ):
+        await verify_search_model(build_search_agent(_FakeProbeModel(), provider='google'), spec='google:fake-search')
+    spans_b = in_memory_span_exporter.get_finished_spans()
+    parent_b = next(sp for sp in spans_b if sp.name == 'partex.run')
+    probe_b = next(sp for sp in spans_b if sp.name == 'partex.web_search_probe')
+    assert parent_b.context is not None
+    assert probe_b.parent is not None and probe_b.parent.span_id == parent_b.context.span_id
+    attrs_b = dict(probe_b.attributes or {})
+    assert attrs_b['run_id'] == 'run_probe_496'
+    assert attrs_b['startup_probe'] is True
+    assert not [key for key in attrs_b if key.startswith('baggage_conflict.')]
+    in_memory_span_exporter.clear()
+
+    # (c) Failure records error class and HTTP status without leaking raw provider response body.
+    raw_sentinel = 'PROBE_RAW_BODY_SENTINEL'
+    with pytest.raises(PartexError) as exc_info:
+        await verify_search_model(
+            build_search_agent(_FakeProbeModel(fail_body=raw_sentinel), provider='google'),
+            spec='google:missing',
+        )
+    assert exc_info.value.rule_code == 'search-unavailable'
+    spans_c = in_memory_span_exporter.get_finished_spans()
+    probe_c = next(sp for sp in spans_c if sp.name == 'partex.web_search_probe')
+    attrs_c = dict(probe_c.attributes or {})
+    assert attrs_c['error'] == 'http_404'
+    assert attrs_c['error_type'] == 'ModelHTTPError'
+    assert raw_sentinel not in probe_c.to_json()

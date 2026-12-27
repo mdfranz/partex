@@ -8,10 +8,11 @@ from typing import Any
 
 import anyio
 import pytest
+from factories import make_finding, make_http_evidence
 from inline_snapshot import snapshot
 
 from partex.export import IncludeSecretsWarning, export_run_data, export_run_json, write_run_export
-from partex.ids import evidence_id, finding_id, verification_id
+from partex.ids import evidence_id, verification_id
 from partex.models import (
     ConfigEvidence,
     ConfigExcerpt,
@@ -19,9 +20,6 @@ from partex.models import (
     Evidence,
     Finding,
     HttpEvidence,
-    HttpExchange,
-    HttpRequest,
-    HttpResponse,
     Scope,
     Severity,
     Verification,
@@ -48,24 +46,15 @@ def _make_http_evidence(
     secret_fields: list[str] | None = None,
     source: str = 'capture:0',
 ) -> HttpEvidence:
-    item = HttpEvidence(
-        id='',
+    return make_http_evidence(
+        'GET',
+        f'https://app.example.test{path}',
+        headers=headers,
+        response_headers=response_headers or [('Content-Type', 'text/html')],
+        body=f'<p>{path}</p>',
         source=source,
-        http=HttpExchange(
-            request=HttpRequest(
-                method='GET',
-                url=f'https://app.example.test{path}',
-                headers=headers or [],
-            ),
-            response=HttpResponse(
-                status_code=200,
-                headers=response_headers or [('Content-Type', 'text/html')],
-                body=f'<p>{path}</p>',
-            ),
-        ),
-        secret_fields=secret_fields or [],
+        secret_fields=secret_fields,
     )
-    return item.model_copy(update={'id': evidence_id(item)})
 
 
 def _make_config_evidence(
@@ -93,21 +82,13 @@ def _make_finding(
     status: str = 'reported',
     verification_id_val: str | None = None,
 ) -> Finding:
-    ev_ids = [item.id for item in evidence]
-    return Finding.model_validate(
-        {
-            'id': finding_id(check_id, f'test:{title}', title, ev_ids),
-            'check_id': check_id,
-            'check_version': '1.0.0',
-            'severity': severity,
-            'subject': f'test:{title}',
-            'title': title,
-            'description': f'Detail for {title}',
-            'evidence_ids': ev_ids,
-            'remediation': f'Fix {title}',
-            'status': status,
-            'verification_id': verification_id_val,
-        }
+    return make_finding(
+        check_id,
+        severity,
+        title,
+        evidence,
+        status=status,
+        verification_id=verification_id_val,
     )
 
 
