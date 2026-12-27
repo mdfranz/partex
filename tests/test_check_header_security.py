@@ -11,6 +11,7 @@ from partex.checks.header_security import (
     CHECK_ID,
     CHECK_VERSION,
     MAX_LISTED_COOKIE_NAMES,
+    MAX_LISTED_ORIGINS,
     MAX_LISTED_URLS,
     HeaderSecurityCheck,
     _is_session_cookie,
@@ -501,10 +502,11 @@ def test_cors_wildcard_with_credentials():
     titles = _findings_by_title(findings)
     assert 'Permissive CORS with credentials' in titles
     f = titles['Permissive CORS with credentials']
-    # #38: browsers reject the literal pair; the exploitable reflected-origin variant
-    # needs an active probe — passive review rates it medium, not high.
+    # #38, #530: browsers reject the literal pair; passive review rates it medium, not high,
+    # and points to captured cross-origin reflection rather than claiming an active probe is required.
     assert f.severity == 'medium'
     assert 'reflected-origin' in f.description
+    assert 'needs an active probe' not in f.description
 
 
 def test_cors_null_with_credentials():
@@ -1337,6 +1339,92 @@ def test_cors_reflected_cross_site_boundaries_rated_high():
         assert origin in f.description
 
 
+def test_cors_reflected_shared_hosting_and_cctld_boundaries():
+    """Tenants on regional cloud/shared-hosting suffixes and multi-label ccTLDs are cross-site."""
+    check = HeaderSecurityCheck()
+    high_cases = [
+        ('https://app1-abc.a.run.app/me', 'https://app2-xyz.a.run.app'),
+        ('https://app1.onrender.com/me', 'https://app2.onrender.com'),
+        ('https://app1.uc.r.appspot.com/me', 'https://app2.uc.r.appspot.com'),
+        ('https://bucket1.s3.us-east-1.amazonaws.com/me', 'https://bucket2.s3.us-east-1.amazonaws.com'),
+        ('https://bucket1.s3-us-west-2.amazonaws.com/me', 'https://bucket2.s3-us-west-2.amazonaws.com'),
+        ('https://api1.execute-api.us-east-1.amazonaws.com/me', 'https://api2.execute-api.us-east-1.amazonaws.com'),
+        ('https://app.co.kr/me', 'https://evil.co.kr'),
+        ('https://app.com.tr/me', 'https://evil.com.tr'),
+    ]
+    for url, origin in high_cases:
+        ev = _http_evidence(
+            url=url,
+            req_headers={'Origin': origin},
+            resp_headers={
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': origin,
+                'Access-Control-Allow-Credentials': 'true',
+                'Vary': 'Origin',
+            },
+            resp_body='{}',
+        )
+        f = _findings_by_title(check.review([ev]))['Reflected CORS origin with credentials']
+        assert f.severity == 'high', (url, origin)
+        assert 'explicitly trusted and allowlisted' in f.description
+
+    low_cases = [
+        ('https://app1-abc.a.run.app/me', 'https://sub.app1-abc.a.run.app'),
+        ('https://api.app.co.kr/me', 'https://www.app.co.kr'),
+    ]
+    for url, origin in low_cases:
+        ev = _http_evidence(
+            url=url,
+            req_headers={'Origin': origin},
+            resp_headers={
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': origin,
+                'Access-Control-Allow-Credentials': 'true',
+                'Vary': 'Origin',
+            },
+            resp_body='{}',
+        )
+        f = _findings_by_title(check.review([ev]))['Reflected CORS origin with credentials']
+        assert f.severity == 'low', (url, origin)
+
+
+def test_cors_reflected_origin_list_is_capped():
+    """Fuzzing captures with many distinct reflected origins cap the listed names deterministically."""
+    check = HeaderSecurityCheck()
+    total = MAX_LISTED_ORIGINS + 5
+    origins = [f'https://evil-{i:02d}.other.test' for i in range(total)]
+    evs = [
+        _http_evidence(
+            url=f'https://api.example.com/p{i}',
+            req_headers={'Origin': origin},
+            resp_headers={
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': origin,
+                'Access-Control-Allow-Credentials': 'true',
+                'Vary': 'Origin',
+            },
+            resp_body='{}',
+        )
+        for i, origin in enumerate(origins)
+    ]
+    forward = [f for f in check.review(evs) if f.title == 'Reflected CORS origin with credentials']
+    backward = [f for f in check.review(list(reversed(evs))) if f.title == 'Reflected CORS origin with credentials']
+    assert len(forward) == 1
+    f = forward[0]
+    assert f.severity == 'high'
+    assert f.evidence_ids == sorted(ev.id for ev in evs)
+    for origin in origins[:MAX_LISTED_ORIGINS]:
+        assert origin in f.description
+    for origin in origins[MAX_LISTED_ORIGINS:]:
+        assert origin not in f.description
+    assert '… and 5 more' in f.description
+    assert f.description == backward[0].description
+
+    at_cap = [f for f in check.review(evs[:MAX_LISTED_ORIGINS]) if f.title == 'Reflected CORS origin with credentials']
+    assert len(at_cap) == 1
+    assert 'more' not in at_cap[0].description
+
+
 def test_cors_reflected_multiple_origins_aggregate_and_escalate():
     check = HeaderSecurityCheck()
     ev_same = _http_evidence(
@@ -1484,6 +1572,7 @@ def test_normalize_cookie_name_dynamic_patterns():
         'APP_XSRF_NONCE_a1B2c3D4e5F6g7H8_i9J0': 'APP_XSRF_NONCE_*',
         '__Host-xsrf_a1b2c3d4': '__Host-xsrf_*',
         'my_oauth2_v2_x1y2z3w4': 'my_oauth2_v2_*',
+        'csrf_kPqR3sTuVwXy': 'csrf_*',
     }
     for raw, expected in cases.items():
         assert _normalize_cookie_name(raw) == expected, raw
@@ -1501,6 +1590,12 @@ def test_normalize_cookie_name_preserves_static_names():
         'session_v2',
         '__Host-auth',
         '_session1234abcd',
+        'auth_oauth2callback',
+        'session_sha256sum',
+        'auth_OAuth2Callback',
+        'session_base64url',
+        'auth_sha256sum_v2',
+        'auth_oauth2callback_1',
     ):
         assert _normalize_cookie_name(name) == name, name
 
@@ -1578,3 +1673,27 @@ def test_dynamic_nonce_cookie_mixed_missing_attributes_escalates_to_medium():
 def test_rfc6265bis_http_cookie_prefixes_classified():
     assert _is_session_cookie('__Host-Http-sid') is True
     assert _is_session_cookie('__Http-session') is True
+
+
+def test_http_prefix_enforces_httponly_even_for_csrf_cookies():
+    """__Http- and __Host-Http- mandate HttpOnly per RFC 6265bis even on CSRF-named cookies."""
+    check = HeaderSecurityCheck()
+    for cookie in (
+        '__Host-Http-csrf=x; Secure; SameSite=Strict',
+        '__Http-xsrf=x; Secure; SameSite=Lax',
+    ):
+        ev = _http_evidence(
+            url='https://example.test/',
+            resp_headers={'Content-Type': 'text/html', 'Set-Cookie': cookie},
+        )
+        f = _findings_by_title(check.review([ev]))['Weak Set-Cookie attributes']
+        assert 'HttpOnly' in f.description, cookie
+
+    clean = _http_evidence(
+        url='https://example.test/',
+        resp_headers={
+            'Content-Type': 'text/html',
+            'Set-Cookie': '__Host-Http-csrf=x; Secure; HttpOnly; SameSite=Strict',
+        },
+    )
+    assert 'Weak Set-Cookie attributes' not in _findings_by_title(check.review([clean]))

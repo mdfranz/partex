@@ -82,18 +82,22 @@ redirect `HttpExchange` records.
   plus a curated classic-name list — `sid` inside `inside` or `user` inside `user_prefs` is
   not a session cookie. CSRF double-submit cookies (`csrf`/`xsrf` tokens) are
   security-relevant but legitimately JS-readable: `Secure`/`SameSite` apply, `HttpOnly` does
-  not.
+  not — **except** when prefixed with `__Http-` or `__Host-Http-`, which always require
+  `HttpOnly` under RFC 6265bis.
 - **Dynamic/nonce cookie-name normalization (#532):** per-request nonce cookie names
   (after stripping any recognized prefix above) collapse after the delimiter (`_`, `-`, `.`)
   into a wildcard family `cookie:PREFIX_*` when the tail is:
   - a canonical UUID;
-  - a single alphanumeric ASCII segment of length >= 8 containing both a letter and a digit;
-    or
+  - a single alphanumeric ASCII segment of length >= 8 containing both a letter and a digit
+    that is hex, has >= 2 separate digit runs, or has length >= 12 with >= 4 adjacent-letter
+    case transitions; or
   - a delimited `[A-Za-z0-9_-]+` tail of length >= 12 containing `_` or `-` and both a
     letter and a digit, not starting with a short version word (`v2`, `oauth2`), where every
-    chunk is nonce-like (has a digit, is < 3 chars, or is mixed-case) and at least one chunk
+    chunk is nonce-like (chunks of length >= 8 must pass the single-segment nonce check;
+    shorter chunks have a digit, are < 3 chars, or are mixed-case) and at least one chunk
     mixes letters and digits.
-  Numeric-only suffixes (e.g. `token_1`, `session_12345678`) are left uncollapsed. Static
+  Numeric-only suffixes (e.g. `token_1`, `session_12345678`) and fixed word/algorithm names
+  (e.g. `auth_oauth2callback`, `session_sha256sum`) are left uncollapsed. Static
   cookies sharing a family's prefix (e.g. `csrf_token` alongside `csrf_token_<nonce>`) stay
   separate findings (`cookie:csrf_token` vs `cookie:csrf_token_*`).
 - **Boundary:** Attribute gaps are this check's finding class. Session semantics —
@@ -124,16 +128,20 @@ redirect `HttpExchange` records.
       schemeful same-site rules) is rated `high` across **all** HTTP status codes, including
       `3xx` redirects and `401` challenges — echoing an arbitrary origin on an
       unauthenticated error/redirect still demonstrates origin-agnostic CORS logic even
-      though browsers block credentialed preflight `401`/`302` responses.
+      though browsers block credentialed preflight `401`/`302` responses. Readers should
+      confirm any reflected cross-site origin is not an explicitly trusted allowlist entry.
     - **Schemeful same-site reflection (`low`):** reflection of a same-scheme subdomain or
       parent/sibling origin (e.g. `https://app.example.com` -> `https://api.example.com`)
       is rated `low` with a note to confirm an explicit allowlist is enforced rather than
       arbitrary reflection. Without a bundled Public Suffix List, `header-security` uses an
-      approximate eTLD+1 heuristic covering common multi-label TLDs (e.g. `co.uk`,
-      `com.au`, `co.jp`) and shared-hosting suffixes (`github.io`, `pages.dev`,
-      `vercel.app`, `netlify.app`, `herokuapp.com`, `web.app`, `azurewebsites.net`,
-      `appspot.com`, `run.app`, `cloudfront.net`, `s3.amazonaws.com`); uncommon
-      multi-label public suffixes may be treated as same-site and need operator review.
+      approximate eTLD+1 heuristic covering common multi-label ccTLDs (e.g. `co.uk`,
+      `com.au`, `co.jp`, `co.kr`, `com.tr`, `com.tw`, etc.) and shared-hosting / regional
+      cloud suffixes (`a.run.app`, `run.app`, `*.r.appspot.com`, `appspot.com`,
+      `onrender.com`, `s3.<region>.amazonaws.com`, `s3-<region>.amazonaws.com`,
+      `execute-api.<region>.amazonaws.com`, `github.io`, `pages.dev`, `vercel.app`,
+      `netlify.app`, `herokuapp.com`, `web.app`, `azurewebsites.net`, `cloudfront.net`,
+      etc.); uncommon multi-label public suffixes may be treated as same-site and need
+      operator review.
     - **`Vary: Origin` caching note:** when ACAO dynamically reflects `Origin` and the
       response omits `Vary: Origin` (or `Vary: *`), the finding notes the cross-origin
       cache-poisoning risk.
@@ -178,5 +186,6 @@ redirect `HttpExchange` records.
   `Reflected CORS origin with credentials` (`high` cross-site / `low` schemeful same-site)
   never merge into contradictory descriptions. When both same-site and cross-site reflected
   origins hit the same host, the aggregated finding carries the max severity (`high`) and
-  lists every reflected origin sorted in the description.
+  lists reflected origins sorted, capped at `MAX_LISTED_ORIGINS = 10` per summary with a
+  remainder count (all evidence IDs are kept).
 - Descriptions name the affected host and the count of captured responses.

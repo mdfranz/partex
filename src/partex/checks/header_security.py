@@ -38,6 +38,7 @@ finding says so.
 """
 
 import ipaddress
+import itertools
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -54,6 +55,8 @@ MAX_LISTED_URLS = 50
 """Affected URLs named in one grouped finding's description; the rest are counted (every evidence ID is kept)."""
 MAX_LISTED_COOKIE_NAMES = 5
 """Sample cookie names shown when dynamic/nonce cookies collapse into one wildcard finding (#532)."""
+MAX_LISTED_ORIGINS = 10
+"""Reflected CORS origins named in one grouped finding's description; the rest are counted (#530)."""
 CHECK_TITLE = 'HTTP Response Header Security'
 CHECK_DESCRIPTION = (
     'Evaluate HTTP responses for missing or misconfigured security headers: HSTS, CSP '
@@ -89,9 +92,47 @@ _SHARED_HOSTING_SUFFIXES = (
 )
 
 # Extended public/shared-hosting suffixes for approximate CORS same-site classification (#530).
+# Label-pattern tuples support exact labels, single-label '*' wildcards, and prefix-* wildcards
+# (e.g. 's3-*'), sorted longest-first so the most specific rule always wins deterministically.
 # Kept separate from _SHARED_HOSTING_SUFFIXES so framing-control behavior stays unchanged.
-_CORS_SHARED_HOSTING_SUFFIXES = frozenset(
-    (*_SHARED_HOSTING_SUFFIXES, 'appspot.com', 'run.app', 'cloudfront.net', 's3.amazonaws.com')
+_CORS_SHARED_HOSTING_SUFFIX_PATTERNS: tuple[tuple[str, ...], ...] = tuple(
+    sorted(
+        {
+            *(tuple(suffix.split('.')) for suffix in _SHARED_HOSTING_SUFFIXES),
+            ('s3', 'dualstack', '*', 'amazonaws', 'com'),
+            ('*', 'r', 'appspot', 'com'),
+            ('s3', '*', 'amazonaws', 'com'),
+            ('s3-website', '*', 'amazonaws', 'com'),
+            ('execute-api', '*', 'amazonaws', 'com'),
+            ('*', 'elb', 'amazonaws', 'com'),
+            ('*', 'compute', 'amazonaws', 'com'),
+            ('lambda-url', '*', 'on', 'aws'),
+            ('s3-*', 'amazonaws', 'com'),
+            ('*', 'awsapprunner', 'com'),
+            ('a', 'run', 'app'),
+            ('up', 'railway', 'app'),
+            ('s3', 'amazonaws', 'com'),
+            ('storage', 'googleapis', 'com'),
+            ('run', 'app'),
+            ('appspot', 'com'),
+            ('onrender', 'com'),
+            ('cloudfront', 'net'),
+            ('fly', 'dev'),
+            ('workers', 'dev'),
+            ('firebaseapp', 'com'),
+            ('cloudfunctions', 'net'),
+            ('gitlab', 'io'),
+            ('railway', 'app'),
+            ('amplifyapp', 'com'),
+            ('azurestaticapps', 'net'),
+            ('hf', 'space'),
+            ('streamlit', 'app'),
+            ('deno', 'dev'),
+            ('replit', 'app'),
+            ('glitch', 'me'),
+        },
+        key=lambda pattern: (-len(pattern), pattern),
+    )
 )
 
 # Common multi-label public suffixes handled without bundling a full Public Suffix List (#530).
@@ -101,20 +142,74 @@ _COMMON_SECOND_LEVEL_TLDS = frozenset(
         'org.uk',
         'ac.uk',
         'gov.uk',
+        'me.uk',
+        'ltd.uk',
+        'plc.uk',
         'com.au',
         'net.au',
         'org.au',
+        'gov.au',
+        'edu.au',
         'co.jp',
         'ne.jp',
         'or.jp',
+        'ac.jp',
+        'go.jp',
         'com.br',
+        'net.br',
+        'org.br',
         'co.nz',
+        'org.nz',
+        'net.nz',
         'co.in',
+        'net.in',
+        'org.in',
+        'gov.in',
+        'ac.in',
         'com.sg',
         'com.hk',
         'co.za',
+        'org.za',
+        'net.za',
         'com.mx',
+        'org.mx',
         'com.cn',
+        'net.cn',
+        'org.cn',
+        'gov.cn',
+        'co.kr',
+        'or.kr',
+        'go.kr',
+        'ne.kr',
+        'com.tr',
+        'org.tr',
+        'net.tr',
+        'gov.tr',
+        'com.tw',
+        'org.tw',
+        'net.tw',
+        'co.id',
+        'or.id',
+        'co.il',
+        'org.il',
+        'co.th',
+        'or.th',
+        'com.my',
+        'com.ph',
+        'com.vn',
+        'com.ar',
+        'com.co',
+        'com.pe',
+        'com.ua',
+        'com.pl',
+        'com.pk',
+        'com.ng',
+        'com.eg',
+        'com.sa',
+        'co.ke',
+        'com.es',
+        'org.es',
+        'eu.org',
     }
 )
 
@@ -124,6 +219,8 @@ _COOKIE_PREFIXES = ('__host-http-', '__secure-', '__host-', '__http-')
 _UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 _DELIMITED_TAIL_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 _VERSION_WORD_RE = re.compile(r'^(?:[a-z]+|[A-Z]+)\d{1,2}$')
+_HEX_RE = re.compile(r'^[0-9a-fA-F]+$')
+_DIGIT_RUN_RE = re.compile(r'\d+')
 
 _LOOPBACK_HOSTS = frozenset({'localhost', '127.0.0.1', '::1'})
 
@@ -176,10 +273,38 @@ def _strip_cookie_prefix(name: str) -> tuple[str, str]:
     return '', name
 
 
+def _is_single_segment_nonce(tail: str) -> bool:
+    """True when one alphanumeric ASCII segment of length >= 8 looks like a nonce, not a fixed word.
+
+    Requires both a letter and a digit plus at least one higher-entropy shape:
+    - hexadecimal (e.g. ``a1b2c3d4``, ``deadbeef01``);
+    - at least two separate digit runs (e.g. ``x1y2z3w4``, ``Ab3dEf7hJk9m``); or
+    - length >= 12 with at least 4 adjacent-letter case transitions (e.g. ``kPqR3sTuVwXy``).
+    """
+    if (
+        len(tail) < 8
+        or not tail.isascii()
+        or not tail.isalnum()
+        or not any(c.isalpha() for c in tail)
+        or not any(c.isdigit() for c in tail)
+    ):
+        return False
+    if _HEX_RE.fullmatch(tail):
+        return True
+    if len(_DIGIT_RUN_RE.findall(tail)) >= 2:
+        return True
+    case_transitions = sum(
+        a.isalpha() and b.isalpha() and a.isupper() != b.isupper() for a, b in itertools.pairwise(tail)
+    )
+    return len(tail) >= 12 and case_transitions >= 4
+
+
 def _is_nonce_part(part: str) -> bool:
     """True when one segment inside a delimited cookie suffix looks like a nonce chunk, not a plain word."""
     if not part or not part.isascii() or not part.isalnum():
         return False
+    if len(part) >= 8:
+        return _is_single_segment_nonce(part)
     if any(ch.isdigit() for ch in part):
         return True
     return len(part) < 3 or (not part.islower() and not part.isupper())
@@ -193,28 +318,23 @@ def _normalize_cookie_name(cookie_name: str) -> str:
     to ``*`` when it matches one of:
 
     - a canonical UUID;
-    - a single alphanumeric ASCII segment of length >= 8 containing both a letter and a digit;
+    - a single-segment nonce (length >= 8, alphanumeric ASCII with both letter and digit, and
+      either hex, >= 2 digit runs, or length >= 12 with >= 4 adjacent-letter case transitions);
     - a delimited ``[A-Za-z0-9_-]+`` tail of length >= 12 containing ``_`` or ``-``, both a letter
       and a digit, whose first chunk is not a short version word (``v2``, ``oauth2``), where every
-      chunk is nonce-like (contains a digit, is shorter than 3 chars, or is mixed-case), and at least
-      one chunk mixes letters and digits.
+      chunk is nonce-like (chunks of length >= 8 must pass the single-segment nonce check; shorter
+      chunks contain a digit, have length < 3, or are mixed-case), and at least one chunk mixes
+      letters and digits.
 
-    Numeric-only suffixes (e.g. ``token_1``, ``session_12345678``) and static names are left intact.
+    Numeric-only suffixes (e.g. ``token_1``, ``session_12345678``) and fixed names (e.g.
+    ``auth_oauth2callback``, ``session_sha256sum``) are left intact.
     """
     cookie_prefix, remainder = _strip_cookie_prefix(cookie_name)
     for idx, ch in enumerate(remainder):
         if idx == 0 or ch not in ('_', '-', '.'):
             continue
         tail = remainder[idx + 1 :]
-        if _UUID_RE.fullmatch(tail):
-            return f'{cookie_prefix}{remainder[:idx]}{ch}*'
-        if (
-            len(tail) >= 8
-            and tail.isascii()
-            and tail.isalnum()
-            and any(c.isalpha() for c in tail)
-            and any(c.isdigit() for c in tail)
-        ):
+        if _UUID_RE.fullmatch(tail) or _is_single_segment_nonce(tail):
             return f'{cookie_prefix}{remainder[:idx]}{ch}*'
         if (
             len(tail) >= 12
@@ -260,6 +380,11 @@ def _is_session_cookie(cookie_name: str) -> bool:
 def _is_csrf_cookie(cookie_name: str) -> bool:
     """True for CSRF double-submit cookies, which legitimately cannot be HttpOnly."""
     return any(token in _CSRF_TOKENS for token in _cookie_tokens(cookie_name))
+
+
+def _requires_httponly_prefix(cookie_name: str) -> bool:
+    """True when RFC 6265bis __Http- / __Host-Http- prefix mandates HttpOnly."""
+    return cookie_name.lower().startswith(('__http-', '__host-http-'))
 
 
 def _parse_set_cookie(header_value: str) -> tuple[str, dict[str, str]]:
@@ -414,6 +539,8 @@ class _Instance:
     """Extra context (report-only policy, obsolete X-Frame-Options, missing Vary: Origin); retained across the group."""
     sample_name: str = ''
     """Original cookie name when normalized into a wildcard family (#532), capped during aggregation."""
+    max_listed_details: int | None = None
+    """Optional cap on sorted ``{details}`` entries shown in the grouped finding description."""
     severity_by_details: bool = False
     """Cookie class: final severity depends on the unioned details (medium when 2+)."""
 
@@ -663,7 +790,7 @@ def _cookie_instances(exchange: HttpEvidence) -> list[_Instance]:
         missing: list[str] = []
         if is_https_exchange and 'secure' not in attrs:
             missing.append('Secure')
-        if not _is_csrf_cookie(cookie_name) and 'httponly' not in attrs:
+        if (_requires_httponly_prefix(cookie_name) or not _is_csrf_cookie(cookie_name)) and 'httponly' not in attrs:
             missing.append('HttpOnly')
         samesite = attrs.get('samesite', '')
         if not samesite:
@@ -762,6 +889,21 @@ def _is_ip_literal(host: str) -> bool:
     return True
 
 
+def _label_matches(label: str, pattern: str) -> bool:
+    if pattern == '*':
+        return bool(label)
+    if pattern.endswith('*'):
+        prefix = pattern[:-1]
+        return label.startswith(prefix) and len(label) > len(prefix)
+    return label == pattern
+
+
+def _suffix_pattern_matches(labels: list[str], pattern: tuple[str, ...]) -> bool:
+    return len(labels) >= len(pattern) and all(
+        _label_matches(lbl, pat) for lbl, pat in zip(labels[-len(pattern) :], pattern, strict=True)
+    )
+
+
 def _approx_site(host: str) -> str | None:
     """Approximate registrable domain (eTLD+1) without bundling a full Public Suffix List (#530)."""
     if _is_ip_literal(host):
@@ -769,12 +911,11 @@ def _approx_site(host: str) -> str | None:
     labels = host.split('.')
     if len(labels) < 2:
         return None
-    for suffix in _CORS_SHARED_HOSTING_SUFFIXES:
-        if host == suffix:
-            return None
-        if host.endswith('.' + suffix):
-            suffix_len = len(suffix.split('.'))
-            return '.'.join(labels[-(suffix_len + 1) :])
+    for pattern in _CORS_SHARED_HOSTING_SUFFIX_PATTERNS:
+        if _suffix_pattern_matches(labels, pattern):
+            if len(labels) == len(pattern):
+                return None
+            return '.'.join(labels[-(len(pattern) + 1) :])
     if '.'.join(labels[-2:]) in _COMMON_SECOND_LEVEL_TLDS:
         return '.'.join(labels[-3:]) if len(labels) >= 3 else None
     return '.'.join(labels[-2:])
@@ -816,8 +957,8 @@ def _cors_instance(exchange: HttpEvidence) -> _Instance | None:
             summary=f'Responses set Access-Control-Allow-Origin: {acao} with '
             'Access-Control-Allow-Credentials: true — a server misconfiguration that '
             'signals credential-bearing cross-origin intent; browsers reject the literal '
-            'pair, and the genuinely exploitable reflected-origin variant needs an active '
-            'probe to confirm.',
+            'pair, and confirming a reflected-origin vulnerability requires a captured '
+            'cross-origin Origin exchange (reported separately when observed).',
             remediation='Never combine `Access-Control-Allow-Origin: *` or `null` with '
             '`Access-Control-Allow-Credentials: true`. Restrict ACAO to explicit, '
             'trusted origins when credentials are enabled.',
@@ -856,21 +997,31 @@ def _cors_instance(exchange: HttpEvidence) -> _Instance | None:
             remediation=remediation,
             details=(reflected,),
             note=note,
+            max_listed_details=MAX_LISTED_ORIGINS,
         )
     return _Instance(
         subject='header:access-control-allow-origin',
         title='Reflected CORS origin with credentials',
         severity='high',
         summary='Responses reflect cross-site Origin header(s) ({details}) into '
-        'Access-Control-Allow-Origin with Access-Control-Allow-Credentials: true, '
-        'allowing untrusted sites to read credentialed responses.',
+        'Access-Control-Allow-Origin with Access-Control-Allow-Credentials: true; '
+        'if these origins are not explicitly trusted and allowlisted, untrusted sites '
+        'can read credentialed responses.',
         remediation=remediation,
         details=(reflected,),
         note=note,
+        max_listed_details=MAX_LISTED_ORIGINS,
     )
 
 
 # ── Aggregation (#38): one finding per host × class, all evidence attached ────
+
+
+def _format_details(details: set[str], limit: int | None) -> str:
+    ordered = sorted(details)
+    if limit is None or len(ordered) <= limit:
+        return ', '.join(ordered)
+    return f'{", ".join(ordered[:limit])}, … and {len(ordered) - limit} more'
 
 
 def _review_header_security(evidence: Sequence[Evidence]) -> list[FindingDraft]:
@@ -895,13 +1046,19 @@ def _review_header_security(evidence: Sequence[Evidence]) -> list[FindingDraft]:
         ids = sorted({evidence_id for _, evidence_id, _ in group})
         urls = sorted({url for _, _, url in group if url})
         details_by_summary: dict[str, set[str]] = {}
+        limits_by_summary: dict[str, int | None] = {}
         notes: set[str] = set()
         for inst, _, _ in group:
             details_by_summary.setdefault(inst.summary, set()).update(inst.details)
+            if inst.max_listed_details is not None:
+                prev_limit = limits_by_summary.get(inst.summary)
+                limits_by_summary[inst.summary] = (
+                    inst.max_listed_details if prev_limit is None else min(prev_limit, inst.max_listed_details)
+                )
             if inst.note:
                 notes.add(inst.note)
         summaries = [
-            summary.replace('{details}', ', '.join(sorted(details)))
+            summary.replace('{details}', _format_details(details, limits_by_summary.get(summary)))
             for summary, details in sorted(details_by_summary.items())
         ]
         severity = max((inst for inst, _, _ in group), key=lambda inst: _SEVERITY_RANK[inst.severity]).severity
