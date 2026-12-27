@@ -17,6 +17,7 @@ from pydantic_ai.messages import (
     InstructionPart,
     ModelMessage,
     ModelResponse,
+    StatePart,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -1296,3 +1297,46 @@ def test_cli_and_partex_sh_plan_flag_parsing(tmp_path: Path) -> None:
     )
     assert no_tui.returncode == 2
     assert '--plan' in no_tui.stderr
+
+
+def test_real_pax_session_carries_scope_changes_in_history(
+    tmp_path: Path, target_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#502: the engagement policy state works through Pax's own commands, turn runner and saved history."""
+    seen: list[tuple[str, str]] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append((info.instructions or '', '\n'.join(str(getattr(p, 'content', '')) for p in messages[-1].parts)))
+        return ModelResponse(parts=[TextPart('ok')])
+
+    async def body(shell: Any, agent: Agent[TesterDeps, str], deps: TesterDeps) -> None:
+        del agent, deps
+        await shell.session.prompt('first')
+        await shell.commands.execute_async(f'/scope add localhost:{target_app.port}')
+        await shell.commands.execute_async('/scope confirm')
+        await shell.session.prompt('second')
+        await shell.session.prompt('third')
+        statements = [
+            str(part.content)
+            for message in shell.session.messages
+            for part in message.parts
+            if isinstance(part, StatePart) and part.key == 'engagement_policy'
+        ]
+        assert len(statements) == 2
+        assert 'Scope hosts: 127.0.0.1\n' in statements[0]
+        assert 'Scope hosts: 127.0.0.1, localhost\n' in statements[1]
+
+    _with_real_shell(monkeypatch, body, force_terminal=True)
+    anyio.run(
+        lambda: run_agent(
+            _engagement(tmp_path, target_app),
+            tmp_path / 'partex.db',
+            _streaming(respond),
+            authorized=True,
+            checks=(),
+            briefing=False,
+            console=Console(file=io.StringIO(), force_terminal=True),
+        )
+    )
+    assert len({instructions for instructions, _ in seen}) == 1
+    assert ['+Scope hosts: 127.0.0.1, localhost' in text for _, text in seen] == [False, True, False]

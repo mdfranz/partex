@@ -26,9 +26,9 @@ import anyio
 import anyio.to_thread
 from pydantic import BaseModel
 from pydantic_ai import Agent, ModelRetry, RunContext, Tool, ToolFailed, ToolReturn
-from pydantic_ai.capabilities import AgentCapability, HandleDeferredToolCalls
+from pydantic_ai.capabilities import AgentCapability, HandleDeferredToolCalls, ProcessHistory
 from pydantic_ai.framing import wrap
-from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, StatePart, ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition
@@ -47,6 +47,7 @@ from ..credentials import PLACEHOLDER
 from ..engine import CheckFailed, CheckSelectionError, LiveSession
 from ..errors import BudgetExhausted, PartexError, ScopeViolation
 from ..models import (
+    REDACTED,
     SAFE_METHODS,
     WRITE_METHODS,
     ArtifactEvidence,
@@ -887,15 +888,88 @@ def _method_policy(scope: Scope) -> str:
     return f'methods {methods} (write ceiling {scope.max_write_requests})'
 
 
-def _authorized_urls(scope: Scope, shown: int = 20) -> str:
-    """The operator's authorized URL list for the session context, or '' when the scope has none (#268).
+ENGAGEMENT_POLICY_KEY = 'engagement_policy'
+
+
+def _authorized_urls(scope: Scope, shown: int = 20, *, secrets: Sequence[str] = ()) -> str:
+    """The operator's authorized URL list for the engagement policy, or '' when the scope has none (#268).
 
     Hosts and ports alone mislead: with a URL list, a host:port pair can be in scope for one host and not another.
     """
     if not scope.urls:
         return ''
     more = f', … and {len(scope.urls) - shown} more' if len(scope.urls) > shown else ''
-    return f' Authorized URLs (only these can be requested): {", ".join(scope.urls[:shown])}{more}.'
+    urls = ', '.join(scrub_secrets(url, secrets) for url in scope.urls[:shown])
+    return f'Authorized URLs (only these can be requested): {urls}{more}'
+
+
+def _engagement_policy(session: LiveSession) -> str:
+    """What the operator can change mid-session: scope, method policy and credential names, never values (#502).
+
+    One fact per line, so a change is recorded as a short diff. Spent counters stay out: they would record a new
+    statement on every request (``_engagement_budget_reminder`` has them).
+    """
+    scope = session.engagement.scope
+    secrets = _session_secrets(session)
+    names = session.client.credentials.names()
+    hosts = scrub_secrets(', '.join(scope.hosts), secrets)
+    paths = scrub_secrets(', '.join(scope.path_prefixes), secrets) or '/'
+    exclusions = scrub_secrets(', '.join(scope.exclusions), secrets) or 'none'
+    lines = [
+        f'Scope hosts: {hosts}',
+        f'Ports: {", ".join(map(str, scope.ports)) or "80/443"}',
+        f'Paths: {paths}',
+        f'Excluded: {exclusions}',
+    ]
+    if urls := _authorized_urls(scope, secrets=secrets):
+        lines.append(urls)
+    lines.append(f'Allowed {_method_policy(scope)}')
+    lines.append(f'Credentials you may use (names only): {", ".join(names) or "none"}')
+    if not (names or session.engagement.credentials or session.engagement.roles):
+        # #372: with nothing to log in with, authenticated surfaces cannot be tested; the agent should say so
+        # to the operator instead of trying to authenticate.
+        lines.append(
+            'No credentials are configured for this engagement, so authenticated surfaces cannot be tested; '
+            'if the target requires a login, tell the operator to supply a credential (/cred set '
+            'PARTEX_CRED_<NAME>) rather than attempting to authenticate.'
+        )
+    return '\n'.join(lines)
+
+
+async def _scrub_engagement_policy_history(
+    ctx: RunContext[TesterDeps], messages: list[ModelMessage]
+) -> list[ModelMessage]:
+    """Remove newly registered secrets from earlier policy snapshots and their stored diffs."""
+    secrets = _session_secrets(ctx.deps.session)
+    if not secrets:
+        return messages
+
+    previous_redacted = False
+    for index, message in enumerate(messages):
+        if not isinstance(message, ModelRequest):
+            continue
+        parts = None
+        for part_index, part in enumerate(message.parts):
+            if (
+                not isinstance(part, StatePart)
+                or part.key != ENGAGEMENT_POLICY_KEY
+                or not isinstance(part.content, str)
+            ):
+                continue
+            # Keep existing redactions stable, even if a credential is part of the replacement marker.
+            content = REDACTED.join(scrub_secrets(chunk, secrets) for chunk in part.content.split(REDACTED))
+            redacted = content != part.content
+            if redacted or (
+                part.change is not None and (previous_redacted or scrub_secrets(part.change, secrets) != part.change)
+            ):
+                # A stored diff is valid only against its original snapshots.
+                if parts is None:
+                    parts = list(message.parts)
+                parts[part_index] = replace(part, content=content, change=None, base_hash=None)
+            previous_redacted = redacted
+        if parts is not None:
+            messages[index] = replace(message, parts=parts)
+    return messages
 
 
 async def save_report(ctx: RunContext[TesterDeps], name: str, content: str) -> str:
@@ -1107,7 +1181,7 @@ def _model_facing_tool_output(ctx: RunContext[Any], _tool_def: ToolDefinition) -
 
 
 def _engagement_budget_reminder(ctx: RunContext[TesterDeps]) -> str:
-    """Request-scoped tail reminder with live HTTP/write counts so ``session_context`` stays cache-stable (#492)."""
+    """Request-scoped tail reminder with live HTTP/write counts and ceilings, so neither the instructions nor history change (#492)."""
     session = ctx.deps.session
     scope = session.engagement.scope
     parts = [f'requests used {_requests_used(session.requests_spent, scope.max_requests)}']
@@ -1270,6 +1344,7 @@ def build_tester_agent(
         DetectLoops(action='nudge'),
         SystemReminders(dynamic_reminders=[_engagement_budget_reminder, _periodic_goal_reanchor()]),
         code_mode_capability(artifacts_dir),
+        ProcessHistory(_scrub_engagement_policy_history),
         PartexPlanModeGuidance[TesterDeps](),
         *skills,
     ]
@@ -1296,40 +1371,40 @@ def build_tester_agent(
 
     @agent.instructions
     async def session_context(ctx: RunContext[TesterDeps]) -> str:
+        """Fixed for the session: it precedes the whole history, so any edit here loses the cached history (#502)."""
         session = ctx.deps.session
-        scope = session.engagement.scope
         previous = f'; continues from {ctx.deps.previous_run_id}' if ctx.deps.previous_run_id else ''
-        if session.client.credentials.names() or session.engagement.credentials or session.engagement.roles:
-            posture = ''
-        else:
-            # #372: with nothing to log in with, authenticated surfaces cannot be tested; the agent should say so
-            # to the operator instead of trying to authenticate.
-            posture = (
-                'No credentials are configured for this engagement, so authenticated surfaces cannot be tested; '
-                'if the target requires a login, tell the operator to supply a credential (/cred set '
-                'PARTEX_CRED_<NAME>) rather than attempting to authenticate. '
-            )
+        # A newly registered credential can still change the displayed target URL or seed preview.
+        target_url = scrub_secrets(session.engagement.target.base_url, _session_secrets(session))
         seed = _surface_context(ctx.deps.seed_surface, session)
         seed += await bundle_run_note(ctx.deps)
         installed_checks = (
             f' Installed checks (for run_check): {", ".join(sorted(session.registry))}.' if session.registry else ''
         )
         return (
-            f'Session run {session.run_id}{previous}. Target {session.engagement.target.base_url}; '
-            f'{posture}'
-            f'scope hosts {", ".join(scope.hosts)}, ports {", ".join(map(str, scope.ports)) or "80/443"}, '
-            f'paths {", ".join(scope.path_prefixes) or "/"}, excluded {", ".join(scope.exclusions) or "none"}; '
-            f'{_method_policy(scope)}. A request with any other method is '
-            'refused until the operator changes the method policy (/method); '
-            f'request ceiling {scope.max_requests or "unlimited"}.{installed_checks}{_authorized_urls(scope)}{seed}'
-            f'\nCredentials you may use (names only): {", ".join(session.client.credentials.names()) or "none"}. Never ask the '
+            f'Session run {session.run_id}{previous}. Target {target_url}. '
+            'The current scope, method policy and credential names are in the latest engagement_policy state in the '
+            'conversation. A request with a method it does not allow is '
+            f'refused until the operator changes the method policy (/method).{installed_checks}{seed}'
+            '\nNever ask the '
             'operator to type a secret into chat: ask them to run /cred set PARTEX_CRED_<NAME>. That command takes '
             'only the name and then reads the value at a hidden prompt, so never tell the operator to put the value '
             'on the command line. To use one, write '
             '{{cred:PARTEX_CRED_<NAME>}} in an http_request query, header value or body, with the same full name and '
-            'exactly as it is listed above; each use waits for approval.'
+            'exactly as it is listed in engagement_policy; each use waits for approval.'
             ' For a one-time code (TOTP/MFA), ask them to run /cred otp (reads at a hidden prompt, single-use) and '
             'write {{cred:PARTEX_CRED_OTP}}; never send a raw code from chat as a literal value in http_request.'
         )
+
+    @agent.state(
+        key=ENGAGEMENT_POLICY_KEY,
+        authority='operator',
+        description=(
+            'The live engagement policy, read from partex itself. The latest one applies and overrides anything '
+            'said earlier in the conversation, including by you.'
+        ),
+    )
+    def engagement_policy(ctx: RunContext[TesterDeps]) -> str:
+        return _engagement_policy(ctx.deps.session)
 
     return agent
