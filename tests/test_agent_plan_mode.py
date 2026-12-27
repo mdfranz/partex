@@ -1,16 +1,16 @@
 """Hermetic tests for Harness 1.0 ``PlanMode``, tool markers, TTY-only ``AskUser``, and ``--plan`` (#441)."""
 
-import importlib.util
 import io
 import json
 import subprocess
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterable, Awaitable, Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 import anyio
 import pytest
+from factories import make_scripted_model, make_streaming_model, write_engagement
 from pydantic_ai import Agent, AgentStreamEvent, RunContext
 from pydantic_ai.exceptions import ApprovalRequired, SkipToolExecution
 from pydantic_ai.messages import (
@@ -22,7 +22,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
 )
-from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.tools import DeferredToolRequests, ToolDefinition, ToolDenied
 from pydantic_ai_harness.ask_user import TOOL_NAME as ASK_USER_TOOL_NAME
 from pydantic_ai_harness.ask_user import AskUser, AskUserAnswer, AskUserResponse
@@ -88,88 +88,25 @@ from partex.models import REDACTED
 from partex.status import RunStatusInput, build_status_rollup, gather_run_status, render_journey
 from partex.storage import RunReader, RunStore, run_reports_dir
 
-_TARGET_APP = Path(__file__).parent.parent / 'fixtures' / 'target_app' / 'app.py'
 _PARTEX_SH = Path(__file__).parent.parent / 'partex.sh'
-
-
-@pytest.fixture
-def target_app() -> Iterator[Any]:
-    spec = importlib.util.spec_from_file_location('partex_fixture_target_app_plan_mode', _TARGET_APP)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    server = module.make_server()
-    thread = module.serve_thread(server)
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 def _engagement(tmp_path: Path, server: Any, **scope: object) -> Path:
     scope_data: dict[str, object] = {
-        'hosts': ['127.0.0.1'],
-        'path_prefixes': ['/'],
-        'exclusions': ['/admin/shutdown'],
-        'ports': [server.port],
-        'max_rps': 64,
-        'max_requests': 100,
         'allowed_methods': ['GET', 'HEAD', 'OPTIONS', 'POST'],
         'max_write_requests': 5,
     }
     scope_data.update(scope)
-    directory = tmp_path / 'engagement'
-    directory.mkdir(exist_ok=True)
-    (directory / 'engagement.json').write_text(
-        json.dumps(
-            {
-                'schema_version': 1,
-                'target': {'name': 'fixture-app', 'base_url': server.base_url + '/'},
-                'scope': scope_data,
-                'authorization': {'attestation': 'local fixture app on loopback', 'operator': 'test'},
-            }
-        ),
-        encoding='utf-8',
+    return write_engagement(
+        tmp_path,
+        base_url=server.base_url + '/',
+        port=server.port,
+        scope=scope_data,
     )
-    return directory
 
 
-def _streaming(respond: Callable[[list[ModelMessage], AgentInfo], ModelResponse]) -> FunctionModel:
-    """Wrap *respond* with a stream function because Code Mode enables streaming."""
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        deltas: DeltaToolCalls = {}
-        for part in respond(messages, info).parts:
-            if isinstance(part, TextPart):
-                yield part.content
-            elif isinstance(part, ToolCallPart):
-                deltas[len(deltas)] = DeltaToolCall(
-                    name=part.tool_name, json_args=part.args_as_json_str(), tool_call_id=part.tool_call_id
-                )
-        if deltas:
-            yield deltas
-
-    return FunctionModel(respond, stream_function=stream)
-
-
-def _scripted(steps: list[list[tuple[str, dict[str, Any]]]]) -> FunctionModel:
-    queue = list(steps)
-
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        del messages, info
-        if queue:
-            calls = queue.pop(0)
-            return ModelResponse(
-                parts=[
-                    ToolCallPart(tool_name=name, args=args, tool_call_id=f'call_{i}_{name}')
-                    for i, (name, args) in enumerate(calls)
-                ]
-            )
-        return ModelResponse(parts=[TextPart('done')])
-
-    return _streaming(respond)
+_streaming = make_streaming_model
+_scripted = make_scripted_model
 
 
 def _tool_returns(messages: list[ModelMessage]) -> dict[str, list[ToolReturnPart]]:

@@ -3,15 +3,14 @@
 import hashlib
 import json
 import stat
-from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
+from factories import make_engagement, make_scripted_model
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
-from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 
 from partex.agent_adapter import TesterDeps, build_tester_agent
 from partex.checks.js_analysis import (
@@ -50,20 +49,12 @@ HIGH_ENTROPY_TOKEN = 'x9Kd3mQ7vR2zT8wL5nB6fG1hJ3dE4uS0pY6aN8cI2o'
 
 
 def _engagement(port: int, *, max_requests: int = 50) -> Engagement:
-    return Engagement.model_validate(
-        {
-            'schema_version': 1,
-            'target': {'name': 'js-app', 'base_url': f'http://127.0.0.1:{port}'},
-            'scope': {
-                'hosts': ['127.0.0.1'],
-                'path_prefixes': ['/'],
-                'exclusions': ['/admin/shutdown'],
-                'ports': [port],
-                'max_rps': 64,
-                'max_requests': max_requests,
-            },
-            'authorization': {'attestation': 'fixture', 'operator': 'test'},
-        }
+    return make_engagement(
+        name='js-app',
+        base_url=f'http://127.0.0.1:{port}',
+        port=port,
+        max_requests=max_requests,
+        attestation='fixture',
     )
 
 
@@ -442,27 +433,7 @@ def test_js_analysis_skill_and_check_registered() -> None:
 # ── Live agent download_asset + discover_js_assets + run_check ────────────────
 
 
-def _scripted(calls: list[tuple[str, dict[str, Any]]]) -> FunctionModel:
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        index = sum(isinstance(part, ToolReturnPart) for m in messages for part in m.parts)
-        if index < len(calls):
-            name, args = calls[index]
-            return ModelResponse(parts=[ToolCallPart(name, args, tool_call_id=f'call_{index}')])
-        return ModelResponse(parts=[TextPart('done')])
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        # Code Mode (#83) makes the tester agent stream its model requests.
-        for part in respond(messages, info).parts:
-            if isinstance(part, TextPart):
-                yield part.content
-            elif isinstance(part, ToolCallPart):
-                yield {
-                    0: DeltaToolCall(
-                        name=part.tool_name, json_args=part.args_as_json_str(), tool_call_id=part.tool_call_id
-                    )
-                }
-
-    return FunctionModel(respond, stream_function=stream)
+_scripted = make_scripted_model
 
 
 def _tool_returns(messages: list[ModelMessage]) -> list[ToolReturnPart]:
