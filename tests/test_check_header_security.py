@@ -5,6 +5,7 @@ Tests comply with the hermetic rule: no I/O, network, model, or storage access â
 the check is a pure function over validated evidence.
 """
 
+import time
 from collections.abc import Mapping, Sequence
 
 from factories import make_http_evidence
@@ -16,6 +17,7 @@ from partex.checks.header_security import (
     MAX_LISTED_ORIGINS,
     MAX_LISTED_URLS,
     HeaderSecurityCheck,
+    _is_camel_word,
     _is_session_cookie,
     _normalize_cookie_name,
 )
@@ -1616,6 +1618,19 @@ def test_normalize_cookie_name_preserves_static_names():
         'auth__oauth2__callback',
     ):
         assert _normalize_cookie_name(name) == name, name
+
+
+def test_normalize_cookie_name_long_non_matching_inputs_stay_linear():
+    """PR #566 review: long non-matching cookie names must not trigger regex backtracking."""
+    long_lower = 'a' * 2000
+    bad_camel = (f'{long_lower}AAAAAA', f'{long_lower}!')
+    bad_names = (f'session_{long_lower}AAAAAA', f'session_{long_lower}AAAAAA_tail')
+    start = time.perf_counter()
+    for text in bad_camel:
+        assert not _is_camel_word(text)
+    for name in bad_names:
+        assert _normalize_cookie_name(name) == name
+    assert time.perf_counter() - start < 0.5
 
 
 def test_base64url_nonce_edge_cases_collapse_into_single_finding():
