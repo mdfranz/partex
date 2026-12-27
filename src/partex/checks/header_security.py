@@ -218,9 +218,14 @@ _COOKIE_PREFIXES = ('__host-http-', '__secure-', '__host-', '__http-')
 
 _UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 _DELIMITED_TAIL_RE = re.compile(r'^[A-Za-z0-9_-]+$')
-_VERSION_WORD_RE = re.compile(r'^(?:[a-z]+|[A-Z]+)\d{1,2}$')
+_VERSION_WORD_RE = re.compile(r'^(?:v\d{1,2}|(?:[a-z]{3,}|[A-Z]{3,}|[A-Z]{1,2}[a-z]{3,})\d{1,2})$')
 _HEX_RE = re.compile(r'^[0-9a-fA-F]+$')
 _DIGIT_RUN_RE = re.compile(r'\d+')
+_CAMEL_WORD_RE = re.compile(r'^(?:[A-Z]{1,4}(?=[A-Z][a-z]|$)|[A-Z]?[a-z]+)+$')
+_TITLE_WORD_RE = re.compile(r'^[A-Z][a-z]+$')
+_UPPER_RUN_RE = re.compile(r'[A-Z]{2,}')
+_LOWER_RUN_RE = re.compile(r'[a-z]+')
+_TRAILING_SINGLE_UPPER_RE = re.compile(r'[a-z][A-Z]$')
 
 _LOOPBACK_HOSTS = frozenset({'localhost', '127.0.0.1', '::1'})
 
@@ -273,30 +278,42 @@ def _strip_cookie_prefix(name: str) -> tuple[str, str]:
     return '', name
 
 
-def _is_single_segment_nonce(tail: str) -> bool:
-    """True when one alphanumeric ASCII segment of length >= 8 looks like a nonce, not a fixed word.
+def _case_transitions(text: str) -> int:
+    return sum(a.isalpha() and b.isalpha() and a.isupper() != b.isupper() for a, b in itertools.pairwise(text))
 
-    Requires both a letter and a digit plus at least one higher-entropy shape:
-    - hexadecimal (e.g. ``a1b2c3d4``, ``deadbeef01``);
-    - at least two separate digit runs (e.g. ``x1y2z3w4``, ``Ab3dEf7hJk9m``); or
-    - length >= 12 with at least 4 adjacent-letter case transitions (e.g. ``kPqR3sTuVwXy``).
-    """
-    if (
-        len(tail) < 8
-        or not tail.isascii()
-        or not tail.isalnum()
-        or not any(c.isalpha() for c in tail)
-        or not any(c.isdigit() for c in tail)
-    ):
+
+def _is_camel_word(text: str) -> bool:
+    """True when *text* has the shape of a readable camelCase/PascalCase identifier rather than random base64."""
+    if len(text) < 8 or not _CAMEL_WORD_RE.fullmatch(text) or _TRAILING_SINGLE_UPPER_RE.search(text):
         return False
-    if _HEX_RE.fullmatch(tail):
+    if len(_UPPER_RUN_RE.findall(text)) > 1:
+        return False
+    return sum(len(run) == 1 for run in _LOWER_RUN_RE.findall(text)) <= 1
+
+
+def _is_alpha_nonce(text: str) -> bool:
+    """True for a 0-digit high-entropy mixed-case ASCII string (length >= 16) that is not camelCase."""
+    if len(text) < 16 or not text.isascii() or not text.isalpha() or _is_camel_word(text):
+        return False
+    upper = sum(ch.isupper() for ch in text)
+    lower = len(text) - upper
+    return upper >= 4 and lower >= 4 and _case_transitions(text) >= 6
+
+
+def _is_single_segment_nonce(tail: str) -> bool:
+    """True when one alphanumeric ASCII segment of length >= 8 looks like a nonce, not a fixed word."""
+    if len(tail) < 8 or not tail.isascii() or not tail.isalnum() or not any(c.isalpha() for c in tail):
+        return False
+    if not any(c.isdigit() for c in tail):
+        return _is_alpha_nonce(tail)
+    if _HEX_RE.fullmatch(tail) or len(_DIGIT_RUN_RE.findall(tail)) >= 2:
         return True
-    if len(_DIGIT_RUN_RE.findall(tail)) >= 2:
+    transitions = _case_transitions(tail)
+    if len(tail) >= 12 and transitions >= 6:
         return True
-    case_transitions = sum(
-        a.isalpha() and b.isalpha() and a.isupper() != b.isupper() for a, b in itertools.pairwise(tail)
-    )
-    return len(tail) >= 12 and case_transitions >= 4
+    if _is_camel_word(_DIGIT_RUN_RE.sub('', tail)):
+        return False
+    return (len(tail) >= 12 and transitions >= 4) or transitions >= 3
 
 
 def _is_nonce_part(part: str) -> bool:
@@ -310,47 +327,67 @@ def _is_nonce_part(part: str) -> bool:
     return len(part) < 3 or (not part.islower() and not part.isupper())
 
 
+def _is_leading_base64_part(part: str) -> bool:
+    """True when the first non-empty chunk of a >=16-char base64url tail is not a static prefix word (#565)."""
+    if not part or not part.isascii() or not part.isalnum() or _VERSION_WORD_RE.fullmatch(part):
+        return False
+    if len(part) < 3:
+        return True
+    if any(ch.isdigit() for ch in part):
+        if len(part) < 8 or _is_single_segment_nonce(part):
+            return True
+        if any(ch.isupper() for ch in part) and any(ch.islower() for ch in part):
+            return _case_transitions(part) >= 2 or not _is_camel_word(_DIGIT_RUN_RE.sub('', part))
+        return False
+    return not (part.islower() or part.isupper() or _TITLE_WORD_RE.fullmatch(part) or _is_camel_word(part))
+
+
+def _is_delimited_nonce(tail: str) -> bool:
+    """True when a ``_``/``-``-delimited tail looks like a random nonce or base64url token (#532, #565)."""
+    if len(tail) < 12 or not _DELIMITED_TAIL_RE.fullmatch(tail) or ('_' not in tail and '-' not in tail):
+        return False
+    raw_parts = re.split(r'[_-]', tail)
+    if (
+        all(raw_parts)
+        and not _VERSION_WORD_RE.fullmatch(raw_parts[0])
+        and all(_is_nonce_part(part) for part in raw_parts)
+        and any(any(c.isalpha() for c in part) and any(c.isdigit() for c in part) for part in raw_parts)
+    ):
+        return True
+    delim_count = tail.count('_') + tail.count('-')
+    if len(tail) < 16 or delim_count * 4 > len(tail):
+        return False
+    parts = [part for part in raw_parts if part]
+    if not parts:
+        return False
+    joined = ''.join(parts)
+    if len(joined) < 12 or not any(c.isalpha() for c in joined) or not _is_leading_base64_part(parts[0]):
+        return False
+    upper = sum(ch.isupper() for ch in joined)
+    lower = sum(ch.islower() for ch in joined)
+    transitions = sum(_case_transitions(part) for part in parts)
+    digit_runs = len(_DIGIT_RUN_RE.findall(joined))
+    if any(ch.isdigit() for ch in joined):
+        if upper == 0 or lower == 0:
+            return all(_is_nonce_part(part) for part in parts) and digit_runs >= 3
+        return digit_runs >= 2 or transitions >= 4 or (upper >= 2 and lower >= 2 and transitions >= 2)
+    return (
+        upper >= 4
+        and lower >= 4
+        and transitions >= 6
+        and not all(_TITLE_WORD_RE.fullmatch(part) or _is_camel_word(part) for part in parts)
+    )
+
+
 def _normalize_cookie_name(cookie_name: str) -> str:
-    """Collapse dynamic/per-request nonce suffixes in cookie names to a wildcard family (#532).
-
-    After stripping any recognized cookie prefix (``__Host-Http-``, ``__Secure-``, ``__Host-``,
-    ``__Http-``), scans delimiters (``_``, ``-``, ``.``) from left to right and collapses the tail
-    to ``*`` when it matches one of:
-
-    - a canonical UUID;
-    - a single-segment nonce (length >= 8, alphanumeric ASCII with both letter and digit, and
-      either hex, >= 2 digit runs, or length >= 12 with >= 4 adjacent-letter case transitions);
-    - a delimited ``[A-Za-z0-9_-]+`` tail of length >= 12 containing ``_`` or ``-``, both a letter
-      and a digit, whose first chunk is not a short version word (``v2``, ``oauth2``), where every
-      chunk is nonce-like (chunks of length >= 8 must pass the single-segment nonce check; shorter
-      chunks contain a digit, have length < 3, or are mixed-case), and at least one chunk mixes
-      letters and digits.
-
-    Numeric-only suffixes (e.g. ``token_1``, ``session_12345678``) and fixed names (e.g.
-    ``auth_oauth2callback``, ``session_sha256sum``) are left intact.
-    """
+    """Collapse dynamic/per-request nonce suffixes in cookie names to a wildcard family (#532, #565)."""
     cookie_prefix, remainder = _strip_cookie_prefix(cookie_name)
     for idx, ch in enumerate(remainder):
         if idx == 0 or ch not in ('_', '-', '.'):
             continue
         tail = remainder[idx + 1 :]
-        if _UUID_RE.fullmatch(tail) or _is_single_segment_nonce(tail):
+        if _UUID_RE.fullmatch(tail) or _is_single_segment_nonce(tail) or _is_delimited_nonce(tail):
             return f'{cookie_prefix}{remainder[:idx]}{ch}*'
-        if (
-            len(tail) >= 12
-            and _DELIMITED_TAIL_RE.fullmatch(tail)
-            and ('_' in tail or '-' in tail)
-            and any(c.isalpha() for c in tail)
-            and any(c.isdigit() for c in tail)
-        ):
-            parts = re.split(r'[_-]', tail)
-            if (
-                all(parts)
-                and not _VERSION_WORD_RE.fullmatch(parts[0])
-                and all(_is_nonce_part(part) for part in parts)
-                and any(any(c.isalpha() for c in part) and any(c.isdigit() for c in part) for part in parts)
-            ):
-                return f'{cookie_prefix}{remainder[:idx]}{ch}*'
     return cookie_name
 
 
