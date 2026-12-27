@@ -41,18 +41,18 @@ from ..models import (
     VerificationRecipe,
     get_header,
 )
+from ..openapi_helpers import (
+    deref_local,
+    expand_server_url,
+    json_pointer,
+    normalize_name,
+    origin_http_for_spec,
+    parse_openapi_mapping,
+)
 from ..openapi_resolver import HTTP_METHODS
 from ..scope import check_url, parse_scoped_url
 from ..target import is_replayable
 from . import TargetClient
-from .openapi_spec_review import (
-    _deref_local,
-    _expand_server_url,
-    _json_pointer,
-    _normalize_name,
-    _origin_http_for_spec,
-    _parse_openapi_mapping,
-)
 
 __all__ = [
     'CHECK_ID',
@@ -196,7 +196,7 @@ class PreparedSsrfProbe:
 
 def classify_url_lead(name: str, *, corroborated: bool = False) -> LeadKind | None:
     """Classify a parameter name without treating a weak generic name as an active lead by itself."""
-    _, normalized = _normalize_name(name)
+    _, normalized = normalize_name(name)
     if normalized in _REDIRECT_NAMES:
         return 'open-redirect'
     if normalized in _STRONG_SSRF_NAMES or (corroborated and normalized in _WEAK_SSRF_NAMES):
@@ -353,7 +353,7 @@ def _parameter_schema(param: dict[str, Any], doc: dict[str, Any]) -> tuple[bool,
     corroborated = False
     detail: str | None = None
     raw_schema = param.get('schema')
-    schema = _deref_local(raw_schema, doc) if isinstance(raw_schema, dict) else None
+    schema = deref_local(raw_schema, doc) if isinstance(raw_schema, dict) else None
     if schema is not None:
         fmt = schema.get('format')
         if isinstance(fmt, str) and fmt.lower() in {'uri', 'url', 'uri-reference'}:
@@ -377,13 +377,13 @@ def _merged_parameters(
         if not isinstance(raw_params, list):
             continue
         for index, raw_param in enumerate(cast(list[Any], raw_params)):
-            param = _deref_local(raw_param, doc)
+            param = deref_local(raw_param, doc)
             if param is None:
                 continue
             name, location = param.get('name'), param.get('in')
             if not isinstance(name, str) or not name or not isinstance(location, str):
                 continue
-            pointer = _json_pointer(*prefix, index)
+            pointer = json_pointer(*prefix, index)
             # Operation-level parameters override path-level parameters with the same name and location.
             merged[(name, location.lower())] = (param, pointer)
     return [merged[key] for key in sorted(merged)]
@@ -410,9 +410,7 @@ def _operation_urls(
         try:
             base = origin_url
             if entry is not None:
-                if not isinstance(entry, dict):
-                    continue
-                expanded = _expand_server_url(cast(dict[str, Any], entry))
+                expanded = expand_server_url(entry)
                 if not expanded or '{' in expanded or '}' in expanded:
                     continue
                 base = urljoin(origin_url or '', expanded)
@@ -431,15 +429,15 @@ def _operation_urls(
 def _spec_leads(
     item: ConfigEvidence, http_by_id: dict[str, HttpEvidence], scope: Scope
 ) -> Iterator[UrlFetchCandidate | SkippedUrlFetchLead]:
-    doc = _parse_openapi_mapping(item.config.content)
+    doc = parse_openapi_mapping(item.config.content, require_contract=True)
     if doc is None:
         return
-    _, origin_url = _origin_http_for_spec(item, http_by_id)
+    _, origin_url = origin_http_for_spec(item, http_by_id)
     raw_paths = cast(dict[Any, Any], doc['paths'])
     for raw_tpl, raw_item in sorted(raw_paths.items(), key=lambda pair: str(pair[0])):
         if not isinstance(raw_tpl, str) or not raw_tpl.startswith('/'):
             continue
-        path_item = _deref_local(raw_item, doc)
+        path_item = deref_local(raw_item, doc)
         if path_item is None:
             continue
         for method in sorted(HTTP_METHODS):
