@@ -187,17 +187,21 @@ class TokenBucket:
         self._lock = anyio.Lock()
 
     async def acquire(self) -> None:
-        """Wait until a token is available, then consume it."""
-        while True:
-            async with self._lock:
+        """Wait until a token is available, then consume it. Concurrent callers are served in arrival order.
+
+        The lock is held across the sleep, and ``anyio.Lock`` wakes its waiters first in, first out, so a later
+        caller cannot take the refilled token ahead of an earlier one. A token is consumed only on return: a
+        cancelled caller gives up its place without spending one.
+        """
+        async with self._lock:
+            while True:
                 now = self._clock()
                 self._tokens = min(1.0, self._tokens + (now - self._last) * self._rate)
                 self._last = now
                 if self._tokens >= 1.0:
                     self._tokens -= 1.0
                     return
-                wait = (1.0 - self._tokens) / self._rate
-            await self._sleep(wait)
+                await self._sleep((1.0 - self._tokens) / self._rate)
 
 
 def _validate_reserve_ratio(reserve_ratio: float) -> Decimal:

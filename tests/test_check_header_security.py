@@ -7,6 +7,8 @@ the check is a pure function over validated evidence.
 
 from collections.abc import Mapping, Sequence
 
+from factories import make_http_evidence
+
 from partex.checks.header_security import (
     CHECK_ID,
     CHECK_VERSION,
@@ -23,20 +25,12 @@ from partex.models import (
     ConfigExcerpt,
     FindingDraft,
     HttpEvidence,
-    HttpExchange,
-    HttpRequest,
-    HttpResponse,
 )
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
 type _HeaderArg = Mapping[str, str] | list[tuple[str, str]] | None
-
-
-def _pairs(headers: _HeaderArg) -> list[tuple[str, str]]:
-    """Test convenience: a mapping for one-value-per-name cases, pairs for repeats."""
-    return list(headers.items()) if isinstance(headers, Mapping) else list(headers or [])
 
 
 def _http_evidence(
@@ -49,14 +43,15 @@ def _http_evidence(
     source: str = 'test',
 ) -> HttpEvidence:
     """Build an HttpEvidence record with computed ID."""
-    req = HttpRequest(method=method, url=url, headers=_pairs(req_headers))
-    resp = HttpResponse(status_code=status, headers=_pairs(resp_headers), body=resp_body)
-    ex = HttpExchange(request=req, response=resp)
-    ev = HttpEvidence(id='placeholder', source=source, http=ex)
-    # Assign the real evidence ID
-    real_id = evidence_id(ev)
-    ev.id = real_id
-    return ev
+    return make_http_evidence(
+        method=method,
+        url=url,
+        headers=req_headers,
+        status_code=status,
+        response_headers=resp_headers,
+        body=resp_body,
+        source=source,
+    )
 
 
 def _findings_by_title(findings: Sequence[FindingDraft]) -> dict[str, FindingDraft]:

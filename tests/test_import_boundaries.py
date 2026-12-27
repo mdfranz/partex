@@ -16,9 +16,6 @@ ALLOWED_PRIVATE_IMPORTS: frozenset[PrivateImport] = frozenset(
         ('partex.agent_adapter.auto', 'partex.agent_adapter', '_safety_warning'),  # #552
         ('partex.agent_adapter.auto', 'partex.agent_adapter', '_session_model_settings'),  # #552
         ('partex.agent_adapter.skills', 'partex.registry', '_split_frontmatter'),
-        ('partex.checks.open_redirect', 'partex.checks.ssrf', '_canonical_url_shape'),  # #547
-        ('partex.checks.open_redirect', 'partex.checks.ssrf', '_check_safe_candidate_invariants'),  # #547
-        ('partex.checks.privacy_signals', 'partex.checks.js_analysis', '_is_js_evidence'),  # #547
     }
 )
 

@@ -7,7 +7,6 @@ the wire is asserted both from captured evidence (request headers as sent) and f
 import importlib.metadata
 import importlib.util
 import json
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -24,24 +23,7 @@ from partex.target import ScopedHttpClient, default_user_agent
 from partex.verify import run_verification
 
 FIXTURES = Path(__file__).parent.parent / 'fixtures'
-_TARGET_APP = FIXTURES / 'target_app' / 'app.py'
 PARTEX_UA = f'partex/{importlib.metadata.version("partex")}'
-
-
-@pytest.fixture
-def target_app() -> Iterator[Any]:
-    spec = importlib.util.spec_from_file_location('partex_fixture_target_app_user_agent', _TARGET_APP)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    server = module.make_server()
-    thread = module.serve_thread(server)
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 def _manifest(port: int, *, user_agent: str | None = None, host: str = '127.0.0.1') -> dict[str, Any]:

@@ -6,7 +6,6 @@ use a fake asker. The terminal smoke test feeds keys to the real Pax picker.
 
 import inspect
 import json
-from collections.abc import AsyncIterator
 from contextlib import nullcontext
 from io import StringIO
 from pathlib import Path
@@ -16,17 +15,14 @@ from unittest.mock import AsyncMock
 
 import anyio
 import pytest
+from factories import make_scripted_model
 from prompt_toolkit.input import create_pipe_input
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
-    ModelMessage,
     ModelRequest,
-    ModelResponse,
-    TextPart,
-    ToolCallPart,
     ToolReturnPart,
 )
-from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.models.function import FunctionModel
 from pydantic_ai_harness.ask_user import AskUserAnswer, AskUserResponse
 from rich.console import Console
 
@@ -96,26 +92,7 @@ class FakeOperator:
 
 
 def _scripted(calls: list[tuple[str, dict[str, Any]]], *, final: str = 'done') -> FunctionModel:
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        index = sum(isinstance(part, ToolReturnPart) for m in messages for part in m.parts)
-        if index < len(calls):
-            name, args = calls[index]
-            return ModelResponse(parts=[ToolCallPart(name, args, tool_call_id=f'call_{index}')])
-        return ModelResponse(parts=[TextPart(final)])
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        deltas: DeltaToolCalls = {}
-        for part in respond(messages, info).parts:
-            if isinstance(part, TextPart):
-                yield part.content
-            elif isinstance(part, ToolCallPart):
-                deltas[len(deltas)] = DeltaToolCall(
-                    name=part.tool_name, json_args=part.args_as_json_str(), tool_call_id=part.tool_call_id
-                )
-        if deltas:
-            yield deltas
-
-    return FunctionModel(respond, stream_function=stream)
+    return make_scripted_model(calls, final_text=final)
 
 
 async def _drive(

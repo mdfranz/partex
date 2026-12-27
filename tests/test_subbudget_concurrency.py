@@ -8,6 +8,7 @@ from typing import Any
 
 import anyio
 import pytest
+from factories import write_engagement
 from plugins.target_app import FixtureApp
 
 from partex.agent_adapter.approval import Decision, WriteAction, WriteGate
@@ -26,31 +27,18 @@ def _write_engagement(
     credentials: dict[str, str] | None = None,
     **scope_overrides: object,
 ) -> Path:
-    scope_data: dict[str, object] = {
-        'hosts': ['127.0.0.1'],
-        'path_prefixes': ['/'],
-        'exclusions': ['/admin/shutdown'],
-        'ports': [server.port],
-        'max_rps': 64,
-        'max_requests': 20,
-    }
-    scope_data.update(scope_overrides)
-    payload: dict[str, object] = {
-        'schema_version': 1,
-        'target': {'name': 'fixture-target', 'base_url': server.base_url},
-        'scope': scope_data,
-        'authorization': {
-            'attestation': 'hermetic loopback test target',
-            'operator': 'test',
-        },
-        'suggested_checks': ['version-disclosure'],
-    }
-    if credentials is not None:
-        payload['credentials'] = credentials
-    directory = tmp_path / name
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / 'engagement.json').write_text(json.dumps(payload), encoding='utf-8')
-    return directory
+    return write_engagement(
+        tmp_path,
+        dir_name=name,
+        name='fixture-target',
+        base_url=server.base_url,
+        port=server.port,
+        max_requests=20,
+        scope=scope_overrides or None,
+        credentials=credentials,
+        suggested_checks=['version-disclosure'],
+        attestation='hermetic loopback test target',
+    )
 
 
 class _OverlappingPassiveCheck:

@@ -349,6 +349,106 @@ def test_token_bucket_waits_between_requests() -> None:
     assert waits == [0.5, 0.5]
 
 
+class _FakeTime:
+    """An injected clock and sleep. While *gate* is set to an unset event, sleepers stay asleep."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.gate: anyio.Event | None = None
+
+    def clock(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        wake_at = self.now + seconds
+        if self.gate is None:
+            await anyio.lowlevel.checkpoint()
+        else:
+            await self.gate.wait()
+        self.now = max(self.now, wake_at)
+
+
+async def test_token_bucket_grants_concurrent_callers_in_arrival_order() -> None:
+    time = _FakeTime()
+    bucket = TokenBucket(2.0, clock=time.clock, sleep=time.sleep)
+    granted: list[tuple[int, float]] = []
+
+    async def caller(index: int) -> None:
+        await bucket.acquire()
+        granted.append((index, time.now))
+
+    async with anyio.create_task_group() as tg:
+        for index in range(10):
+            tg.start_soon(caller, index)
+            await anyio.wait_all_tasks_blocked()
+
+    assert granted == [(index, index / 2.0) for index in range(10)]
+
+
+async def test_token_bucket_newcomer_cannot_overtake_a_waiter() -> None:
+    """A caller arriving once the token has refilled, but before the waiter wakes, queues behind it (#535)."""
+    time = _FakeTime()
+    bucket = TokenBucket(1.0, clock=time.clock, sleep=time.sleep)
+    await bucket.acquire()
+    time.gate = anyio.Event()
+    granted: list[str] = []
+
+    async def caller(name: str) -> None:
+        await bucket.acquire()
+        granted.append(name)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(caller, 'waiter')
+        await anyio.wait_all_tasks_blocked()
+        time.now = 1.0
+        tg.start_soon(caller, 'newcomer')
+        await anyio.wait_all_tasks_blocked()
+        assert granted == []
+        time.gate.set()
+
+    assert granted == ['waiter', 'newcomer']
+
+
+@pytest.mark.parametrize('cancelled', [0, 1], ids=['sleeping-head', 'queued-behind'])
+async def test_token_bucket_cancelled_caller_gives_up_its_place(cancelled: int) -> None:
+    time = _FakeTime()
+    bucket = TokenBucket(1.0, clock=time.clock, sleep=time.sleep)
+    await bucket.acquire()
+    time.gate = anyio.Event()
+    scopes = [anyio.CancelScope(), anyio.CancelScope()]
+    granted: list[tuple[int, float]] = []
+
+    async def caller(index: int) -> None:
+        with scopes[index]:
+            await bucket.acquire()
+            granted.append((index, time.now))
+
+    async with anyio.create_task_group() as tg:
+        for index in range(2):
+            tg.start_soon(caller, index)
+            await anyio.wait_all_tasks_blocked()
+        scopes[cancelled].cancel()
+        await anyio.wait_all_tasks_blocked()
+        time.gate.set()
+
+    # The survivor gets the very next slot: a cancelled caller leaves no gap behind.
+    assert granted == [(1 - cancelled, 1.0)]
+
+
+async def test_token_bucket_does_not_bank_tokens_while_idle() -> None:
+    time = _FakeTime()
+    bucket = TokenBucket(2.0, clock=time.clock, sleep=time.sleep)
+    await bucket.acquire()
+    time.now = 60.0
+
+    granted: list[float] = []
+    for _ in range(3):
+        await bucket.acquire()
+        granted.append(time.now)
+
+    assert granted == [60.0, 60.5, 61.0]
+
+
 # ── DNS pinning (rule 2): resolve once, keep Host + SNI + cert identity ───────
 
 
@@ -1071,6 +1171,77 @@ async def test_default_scrubbing_redacts_unregistered_tokens_in_target_paths(
     assert paths == ['/api/session/[redacted]', '/app;[redacted]']
     dumped_remote = json.dumps([sp.to_json() for sp in remote_spans])
     assert jwt not in dumped_remote and '8F3A2B9C1D' not in dumped_remote
+
+
+@pytest.mark.parametrize('content', [False, True])
+async def test_remote_scrubbing_redacts_keyword_free_token_paths_while_local_jsonl_keeps_them(
+    target_server: FixtureServer, tmp_path: Path, content: bool
+) -> None:
+    """Remote Logfire scrubs keyword-free target_path and logfire.msg unconditionally (#496); local keeps them (#415)."""
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+    from partex.telemetry import bind_session_secrets
+
+    log_path = tmp_path / f'keyword-free-{content}.jsonl'
+    remote_exporter = InMemorySpanExporter()
+    configure_telemetry(
+        log_path=log_path,
+        remote=False,
+        service_version='test',
+        content=content,
+        remote_processors=[SimpleSpanProcessor(remote_exporter)],
+    )
+    jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl'
+    registered_secret = 'registered-tok-496'
+    routes = (
+        f'/api/verify/{jwt}',
+        '/files/42',
+        '/files/report;v=998877',
+        '/api/oauth/authorize',
+        f'/api/verify/{registered_secret}',
+    )
+    try:
+        with bind_session_secrets(lambda: (registered_secret,)):
+            async with _stub_client(
+                target_server, lambda request: httpx2.Response(200, text='ok'), secrets=(registered_secret,)
+            ) as client:
+                for route in routes:
+                    await client.request('GET', _url(target_server, route))
+    finally:
+        logfire.configure(send_to_logfire=False, console=False)
+
+    expected_remote = [
+        '/api/verify/[redacted]',
+        '/files/[redacted]',
+        '/files/report;[redacted]',
+        '/api/oauth/authorize',
+        '[redacted]',
+    ]
+    remote_spans = [
+        sp for sp in remote_exporter.get_finished_spans() if sp.name.startswith('target request ') and sp.attributes
+    ]
+    assert [str((sp.attributes or {})['target_path']) for sp in remote_spans] == expected_remote
+    for sp, expected_path in zip(remote_spans, expected_remote, strict=True):
+        assert str((sp.attributes or {})['logfire.msg']).endswith(expected_path)
+    dumped_remote = json.dumps([sp.to_json() for sp in remote_spans])
+    for forbidden in (jwt, '/files/42', '998877', registered_secret):
+        assert forbidden not in dumped_remote
+
+    raw_local = log_path.read_text(encoding='utf-8')
+    local_spans = [
+        record for line in raw_local.splitlines() if (record := json.loads(line))['name'].startswith('target request ')
+    ]
+    expected_local = [
+        f'/api/verify/{jwt}',
+        '/files/42',
+        '/files/report;v=998877',
+        '/api/oauth/authorize',
+        '[redacted]',
+    ]
+    assert [s['attributes']['target_path'] for s in local_spans] == expected_local
+    for sp, expected_path in zip(local_spans, expected_local, strict=True):
+        assert sp['attributes']['logfire.msg'].endswith(expected_path)
+    assert registered_secret not in raw_local
 
 
 async def test_cancelled_request_is_not_marked_as_an_error(
