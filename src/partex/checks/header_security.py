@@ -18,9 +18,16 @@ Precision rules (false positives fixed by #38):
   fallback-only, so ``*``/``https:`` are not flagged in that pattern.  Multiple enforced CSP
   headers are evaluated as their combined effect (intersection): a weakness counts only if
   every enforced policy permits it.
-- ``Access-Control-Allow-Origin: *``/``null`` with credentials is rated ``medium`` passively:
-  browsers reject the combination outright; the genuinely dangerous reflected-origin case
-  needs an active probe to confirm.
+- ``Access-Control-Allow-Origin: *``/``null`` with credentials is rated ``medium`` passively
+  (``Permissive CORS with credentials``): browsers reject the literal pair outright. When a
+  captured exchange echoes a cross-origin request ``Origin`` header into
+  ``Access-Control-Allow-Origin`` with ``Access-Control-Allow-Credentials: true``, it emits
+  ``Reflected CORS origin with credentials`` (#530): ``high`` for cross-site reflection or
+  ``http://``-on-``https://`` scheme downgrade, and ``low`` for schemeful same-site
+  reflection pending explicit allowlist verification (missing ``Vary: Origin`` is noted).
+- Dynamic/nonce-suffixed session or CSRF cookie names (e.g. ``XSRF_NONCE_<random>``) are
+  normalized into wildcard families (``cookie:XSRF_NONCE_*``) with bounded sample names so
+  per-response nonce cookies do not explode into dozens of duplicate findings (#532).
 
 Framing controls (#52): HTML responses need ``X-Frame-Options: DENY|SAMEORIGIN`` **or** an
 enforced CSP ``frame-ancestors``.  ``ALLOW-FROM`` is obsolete and treated as absent.  Weak
@@ -30,6 +37,7 @@ never count as enforcement; when a report-only policy is stricter than the enfor
 finding says so.
 """
 
+import ipaddress
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -40,10 +48,12 @@ from ..models import Evidence, FindingDraft, HttpEvidence, Severity, get_all, ge
 # ── Check metadata ────────────────────────────────────────────────────────────
 
 CHECK_ID = 'header-security'
-CHECK_VERSION = '1.3'  # 1.3: the affected-URL list in a grouped finding is capped (#140)
+CHECK_VERSION = '1.4'  # 1.4: reflected CORS origin detection (#530) and nonce cookie-name aggregation (#532)
 
 MAX_LISTED_URLS = 50
 """Affected URLs named in one grouped finding's description; the rest are counted (every evidence ID is kept)."""
+MAX_LISTED_COOKIE_NAMES = 5
+"""Sample cookie names shown when dynamic/nonce cookies collapse into one wildcard finding (#532)."""
 CHECK_TITLE = 'HTTP Response Header Security'
 CHECK_DESCRIPTION = (
     'Evaluate HTTP responses for missing or misconfigured security headers: HSTS, CSP '
@@ -77,6 +87,43 @@ _SHARED_HOSTING_SUFFIXES = (
     'web.app',
     'azurewebsites.net',
 )
+
+# Extended public/shared-hosting suffixes for approximate CORS same-site classification (#530).
+# Kept separate from _SHARED_HOSTING_SUFFIXES so framing-control behavior stays unchanged.
+_CORS_SHARED_HOSTING_SUFFIXES = frozenset(
+    (*_SHARED_HOSTING_SUFFIXES, 'appspot.com', 'run.app', 'cloudfront.net', 's3.amazonaws.com')
+)
+
+# Common multi-label public suffixes handled without bundling a full Public Suffix List (#530).
+_COMMON_SECOND_LEVEL_TLDS = frozenset(
+    {
+        'co.uk',
+        'org.uk',
+        'ac.uk',
+        'gov.uk',
+        'com.au',
+        'net.au',
+        'org.au',
+        'co.jp',
+        'ne.jp',
+        'or.jp',
+        'com.br',
+        'co.nz',
+        'co.in',
+        'com.sg',
+        'com.hk',
+        'co.za',
+        'com.mx',
+        'com.cn',
+    }
+)
+
+# Cookie name prefixes per draft-ietf-httpbis-rfc6265bis (longest first).
+_COOKIE_PREFIXES = ('__host-http-', '__secure-', '__host-', '__http-')
+
+_UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+_DELIMITED_TAIL_RE = re.compile(r'^[A-Za-z0-9_-]+$')
+_VERSION_WORD_RE = re.compile(r'^(?:[a-z]+|[A-Z]+)\d{1,2}$')
 
 _LOOPBACK_HOSTS = frozenset({'localhost', '127.0.0.1', '::1'})
 
@@ -120,13 +167,76 @@ def _is_https(url: str) -> bool:
 # ── Cookie classification (#38) ──────────────────────────────────────────────
 
 
+def _strip_cookie_prefix(name: str) -> tuple[str, str]:
+    """Split a recognized RFC 6265bis cookie prefix (preserving original casing) from the remainder."""
+    lower = name.lower()
+    for prefix in _COOKIE_PREFIXES:
+        if lower.startswith(prefix):
+            return name[: len(prefix)], name[len(prefix) :]
+    return '', name
+
+
+def _is_nonce_part(part: str) -> bool:
+    """True when one segment inside a delimited cookie suffix looks like a nonce chunk, not a plain word."""
+    if not part or not part.isascii() or not part.isalnum():
+        return False
+    if any(ch.isdigit() for ch in part):
+        return True
+    return len(part) < 3 or (not part.islower() and not part.isupper())
+
+
+def _normalize_cookie_name(cookie_name: str) -> str:
+    """Collapse dynamic/per-request nonce suffixes in cookie names to a wildcard family (#532).
+
+    After stripping any recognized cookie prefix (``__Host-Http-``, ``__Secure-``, ``__Host-``,
+    ``__Http-``), scans delimiters (``_``, ``-``, ``.``) from left to right and collapses the tail
+    to ``*`` when it matches one of:
+
+    - a canonical UUID;
+    - a single alphanumeric ASCII segment of length >= 8 containing both a letter and a digit;
+    - a delimited ``[A-Za-z0-9_-]+`` tail of length >= 12 containing ``_`` or ``-``, both a letter
+      and a digit, whose first chunk is not a short version word (``v2``, ``oauth2``), where every
+      chunk is nonce-like (contains a digit, is shorter than 3 chars, or is mixed-case), and at least
+      one chunk mixes letters and digits.
+
+    Numeric-only suffixes (e.g. ``token_1``, ``session_12345678``) and static names are left intact.
+    """
+    cookie_prefix, remainder = _strip_cookie_prefix(cookie_name)
+    for idx, ch in enumerate(remainder):
+        if idx == 0 or ch not in ('_', '-', '.'):
+            continue
+        tail = remainder[idx + 1 :]
+        if _UUID_RE.fullmatch(tail):
+            return f'{cookie_prefix}{remainder[:idx]}{ch}*'
+        if (
+            len(tail) >= 8
+            and tail.isascii()
+            and tail.isalnum()
+            and any(c.isalpha() for c in tail)
+            and any(c.isdigit() for c in tail)
+        ):
+            return f'{cookie_prefix}{remainder[:idx]}{ch}*'
+        if (
+            len(tail) >= 12
+            and _DELIMITED_TAIL_RE.fullmatch(tail)
+            and ('_' in tail or '-' in tail)
+            and any(c.isalpha() for c in tail)
+            and any(c.isdigit() for c in tail)
+        ):
+            parts = re.split(r'[_-]', tail)
+            if (
+                all(parts)
+                and not _VERSION_WORD_RE.fullmatch(parts[0])
+                and all(_is_nonce_part(part) for part in parts)
+                and any(any(c.isalpha() for c in part) and any(c.isdigit() for c in part) for part in parts)
+            ):
+                return f'{cookie_prefix}{remainder[:idx]}{ch}*'
+    return cookie_name
+
+
 def _cookie_tokens(name: str) -> list[str]:
     """Split a cookie name into lowercase tokens on separators and camelCase boundaries."""
-    stripped = name
-    for prefix in ('__secure-', '__host-'):
-        if stripped.lower().startswith(prefix):
-            stripped = stripped[len(prefix) :]
-            break
+    _, stripped = _strip_cookie_prefix(name)
     parts: list[str] = []
     # camelCase boundaries vanish under lowercasing, so split before lowering.
     for chunk in _CAMEL_BOUNDARY.split(stripped):
@@ -301,7 +411,9 @@ class _Instance:
     details: tuple[str, ...] = ()
     """Per-instance pieces unioned at aggregation (missing cookie attributes, HSTS values)."""
     note: str = ''
-    """Extra context (report-only policy, obsolete X-Frame-Options); retained across the group."""
+    """Extra context (report-only policy, obsolete X-Frame-Options, missing Vary: Origin); retained across the group."""
+    sample_name: str = ''
+    """Original cookie name when normalized into a wildcard family (#532), capped during aggregation."""
     severity_by_details: bool = False
     """Cookie class: final severity depends on the unioned details (medium when 2+)."""
 
@@ -562,23 +674,132 @@ def _cookie_instances(exchange: HttpEvidence) -> list[_Instance]:
 
         if not missing:
             continue
+        normalized = _normalize_cookie_name(cookie_name)
+        if normalized == cookie_name:
+            subject = f'cookie:{cookie_name}'
+            summary = f'Session cookie `{cookie_name}` is set without required attributes: {{details}}.'
+            remediation = (
+                f'Set the missing attributes on the Set-Cookie header for `{cookie_name}`. '
+                'HttpOnly prevents JS access, Secure ensures HTTPS-only transport, and '
+                'SameSite=Lax or Strict prevents cross-site request forgery.'
+            )
+            sample_name = ''
+        else:
+            subject = f'cookie:{normalized}'
+            summary = (
+                f'Dynamic session cookies matching `{normalized}` are set without required attributes: {{details}}.'
+            )
+            remediation = (
+                f'Set the missing attributes on the Set-Cookie headers matching `{normalized}`. '
+                'HttpOnly prevents JS access, Secure ensures HTTPS-only transport, and '
+                'SameSite=Lax or Strict prevents cross-site request forgery.'
+            )
+            sample_name = cookie_name
         instances.append(
             _Instance(
-                subject=f'cookie:{cookie_name}',
+                subject=subject,
                 title='Weak Set-Cookie attributes',
                 severity='medium',  # recomputed from the unioned details at aggregation
-                summary=f'Session cookie `{cookie_name}` is set without required attributes: {{details}}.',
-                remediation=f'Set the missing attributes on the Set-Cookie header for `{cookie_name}`. '
-                'HttpOnly prevents JS access, Secure ensures HTTPS-only transport, and '
-                'SameSite=Lax or Strict prevents cross-site request forgery.',
+                summary=summary,
+                remediation=remediation,
                 details=tuple(missing),
+                sample_name=sample_name,
                 severity_by_details=True,
             )
         )
     return instances
 
 
-# ── CORS (#38: passive severity re-rate) ────────────────────────────────────
+# ── CORS (#38: passive severity re-rate; #530: reflected Origin detection) ───
+
+
+def _parse_origin(value: str) -> tuple[str, str, int] | None:
+    """Parse an HTTP(S) origin string into a normalized ``(scheme, host, port)`` tuple."""
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in ('http', 'https'):
+        return None
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        return None
+    if parts.path not in ('', '/'):
+        return None
+    host = (parts.hostname or '').lower().rstrip('.')
+    if not host:
+        return None
+    default_port = {'http': 80, 'https': 443}[scheme]
+    return scheme, host, default_port if port is None else port
+
+
+def _target_origin(url: str) -> tuple[str, str, int] | None:
+    """Derive the normalized ``(scheme, host, port)`` origin of a captured request URL."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    hostport = parts.netloc.rsplit('@', 1)[-1]
+    return _parse_origin(urlunsplit((parts.scheme, hostport, '', '', '')))
+
+
+def _format_origin(origin: tuple[str, str, int]) -> str:
+    scheme, host, port = origin
+    authority = f'[{host}]' if ':' in host else host
+    default_port = {'http': 80, 'https': 443}[scheme]
+    return f'{scheme}://{authority}' if port == default_port else f'{scheme}://{authority}:{port}'
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _approx_site(host: str) -> str | None:
+    """Approximate registrable domain (eTLD+1) without bundling a full Public Suffix List (#530)."""
+    if _is_ip_literal(host):
+        return None
+    labels = host.split('.')
+    if len(labels) < 2:
+        return None
+    for suffix in _CORS_SHARED_HOSTING_SUFFIXES:
+        if host == suffix:
+            return None
+        if host.endswith('.' + suffix):
+            suffix_len = len(suffix.split('.'))
+            return '.'.join(labels[-(suffix_len + 1) :])
+    if '.'.join(labels[-2:]) in _COMMON_SECOND_LEVEL_TLDS:
+        return '.'.join(labels[-3:]) if len(labels) >= 3 else None
+    return '.'.join(labels[-2:])
+
+
+def _is_same_site(origin_a: tuple[str, str, int], origin_b: tuple[str, str, int]) -> bool:
+    """Schemeful approximate same-site check: requires identical scheme and matching eTLD+1."""
+    if origin_a[0] != origin_b[0]:
+        return False
+    if origin_a[1] == origin_b[1]:
+        return True
+    if _is_ip_literal(origin_a[1]) or _is_ip_literal(origin_b[1]):
+        return False
+    site_a = _approx_site(origin_a[1])
+    site_b = _approx_site(origin_b[1])
+    return site_a is not None and site_a == site_b
+
+
+def _has_vary_origin(headers: Sequence[tuple[str, str]]) -> bool:
+    """True when any ``Vary`` response header includes ``Origin`` or ``*``."""
+    for value in get_all(headers, 'Vary'):
+        for token in value.split(','):
+            if token.strip().lower() in ('origin', '*'):
+                return True
+    return False
 
 
 def _cors_instance(exchange: HttpEvidence) -> _Instance | None:
@@ -601,7 +822,52 @@ def _cors_instance(exchange: HttpEvidence) -> _Instance | None:
             '`Access-Control-Allow-Credentials: true`. Restrict ACAO to explicit, '
             'trusted origins when credentials are enabled.',
         )
-    return None
+    if acac.lower() != 'true':
+        return None
+    req_origin = _parse_origin(get_header(exchange.http.request.headers, 'Origin') or '')
+    acao_origin = _parse_origin(acao)
+    target_origin = _target_origin(exchange.http.request.url)
+    if req_origin is None or acao_origin is None or target_origin is None:
+        return None
+    if acao_origin != req_origin or req_origin == target_origin:
+        return None
+    reflected = _format_origin(req_origin)
+    note = (
+        ''
+        if _has_vary_origin(headers)
+        else 'Response omits Vary: Origin alongside dynamic Access-Control-Allow-Origin, '
+        'risking cross-origin cache poisoning.'
+    )
+    remediation = (
+        'Validate the Origin header against an explicit allowlist of trusted full origins '
+        '(exact scheme, host, and port match) before setting Access-Control-Allow-Origin '
+        'with Access-Control-Allow-Credentials: true, and include Vary: Origin on dynamic '
+        'CORS responses.'
+    )
+    if _is_same_site(req_origin, target_origin):
+        return _Instance(
+            subject='header:access-control-allow-origin',
+            title='Reflected CORS origin with credentials',
+            severity='low',
+            summary='Responses reflect same-site Origin header(s) ({details}) into '
+            'Access-Control-Allow-Origin with Access-Control-Allow-Credentials: true; '
+            'confirm the server enforces an explicit origin allowlist rather than reflecting '
+            'arbitrary origins.',
+            remediation=remediation,
+            details=(reflected,),
+            note=note,
+        )
+    return _Instance(
+        subject='header:access-control-allow-origin',
+        title='Reflected CORS origin with credentials',
+        severity='high',
+        summary='Responses reflect cross-site Origin header(s) ({details}) into '
+        'Access-Control-Allow-Origin with Access-Control-Allow-Credentials: true, '
+        'allowing untrusted sites to read credentialed responses.',
+        remediation=remediation,
+        details=(reflected,),
+        note=note,
+    )
 
 
 # ── Aggregation (#38): one finding per host × class, all evidence attached ────
@@ -641,7 +907,21 @@ def _review_header_security(evidence: Sequence[Evidence]) -> list[FindingDraft]:
         severity = max((inst for inst, _, _ in group), key=lambda inst: _SEVERITY_RANK[inst.severity]).severity
         if first.severity_by_details:
             severity = 'medium' if len(details_by_summary[first.summary]) > 1 else 'low'
-        description = ' '.join([*summaries, f'Affected host: {host}. {len(ids)} captured response(s).', *sorted(notes)])
+        sample_names = sorted({inst.sample_name for inst, _, _ in group if inst.sample_name})
+        collapsed_notes: list[str] = []
+        if sample_names:
+            listed_names = ', '.join(f'`{name}`' for name in sample_names[:MAX_LISTED_COOKIE_NAMES])
+            more_names = (
+                f', … and {len(sample_names) - MAX_LISTED_COOKIE_NAMES} more'
+                if len(sample_names) > MAX_LISTED_COOKIE_NAMES
+                else ''
+            )
+            collapsed_notes.append(
+                f'Collapsed {len(sample_names)} distinct cookie name(s) (e.g. {listed_names}{more_names}).'
+            )
+        description = ' '.join(
+            [*summaries, f'Affected host: {host}. {len(ids)} captured response(s).', *collapsed_notes, *sorted(notes)]
+        )
         if urls:
             listed = urls[:MAX_LISTED_URLS]
             description += '\n\nAffected URLs:\n' + '\n'.join(f'- {url}' for url in listed)

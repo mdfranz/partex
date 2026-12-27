@@ -10,9 +10,11 @@ from collections.abc import Mapping, Sequence
 from partex.checks.header_security import (
     CHECK_ID,
     CHECK_VERSION,
+    MAX_LISTED_COOKIE_NAMES,
     MAX_LISTED_URLS,
     HeaderSecurityCheck,
     _is_session_cookie,
+    _normalize_cookie_name,
 )
 from partex.ids import evidence_id, finding_id
 from partex.models import (
@@ -1213,3 +1215,366 @@ def test_grouped_finding_at_the_cap_has_no_remainder_line():
     ]
     (finding,) = [f for f in HeaderSecurityCheck().review(exchanges) if f.title == 'Missing HSTS header']
     assert 'more (see the evidence IDs)' not in finding.description
+
+
+# ── Reflected CORS origin detection (#530) ────────────────────────────────────
+
+
+def test_cors_reflected_cross_site_with_credentials_all_statuses():
+    """Cross-site Origin reflection + ACAC: true emits high across 200, 401, and 302."""
+    check = HeaderSecurityCheck()
+    for status in (200, 401, 302):
+        ev = _http_evidence(
+            url='https://api.example.test/v1/profile',
+            status=status,
+            req_headers={'Origin': 'https://evil.other.test'},
+            resp_headers={
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': 'https://evil.other.test',
+                'Access-Control-Allow-Credentials': 'true',
+                'Vary': 'Origin',
+            },
+            resp_body='{}' if status == 200 else None,
+        )
+        titles = _findings_by_title(check.review([ev]))
+        assert 'Reflected CORS origin with credentials' in titles, status
+        f = titles['Reflected CORS origin with credentials']
+        assert f.subject == 'header:access-control-allow-origin'
+        assert f.severity == 'high', status
+        assert 'https://evil.other.test' in f.description
+        assert 'Permissive CORS with credentials' not in titles
+
+
+def test_cors_reflected_same_origin_not_flagged():
+    """Same-origin reflection (including default port, trailing slash, case) is not flagged."""
+    check = HeaderSecurityCheck()
+    for origin, acao in (
+        ('https://example.test', 'https://example.test'),
+        ('https://EXAMPLE.TEST:443/', 'https://example.test'),
+        ('https://example.test', 'https://EXAMPLE.TEST:443/'),
+    ):
+        ev = _http_evidence(
+            url='https://example.test/api',
+            req_headers={'Origin': origin},
+            resp_headers={
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': acao,
+                'Access-Control-Allow-Credentials': 'true',
+            },
+            resp_body='{}',
+        )
+        titles = _findings_by_title(check.review([ev]))
+        assert 'Reflected CORS origin with credentials' not in titles, (origin, acao)
+
+
+def test_cors_reflected_without_credentials_not_flagged():
+    check = HeaderSecurityCheck()
+    for acac in (None, 'false'):
+        headers = {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': 'https://evil.other.test',
+        }
+        if acac is not None:
+            headers['Access-Control-Allow-Credentials'] = acac
+        ev = _http_evidence(
+            url='https://api.example.test/public',
+            req_headers={'Origin': 'https://evil.other.test'},
+            resp_headers=headers,
+            resp_body='{}',
+        )
+        titles = _findings_by_title(check.review([ev]))
+        assert 'Reflected CORS origin with credentials' not in titles
+
+
+def test_cors_reflected_same_site_rated_low_with_allowlist_note():
+    """Schemeful same-site reflection is rated low pending explicit allowlist review."""
+    check = HeaderSecurityCheck()
+    cases = [
+        ('https://api.example.com/me', 'https://app.example.com'),
+        ('https://api.example.com/me', 'https://example.com'),
+        ('https://api.example.co.uk/me', 'https://app.example.co.uk'),
+    ]
+    for url, origin in cases:
+        ev = _http_evidence(
+            url=url,
+            req_headers={'Origin': origin},
+            resp_headers={
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': origin,
+                'Access-Control-Allow-Credentials': 'true',
+                'Vary': 'Origin',
+            },
+            resp_body='{}',
+        )
+        f = _findings_by_title(check.review([ev]))['Reflected CORS origin with credentials']
+        assert f.severity == 'low', (url, origin)
+        assert 'allowlist' in f.description.lower()
+        assert origin in f.description
+
+
+def test_cors_reflected_cross_site_boundaries_rated_high():
+    """Multi-label TLDs, shared hosting suffixes, lookalikes, and scheme downgrades are high."""
+    check = HeaderSecurityCheck()
+    cases = [
+        ('https://app.example.co.uk/me', 'https://evil.other.co.uk'),
+        ('https://app.github.io/me', 'https://evil.github.io'),
+        ('https://api.example.com/me', 'https://api.example.com.evil.test'),
+        ('https://api.example.com/me', 'http://app.example.com'),  # schemeful downgrade
+    ]
+    for url, origin in cases:
+        ev = _http_evidence(
+            url=url,
+            req_headers={'Origin': origin},
+            resp_headers={
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': origin,
+                'Access-Control-Allow-Credentials': 'true',
+            },
+            resp_body='{}',
+        )
+        f = _findings_by_title(check.review([ev]))['Reflected CORS origin with credentials']
+        assert f.severity == 'high', (url, origin)
+        assert origin in f.description
+
+
+def test_cors_reflected_multiple_origins_aggregate_and_escalate():
+    check = HeaderSecurityCheck()
+    ev_same = _http_evidence(
+        url='https://api.example.com/a',
+        req_headers={'Origin': 'https://app.example.com'},
+        resp_headers={
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': 'https://app.example.com',
+            'Access-Control-Allow-Credentials': 'true',
+            'Vary': 'Origin',
+        },
+        resp_body='{}',
+    )
+    ev_cross = _http_evidence(
+        url='https://api.example.com/b',
+        req_headers={'Origin': 'https://evil.other.test'},
+        resp_headers={
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': 'https://evil.other.test',
+            'Access-Control-Allow-Credentials': 'true',
+            'Vary': 'Origin',
+        },
+        resp_body='{}',
+    )
+    forward = [f for f in check.review([ev_same, ev_cross]) if f.title == 'Reflected CORS origin with credentials']
+    backward = [f for f in check.review([ev_cross, ev_same]) if f.title == 'Reflected CORS origin with credentials']
+    assert len(forward) == 1
+    f = forward[0]
+    assert f.severity == 'high'
+    assert f.evidence_ids == sorted([ev_same.id, ev_cross.id])
+    assert 'https://app.example.com' in f.description
+    assert 'https://evil.other.test' in f.description
+    assert f.description == backward[0].description
+
+
+def test_cors_reflected_stays_separate_from_permissive_cors():
+    check = HeaderSecurityCheck()
+    ev_wild = _http_evidence(
+        url='https://api.example.com/a',
+        resp_headers={
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Credentials': 'true',
+        },
+        resp_body='{}',
+    )
+    ev_refl = _http_evidence(
+        url='https://api.example.com/b',
+        req_headers={'Origin': 'https://evil.other.test'},
+        resp_headers={
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': 'https://evil.other.test',
+            'Access-Control-Allow-Credentials': 'true',
+        },
+        resp_body='{}',
+    )
+    titles = _findings_by_title(check.review([ev_wild, ev_refl]))
+    assert titles['Permissive CORS with credentials'].severity == 'medium'
+    assert titles['Reflected CORS origin with credentials'].severity == 'high'
+    assert (
+        titles['Permissive CORS with credentials'].subject == titles['Reflected CORS origin with credentials'].subject
+    )
+
+
+def test_cors_reflected_vary_origin_note():
+    check = HeaderSecurityCheck()
+    missing_vary = _http_evidence(
+        url='https://api.example.com/a',
+        req_headers={'Origin': 'https://evil.other.test'},
+        resp_headers={
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': 'https://evil.other.test',
+            'Access-Control-Allow-Credentials': 'true',
+        },
+        resp_body='{}',
+    )
+    assert (
+        'Vary: Origin'
+        in _findings_by_title(check.review([missing_vary]))['Reflected CORS origin with credentials'].description
+    )
+
+    for vary in ('Accept-Encoding, Origin', '*'):
+        with_vary = _http_evidence(
+            url='https://api.example.com/a',
+            req_headers={'Origin': 'https://evil.other.test'},
+            resp_headers={
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': 'https://evil.other.test',
+                'Access-Control-Allow-Credentials': 'true',
+                'Vary': vary,
+            },
+            resp_body='{}',
+        )
+        f = _findings_by_title(check.review([with_vary]))['Reflected CORS origin with credentials']
+        assert 'omits Vary: Origin' not in f.description, vary
+
+
+def test_cors_reflected_negative_null_and_non_http_origins():
+    check = HeaderSecurityCheck()
+    null_ev = _http_evidence(
+        url='https://api.example.com/a',
+        req_headers={'Origin': 'null'},
+        resp_headers={
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': 'null',
+            'Access-Control-Allow-Credentials': 'true',
+        },
+        resp_body='{}',
+    )
+    null_titles = _findings_by_title(check.review([null_ev]))
+    assert 'Permissive CORS with credentials' in null_titles
+    assert null_titles['Permissive CORS with credentials'].severity == 'medium'
+    assert 'Reflected CORS origin with credentials' not in null_titles
+
+    for bad_origin in (
+        'file://local',
+        'chrome-extension://abcdef',
+        'https://evil.example.test/path',
+        'https://user@evil.example.test',
+    ):
+        ev = _http_evidence(
+            url='https://api.example.com/a',
+            req_headers={'Origin': bad_origin},
+            resp_headers={
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': bad_origin,
+                'Access-Control-Allow-Credentials': 'true',
+            },
+            resp_body='{}',
+        )
+        titles = _findings_by_title(check.review([ev]))
+        assert 'Reflected CORS origin with credentials' not in titles, bad_origin
+
+
+# ── Dynamic/nonce cookie name normalization (#532) ────────────────────────────
+
+
+def test_normalize_cookie_name_dynamic_patterns():
+    cases = {
+        'XSRF_NONCE_a1b2c3d4': 'XSRF_NONCE_*',
+        'csrf-state-Ab3dEf7hJk9m': 'csrf-state-*',
+        'session.id.deadbeef01': 'session.id.*',
+        'csrf_550e8400-e29b-41d4-a716-446655440000': 'csrf_*',
+        'APP_XSRF_NONCE_a1B2c3D4-e5F6g7H8': 'APP_XSRF_NONCE_*',
+        'APP_XSRF_NONCE_a1B2c3D4e5F6g7H8_i9J0': 'APP_XSRF_NONCE_*',
+        '__Host-xsrf_a1b2c3d4': '__Host-xsrf_*',
+        'my_oauth2_v2_x1y2z3w4': 'my_oauth2_v2_*',
+    }
+    for raw, expected in cases.items():
+        assert _normalize_cookie_name(raw) == expected, raw
+
+
+def test_normalize_cookie_name_preserves_static_names():
+    for name in (
+        'session_id',
+        'csrf_token',
+        'auth_protection',
+        'token_1',
+        'token_2',
+        'session_12345678',
+        'my_oauth2_state',
+        'session_v2',
+        '__Host-auth',
+        '_session1234abcd',
+    ):
+        assert _normalize_cookie_name(name) == name, name
+
+
+def test_dynamic_nonce_cookies_aggregate_with_capped_samples_and_no_values():
+    check = HeaderSecurityCheck()
+    total = MAX_LISTED_COOKIE_NAMES + 3
+    names = [f'APP_XSRF_NONCE_a1b2c3d{i}' for i in range(total)]
+    secret_values = [f'secretval-{i}-xyz' for i in range(total)]
+    evs = [
+        _http_evidence(
+            url=f'https://example.test/p{i}',
+            resp_headers={
+                'Content-Type': 'text/html',
+                'Set-Cookie': f'{name}={val}; Secure; HttpOnly',
+            },
+        )
+        for i, (name, val) in enumerate(zip(names, secret_values, strict=True))
+    ]
+    forward = [f for f in check.review(evs) if f.title == 'Weak Set-Cookie attributes']
+    backward = [f for f in check.review(list(reversed(evs))) if f.title == 'Weak Set-Cookie attributes']
+    assert len(forward) == 1
+    f = forward[0]
+    assert f.subject == 'cookie:APP_XSRF_NONCE_*'
+    assert f.severity == 'low'
+    assert f.evidence_ids == sorted(ev.id for ev in evs)
+    assert 'Dynamic session cookies matching `APP_XSRF_NONCE_*`' in f.description
+    assert f'Collapsed {total} distinct cookie name(s)' in f.description
+    assert '… and 3 more' in f.description
+    assert f.description == backward[0].description
+    for val in secret_values:
+        assert val not in f.description
+        assert val not in f.subject
+        assert val not in f.title
+
+
+def test_static_cookie_stays_separate_from_wildcard_family():
+    check = HeaderSecurityCheck()
+    ev_static = _http_evidence(
+        url='https://example.test/1',
+        resp_headers={'Content-Type': 'text/html', 'Set-Cookie': 'csrf_token=v1; Secure'},
+    )
+    ev_nonce = _http_evidence(
+        url='https://example.test/2',
+        resp_headers={'Content-Type': 'text/html', 'Set-Cookie': 'csrf_token_a1b2c3d4=v2; Secure'},
+    )
+    cookie_findings = {
+        f.subject: f for f in check.review([ev_static, ev_nonce]) if f.title == 'Weak Set-Cookie attributes'
+    }
+    assert set(cookie_findings) == {'cookie:csrf_token', 'cookie:csrf_token_*'}
+    assert cookie_findings['cookie:csrf_token'].evidence_ids == [ev_static.id]
+    assert cookie_findings['cookie:csrf_token_*'].evidence_ids == [ev_nonce.id]
+
+
+def test_dynamic_nonce_cookie_mixed_missing_attributes_escalates_to_medium():
+    check = HeaderSecurityCheck()
+    ev_samesite = _http_evidence(
+        url='https://example.test/1',
+        resp_headers={'Content-Type': 'text/html', 'Set-Cookie': 'APP_XSRF_NONCE_a1b2c3d1=v1; Secure'},
+    )
+    ev_secure = _http_evidence(
+        url='https://example.test/2',
+        resp_headers={'Content-Type': 'text/html', 'Set-Cookie': 'APP_XSRF_NONCE_a1b2c3d2=v2; SameSite=Lax'},
+    )
+    findings = [f for f in check.review([ev_samesite, ev_secure]) if f.title == 'Weak Set-Cookie attributes']
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.subject == 'cookie:APP_XSRF_NONCE_*'
+    assert f.severity == 'medium'
+    assert 'SameSite' in f.description
+    assert 'Secure' in f.description
+    assert f.evidence_ids == sorted([ev_samesite.id, ev_secure.id])
+
+
+def test_rfc6265bis_http_cookie_prefixes_classified():
+    assert _is_session_cookie('__Host-Http-sid') is True
+    assert _is_session_cookie('__Http-session') is True

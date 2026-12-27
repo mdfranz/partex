@@ -66,16 +66,36 @@ redirect `HttpExchange` records.
   - `__Host-` prefix (`draft-ietf-httpbis-rfc6265bis`): must carry `Secure`, `Path=/`, and
     **no** `Domain` attribute (host-locked to defeat subdomain cookie tossing).
   - `__Secure-` prefix (`draft-ietf-httpbis-rfc6265bis`): must carry `Secure` over `https://`.
+  - `__Http-` / `__Host-Http-` prefixes (`draft-ietf-httpbis-rfc6265bis` extension): add
+    mandatory `HttpOnly` so the cookie cannot be read or written from client-side scripts
+    (`__Host-Http-` combines `__Host-` host-locking with `HttpOnly`).
   - `Partitioned` attribute (CHIPS — `draft-cutler-httpbis-partitioned-cookies`): must carry
     `Secure`.
+- **Schemeful Same-Site (`draft-ietf-httpbis-rfc6265bis`):** modern browsers include the URL
+  scheme when computing same-site boundaries — `http://example.com` and
+  `https://example.com` are cross-site.
 - **Redaction rule:** Record only the cookie **name** and missing/weak attribute flags in
   finding output. Never include the cookie value in `title`, `description`, or
   `remediation`.
 - **Classification (#38):** match session-like names by whole name tokens (separators and
-  camelCase boundaries; `__Secure-`/`__Host-` prefixes stripped) plus a curated classic-name
-  list — `sid` inside `inside` or `user` inside `user_prefs` is not a session cookie.
-  CSRF double-submit cookies (`csrf`/`xsrf` tokens) are security-relevant but legitimately
-  JS-readable: `Secure`/`SameSite` apply, `HttpOnly` does not.
+  camelCase boundaries; `__Host-Http-`/`__Secure-`/`__Host-`/`__Http-` prefixes stripped)
+  plus a curated classic-name list — `sid` inside `inside` or `user` inside `user_prefs` is
+  not a session cookie. CSRF double-submit cookies (`csrf`/`xsrf` tokens) are
+  security-relevant but legitimately JS-readable: `Secure`/`SameSite` apply, `HttpOnly` does
+  not.
+- **Dynamic/nonce cookie-name normalization (#532):** per-request nonce cookie names
+  (after stripping any recognized prefix above) collapse after the delimiter (`_`, `-`, `.`)
+  into a wildcard family `cookie:PREFIX_*` when the tail is:
+  - a canonical UUID;
+  - a single alphanumeric ASCII segment of length >= 8 containing both a letter and a digit;
+    or
+  - a delimited `[A-Za-z0-9_-]+` tail of length >= 12 containing `_` or `-` and both a
+    letter and a digit, not starting with a short version word (`v2`, `oauth2`), where every
+    chunk is nonce-like (has a digit, is < 3 chars, or is mixed-case) and at least one chunk
+    mixes letters and digits.
+  Numeric-only suffixes (e.g. `token_1`, `session_12345678`) are left uncollapsed. Static
+  cookies sharing a family's prefix (e.g. `csrf_token` alongside `csrf_token_<nonce>`) stay
+  separate findings (`cookie:csrf_token` vs `cookie:csrf_token_*`).
 - **Boundary:** Attribute gaps are this check's finding class. Session semantics —
   classifying session-bearing cookies, tokens in URLs or `Referer`-exposed redirects,
   and probe-verified token lifecycle — belong to `auth-session-controls`
@@ -85,21 +105,42 @@ redirect `HttpExchange` records.
 ## 5. Cross-Origin Resource Sharing (CORS — WHATWG Fetch / `WSTG-CLNT-07`)
 
 - **Applies to:** Responses containing `Access-Control-Allow-Origin` (ACAO, CWE-942).
-- **Violations:**
-  - `Access-Control-Allow-Origin: *` combined with `Access-Control-Allow-Credentials: true`
-    (browsers reject `*` + credentials per the WHATWG Fetch Standard, but server intent
-    indicates misconfiguration).
-  - `Access-Control-Allow-Origin: null` with `Access-Control-Allow-Credentials: true`
-    (exploitable via sandboxed `<iframe sandbox="allow-scripts">`).
-  - Dynamic reflection of an arbitrary `Origin` request header into ACAO alongside
-    `Access-Control-Allow-Credentials: true` (and check `Vary: Origin` when ACAO is dynamic to
-    avoid cross-origin cache poisoning).
+- **Finding classes:**
+  - **`Permissive CORS with credentials` (`medium`):**
+    - `Access-Control-Allow-Origin: *` combined with `Access-Control-Allow-Credentials: true`
+      (browsers reject `*` + credentials per the WHATWG Fetch Standard, but server intent
+      indicates misconfiguration).
+    - `Access-Control-Allow-Origin: null` with `Access-Control-Allow-Credentials: true`
+      (exploitable via sandboxed `<iframe sandbox="allow-scripts">`). Note that request
+      `Origin: null` is handled here rather than under reflection.
+  - **`Reflected CORS origin with credentials` (#530):**
+    - Triggered when a captured request carries a valid HTTP(S) `Origin` header distinct
+      from the target's normalized Fetch origin tuple `(scheme, host, port)`, and the
+      response echoes that exact origin into `Access-Control-Allow-Origin` alongside
+      `Access-Control-Allow-Credentials: true`. Non-HTTP(S) and malformed `Origin` values
+      are ignored, and same-origin reflections are excluded.
+    - **Cross-site or scheme-downgrade reflection (`high`):** any cross-site origin (or an
+      `http://` origin reflected by an `https://` target, which is cross-site under
+      schemeful same-site rules) is rated `high` across **all** HTTP status codes, including
+      `3xx` redirects and `401` challenges — echoing an arbitrary origin on an
+      unauthenticated error/redirect still demonstrates origin-agnostic CORS logic even
+      though browsers block credentialed preflight `401`/`302` responses.
+    - **Schemeful same-site reflection (`low`):** reflection of a same-scheme subdomain or
+      parent/sibling origin (e.g. `https://app.example.com` -> `https://api.example.com`)
+      is rated `low` with a note to confirm an explicit allowlist is enforced rather than
+      arbitrary reflection. Without a bundled Public Suffix List, `header-security` uses an
+      approximate eTLD+1 heuristic covering common multi-label TLDs (e.g. `co.uk`,
+      `com.au`, `co.jp`) and shared-hosting suffixes (`github.io`, `pages.dev`,
+      `vercel.app`, `netlify.app`, `herokuapp.com`, `web.app`, `azurewebsites.net`,
+      `appspot.com`, `run.app`, `cloudfront.net`, `s3.amazonaws.com`); uncommon
+      multi-label public suffixes may be treated as same-site and need operator review.
+    - **`Vary: Origin` caching note:** when ACAO dynamically reflects `Origin` and the
+      response omits `Vary: Origin` (or `Vary: *`), the finding notes the cross-origin
+      cache-poisoning risk.
 - **Compliant case:** `Access-Control-Allow-Origin: *` without credentials on explicitly
   public, unauthenticated static/API responses is acceptable; do not flag without
-  credentialed or sensitive context.
-- **Severity (#38):** the passive `*`/`null` + credentials pair is rated `medium` by
-  `header-security`; active confirmation of arbitrary origin reflection (or sandboxed `null`
-  exploitation with credentials) escalates to `high`.
+  credentialed or sensitive context. Same-origin reflection and non-credentialed reflection
+  are not flagged by `Reflected CORS origin with credentials`.
 
 ## 6. Framing / Clickjacking Controls (#52)
 
@@ -122,13 +163,20 @@ redirect `HttpExchange` records.
   trailing slashes and ports honored (`https://Partner.Example.com:8443/` is a normal
   explicit origin, not a finding).
 
-## 7. Finding aggregation (#38)
+## 7. Finding aggregation (#38, #530, #532)
 
-- Findings aggregate **per host and issue class**: one finding per `(host, subject, title,
-  variant)` with every affected evidence ID attached. A 500-exchange bundle yields one
+- Findings aggregate **per host and issue class**: one finding per `(host, subject, title)`
+  with every affected evidence ID attached. A 500-exchange bundle yields one
   `Missing HSTS header` finding per host, not one per exchange.
-- Cookie attribute gaps union across the affected responses (missing attributes are listed
-  once); severity is `medium` when the union holds more than one missing attribute.
-- Descriptions name the affected host and the count of captured responses; distinct
-  weaknesses sharing a title (wildcard vs `null` CORS, different weak source lists) stay
-  separate findings.
+- Dynamic/nonce-suffixed cookie names collapse into a single `cookie:PREFIX_*` finding per
+  host with a constant family summary and a capped sample list (`MAX_LISTED_COOKIE_NAMES = 5`
+  names plus the count of collapsed distinct names). Cookie attribute gaps union across the
+  affected responses (missing attributes are listed once); severity is `medium` when the union
+  holds more than one missing attribute.
+- CORS uses distinct titles sharing `subject='header:access-control-allow-origin'` so
+  passive `Permissive CORS with credentials` (`*`/`null`, `medium`) and confirmed
+  `Reflected CORS origin with credentials` (`high` cross-site / `low` schemeful same-site)
+  never merge into contradictory descriptions. When both same-site and cross-site reflected
+  origins hit the same host, the aggregated finding carries the max severity (`high`) and
+  lists every reflected origin sorted in the description.
+- Descriptions name the affected host and the count of captured responses.
