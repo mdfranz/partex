@@ -14,6 +14,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     TextPart,
     ToolCallPart,
+    ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
@@ -125,7 +126,12 @@ def make_engagement(
     operator: str = 'test',
     **overrides: Any,
 ) -> Engagement:
-    """Build a validated ``Engagement`` with loopback-friendly defaults."""
+    """Build a validated ``Engagement`` with loopback-friendly defaults.
+
+    *scope* merges into the default scope mapping rather than replacing it; pass
+    explicit ``path_prefixes=None`` / ``exclusions=None`` or use *overrides* to
+    replace individual keys or the whole ``scope`` mapping.
+    """
     resolved_url = (
         base_url if base_url is not None else f'http://127.0.0.1:{port}/' if port is not None else 'http://127.0.0.1/'
     )
@@ -170,11 +176,17 @@ def write_engagement(
     **kwargs: Any,
 ) -> Path:
     """Write ``engagement.json`` under ``tmp_path / dir_name`` and return that directory."""
-    resolved = engagement if engagement is not None else make_engagement(**kwargs)
+    if engagement is not None:
+        if kwargs:
+            names = ', '.join(sorted(kwargs))
+            raise TypeError(f'write_engagement() cannot combine engagement= with keyword overrides: {names}')
+        resolved = engagement
+    else:
+        resolved = make_engagement(**kwargs)
     directory = tmp_path / dir_name
     directory.mkdir(parents=True, exist_ok=True)
     (directory / 'engagement.json').write_text(
-        json.dumps(resolved.model_dump(mode='json')),
+        json.dumps(resolved.model_dump(mode='json', exclude_unset=True)),
         encoding='utf-8',
     )
     return directory
@@ -211,25 +223,29 @@ def make_scripted_model(
     """Return a ``FunctionModel`` emitting each tool-call step in order, then *final_text*.
 
     Each element of *steps* may be a single ``(tool_name, args)`` pair or a sequence of pairs
-    emitted together in one model turn.
+    emitted together in one model turn. The active step is derived from ``ToolReturnPart``
+    count in message history so retried tool calls repeat their step and reusing the model
+    in a fresh run starts from the beginning.
     """
-    queue: list[list[ToolCallSpec]] = [[step] if _is_tool_call_spec(step) else list(step) for step in steps]
+    normalized_steps: list[list[ToolCallSpec]] = [[step] if _is_tool_call_spec(step) else list(step) for step in steps]
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        del messages, info
-        if queue:
-            calls = queue.pop(0)
-            step_index = len(steps) - len(queue) - 1
-            return ModelResponse(
-                parts=[
-                    ToolCallPart(
-                        tool_name=name,
-                        args=args,
-                        tool_call_id=f'call_{step_index}_{call_index}',
-                    )
-                    for call_index, (name, args) in enumerate(calls)
-                ]
-            )
+        del info
+        completed_calls = sum(isinstance(part, ToolReturnPart) for message in messages for part in message.parts)
+        offset = 0
+        for step_index, calls in enumerate(normalized_steps):
+            if completed_calls < offset + len(calls):
+                return ModelResponse(
+                    parts=[
+                        ToolCallPart(
+                            tool_name=name,
+                            args=args,
+                            tool_call_id=f'call_{step_index}_{call_index}',
+                        )
+                        for call_index, (name, args) in enumerate(calls)
+                    ]
+                )
+            offset += len(calls)
         return ModelResponse(parts=[TextPart(final_text)])
 
     return make_streaming_model(respond) if stream else FunctionModel(respond)

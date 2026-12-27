@@ -33,11 +33,6 @@ from partex.models import (
 type _HeaderArg = Mapping[str, str] | list[tuple[str, str]] | None
 
 
-def _pairs(headers: _HeaderArg) -> list[tuple[str, str]]:
-    """Test convenience: a mapping for one-value-per-name cases, pairs for repeats."""
-    return list(headers.items()) if isinstance(headers, Mapping) else list(headers or [])
-
-
 def _http_evidence(
     method: str = 'GET',
     url: str = 'https://example.test/',
